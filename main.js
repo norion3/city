@@ -1,21 +1,22 @@
-// City Prototype — CC0アセットで作る「リアル寄りの街並みを人物が歩く」技術試作
-// Assets: Kenney City Kit / Nature Kit / Car Kit (CC0), KayKit Adventurers (CC0)
-// See CREDITS.md for sources and licenses.
+// City Prototype v3 — CC0アセットで作る街並み試作（Hole.io 風ゲームの土台）
+// Assets: Kenney (CC0), KayKit (CC0), Kayque (CC0), 3dassets.dev (CC0),
+//         agentonair (CC0), Left It Running (CC0), Vinish.Dev (CC BY 4.0) — see CREDITS.md
 //
-// v2: 道路をグリッド状に正しく接続し直し、車が左側通行で自動走行する交通システムを追加。
-//   - Kenney road-straight はネイティブで「東西方向（ローカルX軸）」の道路。
-//     南北の道路には rotY=90° が必要（v1 は回転が逆で道路が途切れて見えた）。
-//   - 道路タイルの断面: 歩道0.8m | 暗色帯0.8m | 車道4.8m（対面2車線・車線中心 ±1.2m）| 暗色帯 | 歩道
+// v3: マップを 4x4 交差点グリッド (タイル -8..8, 約136m四方) に拡張し、ゾーン分け
+//   （商業 / 住宅 / 公園 / 工業) と街の小物・公園遊具・歩行者を追加。
+//   静的モデルは InstancedMesh でまとめて描画し、ドローコールを抑える。
+// v2: 道路グリッド接続 + 左側通行の車両自動走行（信号停止つき）。
+//   Kenney road-straight はネイティブで東西方向。南北道路には rotY=90° が必要。
+//   道路タイル断面: 歩道0.8m | 暗色帯0.8m | 車道4.8m（車線中心 ±1.2m）| 暗色帯 | 歩道
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 
-const TILE = 8;                 // Kenney city kits are built on a 1-unit grid -> 8m per tile
-const WORLD = { x: 48, z: 40 }; // playable bounds (half extents)
+const TILE = 8;
+const WORLD = { x: 66, z: 66 }; // playable bounds (half extents)
 const params = new URLSearchParams(location.search);
 const AUTOTEST = params.has('autotest');
-const TOPVIEW = params.has('topview'); // diagnostic: fixed top-down camera for layout checks
+const TOPVIEW = params.has('topview');
 
-// deterministic hash noise for layout variety (same layout every load)
 const hash2 = (a, b) => { const v = Math.sin(a * 127.1 + b * 311.7) * 43758.5453; return v - Math.floor(v); };
 
 /* ---------- renderer / scene / camera ---------- */
@@ -28,10 +29,9 @@ renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.05;
 document.getElementById('app').appendChild(renderer.domElement);
-window.__renderer = renderer; // for prototype diagnostics
+window.__renderer = renderer;
 
 const scene = new THREE.Scene();
-// gradient sky (canvas texture)
 {
   const c = document.createElement('canvas'); c.width = 4; c.height = 256;
   const g = c.getContext('2d');
@@ -42,27 +42,27 @@ const scene = new THREE.Scene();
   tex.colorSpace = THREE.SRGBColorSpace;
   scene.background = tex;
 }
-scene.fog = new THREE.Fog(0xc4d6e4, 90, 220);
+scene.fog = new THREE.Fog(0xc4d6e4, 150, 430);
 
-const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.1, 500);
-window.__camera = camera; // for prototype diagnostics (top-down checks)
+const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.1, 900);
+window.__camera = camera;
 
 const hemi = new THREE.HemisphereLight(0xbfd6e8, 0x53614a, 0.9);
 scene.add(hemi);
 const sun = new THREE.DirectionalLight(0xfff2dd, 2.2);
-sun.position.set(-35, 55, -25);
+sun.position.set(-50, 80, -35);
 sun.castShadow = true;
 sun.shadow.mapSize.set(2048, 2048);
-sun.shadow.camera.left = -70; sun.shadow.camera.right = 70;
-sun.shadow.camera.top = 70; sun.shadow.camera.bottom = -70;
-sun.shadow.camera.far = 180;
+sun.shadow.camera.left = -92; sun.shadow.camera.right = 92;
+sun.shadow.camera.top = 92; sun.shadow.camera.bottom = -92;
+sun.shadow.camera.far = 260;
 sun.shadow.bias = -0.0006;
 scene.add(sun);
 
 /* ---------- ground (grass) ---------- */
 {
   const grass = new THREE.Mesh(
-    new THREE.PlaneGeometry(400, 400),
+    new THREE.PlaneGeometry(520, 520),
     new THREE.MeshLambertMaterial({ color: 0x69a353 })
   );
   grass.rotation.x = -Math.PI / 2;
@@ -74,7 +74,6 @@ scene.add(sun);
 /* ---------- model loading ---------- */
 // GitHub への snapshot push は UTF-8 テキストしか送れないため、GLB は
 // Base64 テキスト (<path>.b64) として配置し、実行時にデコードして読む。
-// GLB はテクスチャ埋め込み済みで自己完結している (tools/embed_and_b64.mjs)。
 const loader = new GLTFLoader();
 async function loadGltf(path) {
   const res = await fetch(path + '.b64');
@@ -100,142 +99,495 @@ function place(model, x, z, rotY = 0, scale = TILE, shadow = true) {
   return o;
 }
 
-/* ---------- road network definition (shared by layout & traffic) ---------- */
-// tile coords of the road lines; world coords = tile * TILE
-const ROAD_TX = [-3, 0, 3];            // vertical roads   -> world x = -24, 0, 24
-const ROAD_TZ = [-2, 0, 2];            // horizontal roads -> world z = -16, 0, 16
-const ROAD_XS = ROAD_TX.map(t => t * TILE);
-const ROAD_ZS = ROAD_TZ.map(t => t * TILE);
-const isRoadTX = tx => ROAD_TX.includes(tx);
-const isRoadTZ = tz => ROAD_TZ.includes(tz);
+/* ---------- instanced placement for static models ---------- */
+const instLists = new Map(); // model -> { list: [{x,y,z,rotY,scale}], cast }
+function placeI(model, x, z, rotY = 0, scale = 1, opts = {}) {
+  let e = instLists.get(model);
+  if (!e) { e = { list: [], cast: opts.cast !== false }; instLists.set(model, e); }
+  e.list.push({ x, y: opts.y || 0, z, rotY, scale });
+}
+function flushInstanced() {
+  const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler();
+  const pv = new THREE.Vector3(), sv = new THREE.Vector3();
+  for (const [model, { list, cast }] of instLists) {
+    if (!list.length) continue;
+    model.updateMatrixWorld(true);
+    const meshes = [];
+    model.traverse(n => { if (n.isMesh && !n.isSkinnedMesh) meshes.push(n); });
+    for (const mesh of meshes) {
+      const im = new THREE.InstancedMesh(mesh.geometry, mesh.material, list.length);
+      list.forEach((t, i) => {
+        q.setFromEuler(e.set(0, t.rotY, 0));
+        m4.compose(pv.set(t.x, t.y, t.z), q, sv.set(t.scale, t.scale, t.scale));
+        m4.multiply(mesh.matrixWorld);
+        im.setMatrixAt(i, m4);
+      });
+      im.castShadow = cast;
+      im.receiveShadow = true;
+      im.frustumCulled = false;
+      scene.add(im);
+    }
+  }
+  instLists.clear();
+}
+
+/* ---------- road network & blocks ---------- */
+const ROAD_T = [-6, -2, 2, 6];                       // road tile coords (both axes)
+const ROAD_XS = ROAD_T.map(t => t * TILE);           // [-48,-16,16,48]
+const ROAD_ZS = ROAD_T.map(t => t * TILE);
+const isRoadT = t => ROAD_T.includes(t);
+// block tile ranges between roads (index 0..4, west->east / north->south)
+const BLOCKS = [[-8, -7], [-5, -3], [-1, 1], [3, 5], [7, 8]];
+// zones per block [row][col]: C=commercial R=residential P=park I=industrial
+const ZONES = [
+  ['C', 'C', 'C', 'C', 'C'],
+  ['C', 'C', 'P', 'C', 'C'],
+  ['R', 'C', 'C', 'R', 'I'],
+  ['R', 'R', 'R', 'R', 'I'],
+  ['R', 'R', 'R', 'R', 'I'],
+];
+const blockOf = (tx, tz) => {
+  const bc = BLOCKS.findIndex(([a, b]) => tx >= a && tx <= b);
+  const br = BLOCKS.findIndex(([a, b]) => tz >= a && tz <= b);
+  return [bc, br];
+};
+// direction from a tile toward the nearest road tile (for building fronts)
+function roadDir(tx, tz) {
+  let best = null, bd = 1e9;
+  for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    for (let k = 1; k <= 3; k++) {
+      const nx = tx + dx * k, nz = tz + dz * k;
+      if (isRoadT(nx) || isRoadT(nz)) { if (k < bd) { bd = k; best = [dx, dz]; } break; }
+    }
+  }
+  return best || [0, 1];
+}
 
 /* ---------- city layout ---------- */
+let M = {}; // loaded models
 async function buildCity() {
-  const [roadStraight, roadCross, roadCrossing, tileLow, lightSq, lightCv, traffic,
-    bA, bB, bC, bD, bE, bF, skyA, skyC,
-    hA, hB, hC, hD, hE, hF, driveway, fence, treeL, treeS,
-    sedan, taxi, suv, van, hatch, police, delivery,
-    treeDef, treeDet] = await Promise.all([
-    'assets/roads/road-straight.glb', 'assets/roads/road-crossroad.glb', 'assets/roads/road-crossing.glb',
-    'assets/roads/tile-low.glb', 'assets/roads/light-square.glb', 'assets/roads/light-curved.glb',
-    'assets/roads/traffic-light.glb',
-    'assets/buildings/building-a.glb', 'assets/buildings/building-b.glb', 'assets/buildings/building-c.glb',
-    'assets/buildings/building-d.glb', 'assets/buildings/building-e.glb', 'assets/buildings/building-f.glb',
-    'assets/buildings/building-skyscraper-a.glb', 'assets/buildings/building-skyscraper-c.glb',
-    'assets/houses/building-type-a.glb', 'assets/houses/building-type-b.glb', 'assets/houses/building-type-c.glb',
-    'assets/houses/building-type-d.glb', 'assets/houses/building-type-e.glb', 'assets/houses/building-type-f.glb',
-    'assets/houses/driveway-short.glb', 'assets/houses/fence-low.glb',
-    'assets/houses/tree-large.glb', 'assets/houses/tree-small.glb',
-    'assets/cars/sedan.glb', 'assets/cars/taxi.glb', 'assets/cars/suv.glb', 'assets/cars/van.glb',
-    'assets/cars/hatchback-sports.glb', 'assets/cars/police.glb', 'assets/cars/delivery.glb',
-    'assets/nature/tree_default.glb', 'assets/nature/tree_detailed.glb',
-  ].map(loadModel));
+  const paths = {
+    roadStraight: 'assets/roads/road-straight.glb', roadCross: 'assets/roads/road-crossroad.glb',
+    roadCrossing: 'assets/roads/road-crossing.glb', tileLow: 'assets/roads/tile-low.glb',
+    lightSq: 'assets/roads/light-square.glb', lightCv: 'assets/roads/light-curved.glb',
+    traffic: 'assets/roads/traffic-light.glb',
+    bA: 'assets/buildings/building-a.glb', bB: 'assets/buildings/building-b.glb',
+    bC: 'assets/buildings/building-c.glb', bD: 'assets/buildings/building-d.glb',
+    bE: 'assets/buildings/building-e.glb', bF: 'assets/buildings/building-f.glb',
+    skyA: 'assets/buildings/building-skyscraper-a.glb', skyC: 'assets/buildings/building-skyscraper-c.glb',
+    hA: 'assets/houses/building-type-a.glb', hB: 'assets/houses/building-type-b.glb',
+    hC: 'assets/houses/building-type-c.glb', hD: 'assets/houses/building-type-d.glb',
+    hE: 'assets/houses/building-type-e.glb', hF: 'assets/houses/building-type-f.glb',
+    driveway: 'assets/houses/driveway-short.glb', fence: 'assets/houses/fence-low.glb',
+    treeL: 'assets/houses/tree-large.glb', treeS: 'assets/houses/tree-small.glb',
+    sedan: 'assets/cars/sedan.glb', taxi: 'assets/cars/taxi.glb', suv: 'assets/cars/suv.glb',
+    van: 'assets/cars/van.glb', hatch: 'assets/cars/hatchback-sports.glb',
+    police: 'assets/cars/police.glb', delivery: 'assets/cars/delivery.glb',
+    treeDef: 'assets/nature/tree_default.glb', treeDet: 'assets/nature/tree_detailed.glb',
+    // kayque street props (CC0, metre scale)
+    mailbox: 'assets/props/mailbox.glb', parkBench: 'assets/props/park_bench.glb',
+    hydrant: 'assets/props/fire_hydrant.glb', phoneBooth: 'assets/props/phone_booth.glb',
+    busShelter: 'assets/props/bus_shelter.glb', trashBin: 'assets/props/street_trash_bin.glb',
+    wheelBin: 'assets/props/wheeled_trash_container.glb', cone: 'assets/props/traffic_cone.glb',
+    coneS: 'assets/props/traffic_cone_small.glb', parkMeter: 'assets/props/parking_meter.glb',
+    shopCart: 'assets/props/shopping_cart.glb', bikeRack: 'assets/props/bike_rack.glb',
+    bollard: 'assets/props/bollard.glb', stopSign: 'assets/props/octagonal_stop_sign.glb',
+    planter: 'assets/props/concrete_planter.glb', potPlant: 'assets/props/potted_plant.glb',
+    hedgeLong: 'assets/props/trimmed_hedge.glb', bush: 'assets/props/bush.glb',
+    magStand: 'assets/props/magazine_stand.glb', popcorn: 'assets/props/popcorn_cart.glb',
+    pole: 'assets/props/telegraph_pole.glb', totem: 'assets/props/information_totem.glb',
+    crate: 'assets/props/market_crate_fruit.glb', picket: 'assets/props/white_picket_fence.glb',
+    ceramicPot: 'assets/props/ceramic_pot.glb', sapling: 'assets/props/sapling_leafy.glb',
+    palm: 'assets/props/palm_tree_small.glb', fern: 'assets/props/fern_large.glb',
+    clump: 'assets/props/broadleaf_clump.glb', flowerBush: 'assets/props/flowering_bush.glb',
+    warnSign: 'assets/props/warning_sign.glb',
+    aoPhone: 'assets/props/ao-phone.glb', aoNews: 'assets/props/ao-news.glb',
+    aoBusSign: 'assets/props/ao-bussign.glb', aoJersey: 'assets/props/ao-jersey.glb',
+    aoSandbags: 'assets/props/ao-sandbags.glb', aoPsign: 'assets/props/ao-psign.glb',
+    aoMailbox: 'assets/props/ao-mailbox.glb', aoBench: 'assets/props/ao-bench.glb',
+    // park pack (CC0, metre scale)
+    swing: 'assets/park/swing-set.glb', swing2: 'assets/park/swing2.glb',
+    slide: 'assets/park/slide.glb', seesaw: 'assets/park/seesaw.glb',
+    roundabout: 'assets/park/roundabout.glb', monkey: 'assets/park/monkey-bars.glb',
+    climb: 'assets/park/climbing-frame.glb', rope: 'assets/park/rope-climber.glb',
+    rocker: 'assets/park/spring-rocker.glb', springDuck: 'assets/park/spring-duck.glb',
+    sandpit: 'assets/park/sandpit.glb', tower: 'assets/park/play-tower.glb',
+    pBench: 'assets/park/bench.glb', picnic: 'assets/park/picnic-table.glb',
+    pLamp: 'assets/park/lamp-post.glb', kiosk: 'assets/park/kiosk.glb',
+    fountain: 'assets/park/fountain.glb', flowerBed: 'assets/park/flower-bed.glb',
+    hedge: 'assets/park/hedge.glb', shrub: 'assets/park/shrub.glb',
+    pTreeB: 'assets/park/tree-broad.glb', pTreeC: 'assets/park/tree-conifer.glb',
+    pondEdge: 'assets/park/pond-edge.glb', pergola: 'assets/park/pergola.glb',
+    notice: 'assets/park/notice-board.glb', pLitter: 'assets/park/litter-bin.glb',
+    dogBin: 'assets/park/dog-bin.glb', pBikeRack: 'assets/park/bike-rack.glb',
+    pBollard: 'assets/park/bollard.glb', safetyB: 'assets/park/safety-blue.glb',
+    safetyM: 'assets/park/safety-multi.glb', pathTile: 'assets/park/path-tile.glb',
+    bandstand: 'assets/park/bandstand.glb',
+    // kenney industrial + retro (CC0)
+    indA: 'assets/industrial/building-a.glb', indB: 'assets/industrial/building-b.glb',
+    indC: 'assets/industrial/building-c.glb', indD: 'assets/industrial/building-d.glb',
+    indE: 'assets/industrial/building-e.glb', indF: 'assets/industrial/building-f.glb',
+    indG: 'assets/industrial/building-g.glb', indH: 'assets/industrial/building-h.glb',
+    indI: 'assets/industrial/building-i.glb', indJ: 'assets/industrial/building-j.glb',
+    chimM: 'assets/industrial/chimney-medium.glb', chimL: 'assets/industrial/chimney-large.glb',
+    tank: 'assets/industrial/detail-tank.glb',
+    dumpC: 'assets/retro/detail-dumpster-closed.glb', dumpO: 'assets/retro/detail-dumpster-open.glb',
+    truckCargo: 'assets/retro/truck-grey-cargo.glb', truckGreen: 'assets/retro/truck-green.glb',
+    rBench: 'assets/retro/detail-bench.glb', rTree: 'assets/retro/tree-park-large.glb',
+    // vinish (CC BY 4.0, metre scale)
+    vending: 'assets/vinish/vending-machine.glb', vLitter: 'assets/vinish/litter-bin.glb',
+    vDumpster: 'assets/vinish/dumpster.glb', wheelie: 'assets/vinish/wheelie-bin.glb',
+    vParkMeter: 'assets/vinish/parking-meter.glb', foodCart: 'assets/vinish/food-cart.glb',
+    vBollard: 'assets/vinish/street-bollard.glb', scooter: 'assets/vinish/kick-scooter.glb',
+    // left it running rainy town (CC0, metre scale)
+    cafe: 'assets/town/cafe.glb', bookshop: 'assets/town/bookshop.glb',
+    townhouse: 'assets/town/townhouse.glb', cafeTables: 'assets/town/cafe-tables.glb',
+    noodleCart: 'assets/town/noodle-cart.glb', cat: 'assets/town/cat.glb',
+    moped: 'assets/town/moped.glb', bicycle: 'assets/town/bicycle.glb',
+    streetTree: 'assets/town/street-tree.glb', postBox: 'assets/town/post-box.glb',
+    newsStand: 'assets/town/news-stand.glb',
+  };
+  const entries = Object.entries(paths);
+  const loaded = await Promise.all(entries.map(([, p]) => loadModel(p)));
+  entries.forEach(([k], i) => { M[k] = loaded[i]; });
 
-  const PARK = (tx, tz) => tx >= 4 && tz >= 3; // SE block stays a grass park
+  buildTiles();
+  buildBlocks();
+  buildPark();
+  buildStreetProps();
+  buildLights();
+  buildParked();
+  flushInstanced();
+  initTraffic([M.sedan, M.taxi, M.suv, M.van, M.hatch, M.police, M.delivery]);
+}
 
-  /* ----- road + pavement tiles ----- */
-  for (let tx = -5; tx <= 5; tx++) for (let tz = -4; tz <= 4; tz++) {
+/* ----- road + pavement tiles ----- */
+function buildTiles() {
+  for (let tx = -8; tx <= 8; tx++) for (let tz = -8; tz <= 8; tz++) {
     const x = tx * TILE, z = tz * TILE;
-    const vRoad = isRoadTX(tx), hRoad = isRoadTZ(tz);
-    if (vRoad && hRoad) {
-      place(roadCross, x, z, 0, TILE, false);
-    } else if (vRoad) {
-      // north-south road: the straight piece runs along local X, so rotate 90°
-      const nearCross = isRoadTZ(tz - 1) || isRoadTZ(tz + 1);
-      place(nearCross ? roadCrossing : roadStraight, x, z, Math.PI / 2, TILE, false);
+    const vRoad = isRoadT(tx), hRoad = isRoadT(tz);
+    const [bc, br] = blockOf(tx, tz);
+    const zone = (!vRoad && !hRoad && bc >= 0 && br >= 0) ? ZONES[br][bc] : null;
+    if (vRoad && hRoad) placeI(M.roadCross, x, z, 0, TILE, { cast: false });
+    else if (vRoad) {
+      const nearCross = isRoadT(tz - 1) || isRoadT(tz + 1);
+      placeI(nearCross ? M.roadCrossing : M.roadStraight, x, z, Math.PI / 2, TILE, { cast: false });
     } else if (hRoad) {
-      const nearCross = isRoadTX(tx - 1) || isRoadTX(tx + 1);
-      place(nearCross ? roadCrossing : roadStraight, x, z, 0, TILE, false);
-    } else if (!PARK(tx, tz)) {
-      place(tileLow, x, z, 0, TILE, false);
+      const nearCross = isRoadT(tx - 1) || isRoadT(tx + 1);
+      placeI(nearCross ? M.roadCrossing : M.roadStraight, x, z, 0, TILE, { cast: false });
+    } else if (zone !== 'P') {
+      placeI(M.tileLow, x, z, 0, TILE, { cast: false });
     }
   }
+}
 
-  /* ----- buildings (north blocks) & houses (south blocks) ----- */
-  const commercial = [skyC, bF, bA, bB, bD, skyA, bC, bE, bA, bF, bB, bD, bC, skyA, bE, bA, bD, bB, skyC, bF, bC, bE, bA, bD];
-  const houses = [hA, hB, hC, hD, hE, hF, hB, hE, hA, hD, hC, hF, hE, hA, hF, hC, hB, hD, hA, hE];
-  let ci = 0, hi = 0;
-  for (let tx = -5; tx <= 5; tx++) for (let tz = -4; tz <= 4; tz++) {
-    if (isRoadTX(tx) || isRoadTZ(tz) || PARK(tx, tz)) continue;
-    const x = tx * TILE, z = tz * TILE;
-    if (tz < 0) {
-      // commercial buildings: fronts face +Z (south), toward the road rows below them
-      place(commercial[ci++ % commercial.length], x, z, Math.PI);
-    } else if (tz === 1) {
-      // houses between the z=0 and z=16 roads: front (+Z native) faces the z=16 road
-      place(houses[hi++ % houses.length], x, z + 0.8, 0, 6.2);
-      place(driveway, x, z + 3.6, 0, TILE);
-      place(fence, x - 4.9, z + 0.8, Math.PI / 2, TILE);
-      place(fence, x + 4.9, z + 0.8, Math.PI / 2, TILE);
-    } else {
-      // houses south of the z=16 road: front faces -Z (north) toward that road
-      place(houses[hi++ % houses.length], x, z + 0.8, Math.PI, 6.2);
-      place(driveway, x, z - 3.4, 0, TILE);
-      place(fence, x - 4.9, z + 0.8, Math.PI / 2, TILE);
-      place(fence, x + 4.9, z + 0.8, Math.PI / 2, TILE);
+/* ----- block interiors by zone ----- */
+const commercialPool = [
+  ['skyC', 8], ['bF', 8], ['bA', 8], ['bB', 8], ['bD', 8], ['skyA', 8], ['bC', 8], ['bE', 8],
+  ['bA', 8], ['bF', 8], ['bB', 8], ['bD', 8],
+  ['cafe', 1.3], ['bookshop', 1.35], ['townhouse', 1.25],
+];
+const housePool = ['hA', 'hB', 'hC', 'hD', 'hE', 'hF'];
+const indPool = ['indA', 'indB', 'indC', 'indD', 'indE', 'indF', 'indG', 'indH', 'indI', 'indJ'];
+let poolIdx = 0;
+const pickFrom = (pool, a, b) => pool[Math.floor(hash2(a * 1.7 + poolIdx++ * 0.13, b * 2.3) * pool.length) % pool.length];
+
+function buildBlocks() {
+  for (let br = 0; br < 5; br++) for (let bc = 0; bc < 5; bc++) {
+    const zone = ZONES[br][bc];
+    if (zone === 'P') continue;
+    const [tx0, tx1] = BLOCKS[bc], [tz0, tz1] = BLOCKS[br];
+    for (let tx = tx0; tx <= tx1; tx++) for (let tz = tz0; tz <= tz1; tz++) {
+      const x = tx * TILE, z = tz * TILE;
+      const h = hash2(tx * 3.1, tz * 4.7);
+      const [dx, dz] = roadDir(tx, tz);
+      const faceRoad = Math.atan2(dx, dz); // for models whose front is +Z
+      if (zone === 'C') {
+        if (h < 0.14) { // parking / plaza tile
+          if (h < 0.07) placeI(M.planter, x - 2, z - 2, faceRoad, 1, { cast: false });
+          placeI(M.bollard, x + 3.4, z - 3.4, 0, 1, { cast: false });
+          placeI(M.bollard, x + 3.4, z + 3.4, 0, 1, { cast: false });
+          continue;
+        }
+        const [mk, ms] = pickFrom(commercialPool, tx, tz);
+        // Kenney buildings: native front is -Z; town buildings: front is +Z
+        const rot = ms === 8 ? faceRoad + Math.PI : faceRoad;
+        placeI(M[mk], x, z, rot, ms);
+        // small props in front of the shopfront
+        const fx = x + dx * 4.4, fz = z + dz * 4.4;
+        const fh = hash2(tx * 7.7, tz * 3.9);
+        if (fh < 0.16) placeI(M.potPlant, fx, fz, h * 6.28, 1, { cast: false });
+        else if (fh < 0.28) placeI(M.ceramicPot, fx, fz, h * 6.28, 1, { cast: false });
+        else if (fh < 0.38) placeI(M.trashBin, fx, fz, h * 6.28, 1, { cast: false });
+      } else if (zone === 'R') {
+        const frontage = isRoadT(tx - 1) || isRoadT(tx + 1) || isRoadT(tz - 1) || isRoadT(tz + 1) ||
+          tx === -8 || tx === 8 || tz === -8 || tz === 8;
+        if (frontage) {
+          const hx = x - dx * 0.8, hz = z - dz * 0.8; // house sits back from the road
+          placeI(M[pickFrom(housePool, tx, tz)], hx, hz, faceRoad, 6.2);
+          // driveway between house and road
+          placeI(M.driveway, x + dx * 3.6, z + dz * 3.6, dx ? 0 : Math.PI / 2, TILE, { cast: false });
+          // side fences perpendicular to the facing direction
+          // (skip any that would land on a road tile or outside the map)
+          const fenceOK = (fx, fz) => {
+            const ftx = Math.round(fx / TILE), ftz = Math.round(fz / TILE);
+            return ftx >= -8 && ftx <= 8 && ftz >= -8 && ftz <= 8 && !isRoadT(ftx) && !isRoadT(ftz);
+          };
+          if (dz !== 0) {
+            if (fenceOK(hx - 4.4, hz)) placeI(M.fence, hx - 4.4, hz, Math.PI / 2, TILE, { cast: false });
+            if (fenceOK(hx + 4.4, hz)) placeI(M.fence, hx + 4.4, hz, Math.PI / 2, TILE, { cast: false });
+          } else {
+            if (fenceOK(hx, hz - 4.4)) placeI(M.fence, hx, hz - 4.4, 0, TILE, { cast: false });
+            if (fenceOK(hx, hz + 4.4)) placeI(M.fence, hx, hz + 4.4, 0, TILE, { cast: false });
+          }
+          if (h < 0.3) placeI(h < 0.15 ? M.treeS : M.sapling, hx - dx * 2.5 + (dz ? 2.6 : 0), hz - dz * 2.5 + (dx ? 2.6 : 0), h * 6.28, TILE * (h < 0.15 ? 1 : 0.55), { cast: false });
+        } else {
+          // garden tile
+          placeI(h < 0.5 ? M.treeDef : M.treeDet, x - 1.5, z - 1, h * 6.28, 3.2);
+          placeI(M.clump, x + 2, z + 1.8, h * 3, 1.1, { cast: false });
+          placeI(M.flowerBush, x + 0.5, z - 2.4, h * 5, 1, { cast: false });
+          if (h > 0.72) placeI(M.cat, x + 1.2, z + 2.6, h * 6.28, 1, { cast: false });
+          if (h > 0.45 && h < 0.6) placeI(M.picket, x, z - 3.6, 0, 1.6, { cast: false });
+        }
+      } else if (zone === 'I') {
+        if ((tx + tz) % 2 === 0 && h < 0.8) {
+          placeI(M[pickFrom(indPool, tx, tz)], x, z, -Math.PI / 2, 4.6);
+        } else {
+          // yard tile: tanks, chimneys, dumpsters, crates
+          if (h < 0.3) placeI(M.tank, x - 1, z - 0.5, h * 6.28, 5);
+          else if (h < 0.5) placeI(h < 0.4 ? M.chimM : M.chimL, x + 0.5, z + 0.5, 0, 4.2);
+          if (h > 0.35) placeI(h > 0.6 ? M.dumpC : M.dumpO, x - 2.6, z + 2.4, faceRoad + Math.PI / 2, 3.2, { cast: false });
+          if (h > 0.55) placeI(M.crate, x + 2.4, z - 2.2, h * 6.28, 1.6, { cast: false });
+          if (h > 0.7) placeI(M.aoJersey, x + 1.5, z + 3, Math.PI / 2, 1, { cast: false });
+        }
+      }
     }
   }
+}
 
-  /* ----- park (SE block): nature trees on grass ----- */
-  for (const [px, pz] of [[30, 26], [38, 25], [42, 31], [27, 34], [35, 33], [31, 38], [41, 38], [45, 27]])
-    place(hash2(px, pz) > 0.5 ? treeDef : treeDet, px, pz, hash2(pz, px) * 6.28, 3.4);
+/* ----- park block (bc=2, br=1): centre (0, -32), local u,v in [-12,12] ----- */
+function buildPark() {
+  const CX = 0, CZ = -32;
+  const P = (model, u, v, rotY = 0, scale = 1, opts = {}) => placeI(model, CX + u, CZ + v, rotY, scale, opts);
+  // perimeter + cross paths (2m tiles)
+  for (let t = -10; t <= 10; t += 2) {
+    P(M.pathTile, t, -10.9, 0, 1, { cast: false, y: 0.02 });
+    P(M.pathTile, t, 10.9, 0, 1, { cast: false, y: 0.02 });
+    P(M.pathTile, -10.9, t, 0, 1, { cast: false, y: 0.02 });
+    P(M.pathTile, 10.9, t, 0, 1, { cast: false, y: 0.02 });
+  }
+  // bandstand at centre
+  P(M.bandstand, 0, 0, Math.PI / 8, 1);
+  P(M.flowerBed, -3.4, 3.2, 0.4, 0.9, { cast: false });
+  P(M.flowerBed, 3.4, 3.2, 1.2, 0.9, { cast: false });
+  P(M.flowerBed, -3.4, -3.4, 2.1, 0.9, { cast: false });
+  P(M.flowerBed, 3.4, -3.4, 0.9, 0.9, { cast: false });
+  // playground (NW quadrant) on safety surface
+  for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++)
+    P((i + j) % 2 ? M.safetyM : M.safetyB, -10 + i * 2, -10 + j * 2, 0, 1, { cast: false, y: 0.015 });
+  P(M.swing, -8.6, -8.8, 0, 1); P(M.swing2, -8.6, -5.4, 0, 1);
+  P(M.slide, -4.2, -8.6, Math.PI, 1); P(M.tower, -4.4, -4.6, Math.PI * 0.75, 1);
+  P(M.seesaw, -6.6, -3.4, Math.PI / 2, 1, { cast: false });
+  P(M.roundabout, -9.6, -2.6, 0, 0.9, { cast: false });
+  P(M.monkey, -2.6, -6.4, Math.PI / 2, 1); P(M.climb, -2.4, -3.2, 0, 1);
+  P(M.rope, -6.2, -6.8, 0.5, 0.95); P(M.rocker, -3.2, -2.2, 0.8, 1, { cast: false });
+  P(M.springDuck, -9.8, -4.4, -0.6, 1, { cast: false });
+  P(M.sandpit, -8.8, -1.2, 0.2, 0.9, { cast: false });
+  // pond (NE quadrant): flat water disc + edge pieces around the rim
+  {
+    const pond = new THREE.Mesh(
+      new THREE.CircleGeometry(3.1, 24),
+      new THREE.MeshLambertMaterial({ color: 0x3f74a8 })
+    );
+    pond.rotation.x = -Math.PI / 2;
+    pond.position.set(CX + 6.8, 0.06, CZ - 6.8);
+    pond.receiveShadow = true;
+    scene.add(pond);
+    for (let k = 0; k < 6; k++) {
+      const a = k / 6 * Math.PI * 2;
+      P(M.pondEdge, 6.8 + Math.cos(a) * 3.3, -6.8 + Math.sin(a) * 3.3, -a + Math.PI / 2, 1, { cast: false });
+    }
+    P(M.pBench, 6.8, -2.2, Math.PI, 1, { cast: false });
+    P(M.pBench, 3.4, -6.4, Math.PI / 2, 1, { cast: false });
+  }
+  // picnic + kiosk (SW quadrant)
+  P(M.picnic, -7.6, 5.4, 0.3, 1, { cast: false });
+  P(M.picnic, -7.2, 8.6, -0.4, 1, { cast: false });
+  P(M.kiosk, -10.2, 1.8, Math.PI / 2, 1);
+  P(M.fountain, -4.6, 7.8, 0, 1, { cast: false });
+  // pergola (SE quadrant)
+  P(M.pergola, 7.4, 6.2, 0.35, 1);
+  P(M.pBench, 7.4, 9.8, Math.PI, 1, { cast: false });
+  // entrances, lamps, bins, hedges, trees
+  P(M.notice, 1.9, 10.6, 0, 1, { cast: false });
+  P(M.pBikeRack, -2.2, 10.8, 0, 1, { cast: false });
+  P(M.dogBin, -1.2, 10.9, 0, 1, { cast: false });
+  P(M.pLitter, 9.8, 10.6, 0, 1, { cast: false });
+  P(M.pLitter, -10.4, -10.2, 0, 1, { cast: false });
+  for (const [u, v] of [[-10.6, -10.6], [10.6, -10.6], [-10.6, 10.6], [10.6, 10.6], [0, -10.8], [0, 10.8]])
+    P(M.pLamp, u, v, 0, 1, { cast: false });
+  for (let t = -10; t <= 10; t += 2.15) {
+    if (Math.abs(t) > 2) P(M.hedge, t, 11.9, 0, 1, { cast: false });
+    if (Math.abs(t) > 2) P(M.hedge, t, -11.9, 0, 1, { cast: false });
+  }
+  const trees = [[-11, -0.5], [11.2, 0.8], [-5.6, -11], [5.2, -11.2], [-11.2, 4.4], [11.4, -3.4], [-1.8, -5.8], [1.6, 6.4], [-5.2, 1.4], [4.8, -1.6]];
+  trees.forEach(([u, v], i) => P(i % 3 === 2 ? M.pTreeC : M.pTreeB, u, v, hash2(u, v) * 6.28, 1.05, { cast: true }));
+  for (const [u, v] of [[-3.2, 9.6], [3.6, -9.8], [-9.4, 3.2], [9.8, 2.2]])
+    P(M.shrub, u, v, hash2(v, u) * 6.28, 1.1, { cast: false });
+  for (const [u, v] of [[-10.8, -1.8], [10.8, 5.2], [-1.4, -10.8], [2.2, 10.8]])
+    P(M.pBollard, u, v, 0, 1, { cast: false });
+}
 
-  /* ----- street trees on sidewalks of straight road tiles ----- */
-  for (let tx = -5; tx <= 5; tx++) for (let tz = -4; tz <= 4; tz++) {
-    const vRoad = isRoadTX(tx) && !isRoadTZ(tz), hRoad = isRoadTZ(tz) && !isRoadTX(tx);
+/* ----- street props along sidewalks, shelters, corners ----- */
+function buildStreetProps() {
+  const SW = 3.82; // sidewalk prop offset from road centre
+  for (let tx = -8; tx <= 8; tx++) for (let tz = -8; tz <= 8; tz++) {
+    const vRoad = isRoadT(tx) && !isRoadT(tz), hRoad = isRoadT(tz) && !isRoadT(tx);
     if (!vRoad && !hRoad) continue;
-    if (isRoadTZ(tz - 1) || isRoadTZ(tz + 1) || isRoadTX(tx - 1) || isRoadTX(tx + 1)) continue; // keep crossings clear
-    const r = hash2(tx * 3 + 40, tz * 7 + 9);
-    if (r > 0.55) continue;
-    const m = r > 0.27 ? treeL : treeS, side = hash2(tz, tx) > 0.5 ? 3.55 : -3.55;
-    if (vRoad) place(m, tx * TILE + side, tz * TILE + (hash2(tx, tz * 5) - 0.5) * 3);
-    else place(m, tx * TILE + (hash2(tx * 5, tz) - 0.5) * 3, tz * TILE + side);
+    const nearCross = isRoadT(tz - 1) || isRoadT(tz + 1) || isRoadT(tx - 1) || isRoadT(tx + 1);
+    const x = tx * TILE, z = tz * TILE;
+    for (const side of [-1, 1]) {
+      const h = hash2(tx * 5.3 + side * 17, tz * 3.7 - side * 11);
+      const px = vRoad ? x + side * SW : x + (hash2(tz, tx * 3) - 0.5) * 4;
+      const pz = vRoad ? z + (hash2(tx * 3, tz) - 0.5) * 4 : z + side * SW;
+      // direction from prop toward road centre (for facing)
+      const fx = vRoad ? -side : 0, fz = vRoad ? 0 : -side;
+      const face = Math.atan2(fx, fz);
+      if (!nearCross) {
+        if (h < 0.20) placeI(h < 0.10 ? M.treeL : M.treeS, px, pz, h * 6.28, TILE, { cast: false });
+        else if (h < 0.27) placeI(M.streetTree, px, pz, h * 6.28, 1, { cast: false });
+        else if (h < 0.33) placeI(M.sapling, px, pz, h * 6.28, 0.62, { cast: false });
+      }
+      if (h >= 0.36 && h < 0.44) placeI(M.parkBench, px, pz, face, 1, { cast: false });
+      else if (h >= 0.44 && h < 0.50) placeI(M.trashBin, px, pz, h * 6.28, 1, { cast: false });
+      else if (h >= 0.50 && h < 0.55) placeI(M.hydrant, px, pz, h * 6.28, 1, { cast: false });
+      else if (h >= 0.55 && h < 0.60) placeI(M.parkMeter, px, pz, face, 1, { cast: false });
+      else if (h >= 0.60 && h < 0.65) placeI(M.planter, px, pz, face, 1, { cast: false });
+      else if (h >= 0.65 && h < 0.69) placeI(M.pole, px, pz, vRoad ? Math.PI / 2 : 0, 1, { cast: false });
+      else if (h >= 0.69 && h < 0.73) placeI(M.bush, px, pz, h * 6.28, 1, { cast: false });
+    }
   }
-
-  /* ----- street lights (arm reaches over the road) ----- */
-  for (const X of ROAD_XS) for (const z of [-32, -8, 8, 32]) {
-    place(lightSq, X - 3.6, z, -Math.PI / 2);
-    place(lightSq, X + 3.6, z, Math.PI / 2);
-  }
-  for (const Z of ROAD_ZS) for (const x of [-36, -12, 12, 36]) {
-    place(lightCv, x, Z - 3.6, Math.PI);
-    place(lightCv, x, Z + 3.6, 0);
-  }
-
-  /* ----- traffic lights at every intersection corner ----- */
-  for (const X of ROAD_XS) for (const Z of ROAD_ZS) {
-    place(traffic, X - 4.7, Z - 4.7, Math.PI * 0.75);
-    place(traffic, X + 4.7, Z - 4.7, Math.PI * 0.25);
-    place(traffic, X - 4.7, Z + 4.7, -Math.PI * 0.25);
-    place(traffic, X + 4.7, Z + 4.7, -Math.PI * 0.75);
-  }
-
-  /* ----- parked cars (on the dark kerb band, offset ±2.8 from road centre) ----- */
-  const carModels = [sedan, taxi, suv, van, hatch, police, delivery];
-  const parked = [
-    // vertical roads: [x, z, rotY]
-    [-24 - 2.8, -36, Math.PI], [-24 + 2.8, 36, 0], [0 - 2.8, 32, Math.PI], [24 + 2.8, -36, 0], [24 - 2.8, 28, Math.PI],
-    // horizontal roads: [x, z, rotY]
-    [-40, -16 + 2.8, Math.PI / 2], [40, 0 - 2.8, -Math.PI / 2], [-38, 16 - 2.8, Math.PI / 2], [36, 16 + 2.8, -Math.PI / 2],
+  // bus shelters + signs on sidewalks (world coords; shelter front is +Z)
+  const shelters = [
+    [-16 + SW, -4, -Math.PI / 2], [16 - SW, 8, Math.PI / 2],
+    [8, -16 + SW, Math.PI], [-8, 16 - SW, 0],
   ];
-  parked.forEach(([px, pz, ry], i) => place(carModels[i % carModels.length], px, pz, ry, 1.45));
+  for (const [sx, sz, r] of shelters) {
+    placeI(M.busShelter, sx, sz, r, 1);
+    placeI(M.aoBusSign, sx + (r === -Math.PI / 2 || r === Math.PI / 2 ? 0 : -3.4), sz + (r === 0 || r === Math.PI ? 0 : -3.4), r, 1, { cast: false });
+  }
+  // phone booths / mailboxes / vending machines at selected corners
+  const corners = [
+    [-16 + 5.2, -16 + 5.2], [16 - 5.2, -16 + 5.2], [-16 + 5.2, 16 - 5.2], [48 - 5.2, 16 + 5.2], [-48 + 5.2, 48 - 5.2],
+  ];
+  corners.forEach(([cx, cz], i) => {
+    placeI(i % 2 ? M.aoPhone : M.phoneBooth, cx, cz, (i % 4) * Math.PI / 2, 1);
+    placeI(i % 2 ? M.postBox : M.aoMailbox, cx + (i % 2 ? -1.6 : 1.6), cz + 0.4, (i % 4) * Math.PI / 2, 1, { cast: false });
+  });
+  placeI(M.mailbox, -48 + 5.4, -48 + 5.4, Math.PI * 0.75, 1);
+  for (const [vx, vz, r] of [[-11.8, -20.2, 0], [20.2, 11.8, Math.PI / 2], [-20.2, 43.8, -Math.PI / 2], [43.8, -43.8, Math.PI]])
+    placeI(M.vending, vx, vz, r, 1);
+  // magazine stand, noodle cart, food cart, popcorn in commercial areas
+  placeI(M.magStand, 12.4, -28.5, Math.PI, 1);
+  placeI(M.noodleCart, -28.5, 12.2, Math.PI / 2, 1);
+  placeI(M.foodCart, 28.6, -12.4, -Math.PI / 2, 1);
+  placeI(M.popcorn, -12.2, -43.6, 0, 1);
+  placeI(M.totem, 20.4, -20.4, Math.PI * 0.75, 1, { cast: false });
+  placeI(M.newsStand, -20.4, 20.4, Math.PI * 0.25, 1, { cast: false });
+  placeI(M.aoNews, 20.6, 20.6, Math.PI, 1, { cast: false });
+  // cafe tables in front of the commercial rows (a couple of fixed spots)
+  placeI(M.cafeTables, -20.5, -27.6, 0.4, 1, { cast: false });
+  placeI(M.cafeTables, 27.8, 11.5, -0.7, 1, { cast: false });
+  // shopping carts + crates near one market corner
+  placeI(M.shopCart, -43.5, 11.5, 0.7, 1, { cast: false });
+  placeI(M.shopCart, -42.6, 12.3, 2.4, 1, { cast: false });
+  placeI(M.crate, -43.8, 13.2, 0.3, 1.4, { cast: false });
+  // construction corner (NE of intersection 16,-16): cones, barriers, sandbags
+  placeI(M.cone, 21.5, -21.8, 0, 1, { cast: false });
+  placeI(M.cone, 23.2, -21.8, 0, 1, { cast: false });
+  placeI(M.coneS, 22.3, -20.6, 0, 1, { cast: false });
+  placeI(M.aoJersey, 22.4, -23.4, 0, 1, { cast: false });
+  placeI(M.aoJersey, 24.5, -23.4, 0, 1, { cast: false });
+  placeI(M.aoSandbags, 20.6, -23.2, 0.2, 1, { cast: false });
+  placeI(M.warnSign, 20.8, -21.2, Math.PI * 0.75, 1, { cast: false });
+  // stop / parking signs at some intersections
+  for (const [sx, sz, r] of [[-20.6, -11.4, Math.PI / 4], [20.6, 43.4, -Math.PI * 0.75], [43.4, -43.4, Math.PI], [-43.4, 20.6, Math.PI / 2]]) {
+    placeI(M.stopSign, sx, sz, r, 1, { cast: false });
+  }
+  placeI(M.aoPsign, -11.6, 20.5, Math.PI / 2, 1, { cast: false });
+  placeI(M.aoPsign, 11.6, -44.5, 0, 1, { cast: false });
+  // mopeds + bicycles parked at kerbs / racks
+  placeI(M.moped, -20.3, -11.9, Math.PI / 2, 1, { cast: false });
+  placeI(M.moped, 44.2, 20.4, -Math.PI / 2, 1, { cast: false });
+  placeI(M.scooter, -11.8, -20.5, 0.4, 1, { cast: false });
+  placeI(M.bikeRack, 12.3, 20.4, 0, 1, { cast: false });
+  placeI(M.bicycle, 12.3, 20.9, 0, 1, { cast: false });
+  placeI(M.bikeRack, -4.6, -19.6, Math.PI / 2, 1, { cast: false });
+  placeI(M.bicycle, -4.1, -19.6, Math.PI / 2, 1, { cast: false });
+  // litter bins (vinish) near shelters
+  placeI(M.vLitter, -12.2, -0.6, -Math.PI / 2, 1, { cast: false });
+  placeI(M.wheelie, 24.5, 44.5, 0.5, 1, { cast: false });
+  placeI(M.vDumpster, -44.5, -27.5, Math.PI / 2, 1, { cast: false });
+  placeI(M.wheelBin, 44.6, 27.8, -0.4, 1, { cast: false });
+}
 
-  /* ----- moving traffic ----- */
-  initTraffic(carModels);
+/* ----- street lights + traffic lights ----- */
+function buildLights() {
+  for (const X of ROAD_XS) for (let z = -60; z <= 60; z += 16) {
+    if (ROAD_ZS.some(nz => Math.abs(z - nz) < 9)) continue;
+    const side = (Math.round(z / 16) % 2 === 0) ? -1 : 1;
+    placeI(M.lightSq, X + side * 3.6, z, side < 0 ? -Math.PI / 2 : Math.PI / 2, TILE, { cast: false });
+  }
+  for (const Z of ROAD_ZS) for (let x = -60; x <= 60; x += 16) {
+    if (ROAD_XS.some(nx => Math.abs(x - nx) < 9)) continue;
+    const side = (Math.round(x / 16) % 2 === 0) ? -1 : 1;
+    placeI(M.lightCv, x, Z + side * 3.6, side < 0 ? Math.PI : 0, TILE, { cast: false });
+  }
+  for (const X of ROAD_XS) for (const Z of ROAD_ZS) {
+    placeI(M.traffic, X - 4.7, Z - 4.7, Math.PI * 0.75, TILE, { cast: false });
+    placeI(M.traffic, X + 4.7, Z - 4.7, Math.PI * 0.25, TILE, { cast: false });
+    placeI(M.traffic, X - 4.7, Z + 4.7, -Math.PI * 0.25, TILE, { cast: false });
+    placeI(M.traffic, X + 4.7, Z + 4.7, -Math.PI * 0.75, TILE, { cast: false });
+  }
+}
+
+/* ----- parked cars on the kerb band + industrial trucks ----- */
+function buildParked() {
+  const carModels = [M.sedan, M.taxi, M.suv, M.van, M.hatch, M.police, M.delivery];
+  let ci = 0;
+  const park = (x, z, rotY) => placeI(carModels[ci++ % carModels.length], x, z, rotY, 1.45, { cast: true });
+  for (const X of ROAD_XS) for (let z = -58; z <= 58; z += 15) {
+    if (ROAD_ZS.some(nz => Math.abs(z - nz) < 8)) continue;
+    const h = hash2(X * 1.3, z * 2.9);
+    if (h < 0.42) continue;
+    const side = h > 0.71 ? 1 : -1;
+    park(X + side * 2.8, z + (h - 0.5) * 4, side < 0 ? Math.PI : 0);
+  }
+  for (const Z of ROAD_ZS) for (let x = -58; x <= 58; x += 15) {
+    if (ROAD_XS.some(nx => Math.abs(x - nx) < 8)) continue;
+    const h = hash2(x * 2.9, Z * 1.3);
+    if (h < 0.42) continue;
+    const side = h > 0.71 ? 1 : -1;
+    park(x + (h - 0.5) * 4, Z + side * 2.8, side < 0 ? Math.PI / 2 : -Math.PI / 2);
+  }
+  // industrial trucks in the east strip yards
+  placeI(M.truckCargo, 60, -6, Math.PI, 3.2);
+  placeI(M.truckGreen, 61, 26, Math.PI, 3.2);
+  placeI(M.truckCargo, 59, 58, Math.PI * 0.95, 3.2);
 }
 
 /* ---------- traffic: cars driving the network (left-hand traffic) ---------- */
-const LANE = 1.2;      // lane centre offset from road centre
-const STOP_D = 5.4;    // stop line distance from intersection centre (intersection half-size is 4)
+const LANE = 1.2;
+const STOP_D = 5.4;
 const DIRS = { E: { x: 1, z: 0 }, W: { x: -1, z: 0 }, S: { x: 0, z: 1 }, N: { x: 0, z: -1 } };
 const REV = { E: 'W', W: 'E', S: 'N', N: 'S' };
+const NX = ROAD_XS.length, NZ = ROAD_ZS.length;
 const NODES = [];
-for (let j = 0; j < 3; j++) for (let i = 0; i < 3; i++) NODES.push({ i, j, x: ROAD_XS[i], z: ROAD_ZS[j] });
+for (let j = 0; j < NZ; j++) for (let i = 0; i < NX; i++) NODES.push({ i, j, x: ROAD_XS[i], z: ROAD_ZS[j] });
 function neighborNode(node, dir) {
   const d = DIRS[dir], i = node.i + d.x, j = node.j + d.z;
-  return (i < 0 || i > 2 || j < 0 || j > 2) ? null : NODES[j * 3 + i];
+  return (i < 0 || i >= NX || j < 0 || j >= NZ) ? null : NODES[j * NX + i];
 }
-// lane position at signed distance `dist` from node centre, travelling `dir` (left-hand traffic)
 function lanePoint(node, dir, dist) {
   const d = DIRS[dir];
   const ox = dir === 'S' ? LANE : dir === 'N' ? -LANE : 0;
@@ -243,7 +595,6 @@ function lanePoint(node, dir, dist) {
   return { x: node.x + d.x * dist + ox, z: node.z + d.z * dist + oz };
 }
 
-/* signals: all intersections share one cycle. NS green 0-9s, NS yellow 9-10.5, EW green 10.5-19, EW yellow 19-20 */
 const SIG_CYCLE = 20;
 let simTime = 0;
 function signalFor(dir) {
@@ -252,7 +603,6 @@ function signalFor(dir) {
   return p < 10.5 ? 'R' : p < 19 ? 'G' : 'Y';
 }
 
-/* path segments: straight lines and quadratic-bezier turns, arc-length parametrised */
 function lineSeg(a, b) {
   return { type: 'line', ax: a.x, az: a.z, bx: b.x, bz: b.z, len: Math.hypot(b.x - a.x, b.z - a.z) };
 }
@@ -277,7 +627,6 @@ function segPoint(seg, s) {
       dx: (seg.bx - seg.ax) / (seg.len || 1), dz: (seg.bz - seg.az) / (seg.len || 1),
     };
   }
-  // bezier: walk the sampled polyline to distance s
   let acc = 0, prev = seg.p0;
   for (const p of seg.pts) {
     const d = Math.hypot(p.x - prev.x, p.z - prev.z);
@@ -293,22 +642,18 @@ function segPoint(seg, s) {
 
 const cars = [];
 function makeCarSegToStop(car, fromNode, dir) {
-  // line from the exit point of fromNode to the stop line of the next intersection
   const next = neighborNode(fromNode, dir);
   car.seg = lineSeg(lanePoint(fromNode, dir, STOP_D), lanePoint(next, dir, -STOP_D));
   car.s = 0; car.state = 'toStop'; car.endNode = next; car.dir = dir;
 }
 function decideTurn(car) {
-  // car is stopped/at the stop line of car.endNode, heading car.dir -> build the next segment
   const B = car.endNode, dir = car.dir;
   const exits = Object.keys(DIRS).filter(d => neighborNode(B, d) && d !== REV[dir]);
   const nd = exits[Math.floor(Math.random() * exits.length)];
   if (nd === dir) { makeCarSegToStop(car, B, dir); return; }
-  // turn: bezier from stop line of B (arrival lane) to exit point of B (departure lane)
   const p0 = lanePoint(B, dir, -STOP_D);
   const p2 = lanePoint(B, nd, STOP_D);
   const dIn = DIRS[dir], dOut = DIRS[nd];
-  // control point = intersection of the two lane lines
   const rx = p2.x - p0.x, rz = p2.z - p0.z;
   const det = dIn.x * dOut.z - dIn.z * dOut.x;
   const t = (rx * dOut.z - rz * dOut.x) / det;
@@ -317,10 +662,9 @@ function decideTurn(car) {
   car.s = 0; car.state = 'turn'; car.turnNode = B; car.turnDir = nd;
 }
 function initTraffic(carModels) {
-  // spread 8 cars over the directed edges of the 3x3 intersection graph
   const edges = [];
   for (const n of NODES) for (const d of Object.keys(DIRS)) if (neighborNode(n, d)) edges.push([n, d]);
-  const picks = [0, 3, 6, 9, 12, 14, 17, 21];
+  const picks = [0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44];
   picks.forEach((ei, k) => {
     const [from, dir] = edges[ei % edges.length];
     const model = carModels[k % carModels.length];
@@ -365,14 +709,94 @@ window.__carDebug = () => cars.map(c => ({
 }));
 window.__signalDebug = () => ({ t: +simTime.toFixed(1), NS: signalFor('N'), EW: signalFor('E') });
 
-/* ---------- character ---------- */
+/* ---------- pedestrians walking the sidewalks ---------- */
+// phi = native forward offset: rotation.y = atan2(dx,dz) - phi faces the movement direction
+const PEOPLE = [
+  { path: 'assets/people/man-blue.glb', clip: 'andar', phi: 0, scale: 0.96 },
+  { path: 'assets/people/man-red.glb', clip: 'andar', phi: 0, scale: 0.98 },
+  { path: 'assets/people/woman-pink.glb', clip: 'andar', phi: 0, scale: 1.04 },
+  { path: 'assets/people/woman-purple.glb', clip: 'andar', phi: 0, scale: 1.0 },
+  { path: 'assets/people/oldman-hat.glb', clip: 'andar', phi: Math.PI, scale: 1.0 },
+  { path: 'assets/people/worker.glb', clip: 'andar', phi: Math.PI, scale: 1.0 },
+  { path: 'assets/people/kid.glb', clip: 'Walk', phi: Math.PI / 2, scale: 0.82 },
+];
+const walkers = [];
+function blockRing(bc, br) {
+  const [tx0, tx1] = BLOCKS[bc], [tz0, tz1] = BLOCKS[br];
+  const x0 = Math.max(tx0 * TILE - 4.7, -65), x1 = Math.min(tx1 * TILE + 4.7, 65);
+  const z0 = Math.max(tz0 * TILE - 4.7, -65), z1 = Math.min(tz1 * TILE + 4.7, 65);
+  return [[x0, z0], [x1, z0], [x1, z1], [x0, z1]];
+}
+async function buildWalkers() {
+  // [personIdx, corners, dir(1=cw order / -1=reverse), speed, phase]
+  const jobs = [
+    [0, blockRing(1, 0), 1, 1.35, 0.0],
+    [1, blockRing(0, 3), -1, 1.5, 0.3],
+    [2, blockRing(2, 1), 1, 1.3, 0.5],   // around the park block
+    [3, blockRing(3, 2), -1, 1.45, 0.1],
+    [4, blockRing(2, 3), 1, 0.95, 0.6],
+    [5, blockRing(3, 3), -1, 1.6, 0.2],
+    [6, [[-10.2, -42.2], [10.2, -42.2], [10.2, -21.8], [-10.2, -21.8]], 1, 1.7, 0.0], // park inner loop
+    [1, blockRing(1, 4), -1, 1.4, 0.45],
+    [5, blockRing(0, 1), 1, 1.5, 0.7],
+    [3, blockRing(4, 1), -1, 1.35, 0.15],
+  ];
+  for (const [pi, corners, dir, speed, phase] of jobs) {
+    const spec = PEOPLE[pi];
+    const gltf = await loadGltf(spec.path);
+    const o = gltf.scene;
+    o.scale.setScalar(spec.scale);
+    o.traverse(n => { if (n.isMesh) { n.castShadow = true; } });
+    scene.add(o);
+    const mixer = new THREE.AnimationMixer(o);
+    const clip = gltf.animations.find(a => a.name === spec.clip) || gltf.animations[0];
+    const action = mixer.clipAction(clip);
+    action.play();
+    const pts = dir > 0 ? corners : [...corners].reverse();
+    // perimeter + phase -> start segment/offset
+    const segs = [];
+    let total = 0;
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[i], b = pts[(i + 1) % pts.length];
+      const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      segs.push({ a, b, len }); total += len;
+    }
+    let dist = phase * total, si = 0;
+    while (dist > segs[si].len) { dist -= segs[si].len; si++; }
+    walkers.push({ obj: o, mixer, action, spec, segs, si, s: dist, speed, angle: 0 });
+  }
+}
+function updateWalkers(dt) {
+  for (const w of walkers) {
+    w.s += w.speed * dt;
+    let seg = w.segs[w.si];
+    while (w.s > seg.len) { w.s -= seg.len; w.si = (w.si + 1) % w.segs.length; seg = w.segs[w.si]; }
+    const t = seg.len ? w.s / seg.len : 0;
+    const x = seg.a[0] + (seg.b[0] - seg.a[0]) * t;
+    const z = seg.a[1] + (seg.b[1] - seg.a[1]) * t;
+    const dx = (seg.b[0] - seg.a[0]) / (seg.len || 1), dz = (seg.b[1] - seg.a[1]) / (seg.len || 1);
+    w.obj.position.set(x, 0, z);
+    const target = Math.atan2(dx, dz) - w.spec.phi;
+    let diff = target - w.angle;
+    while (diff > Math.PI) diff -= Math.PI * 2;
+    while (diff < -Math.PI) diff += Math.PI * 2;
+    w.angle += diff * Math.min(1, dt * 8);
+    w.obj.rotation.y = w.angle;
+    w.action.timeScale = w.speed / 1.35;
+    w.mixer.update(dt);
+  }
+}
+window.__walkerDebug = () => walkers.map(w => ({
+  x: +w.obj.position.x.toFixed(1), z: +w.obj.position.z.toFixed(1), rotY: +w.obj.rotation.y.toFixed(2),
+}));
+
+/* ---------- player character ---------- */
 let player = null, mixer = null, actions = {}, currentAction = null;
-const playerState = { pos: new THREE.Vector3(10, 0, 12.6), angle: Math.PI, speed: 0 };
+const playerState = { pos: new THREE.Vector3(4, 0, 19.6), angle: Math.PI, speed: 0 };
 
 async function buildPlayer() {
   const gltf = await loadGltf('assets/character/person.glb');
   player = gltf.scene;
-  // hide held weapons (fantasy pack props)
   player.traverse(n => { if (/knife|crossbow|throwable/i.test(n.name)) n.visible = false; });
   const targetHeight = 1.75;
   const box = new THREE.Box3().setFromObject(player);
@@ -395,7 +819,7 @@ function playAction(name) {
 }
 
 /* ---------- input: virtual joystick + keyboard ---------- */
-const joy = { x: 0, y: 0, mag: 0 }; // x: right+, y: down+ (screen space)
+const joy = { x: 0, y: 0, mag: 0 };
 {
   const zone = document.getElementById('joy-zone');
   const knob = document.getElementById('joy-knob');
@@ -442,7 +866,7 @@ function inputVector() {
   if (keys.KeyW || keys.ArrowUp) ky -= 1;
   if (keys.KeyS || keys.ArrowDown) ky += 1;
   if (kx || ky) { const l = Math.hypot(kx, ky); x = kx / l; y = ky / l; mag = 1; }
-  if (AUTOTEST) { // scripted walk: north, then east, then south-west
+  if (AUTOTEST) {
     const t = performance.now() / 1000 % 12;
     if (t < 4) { x = 0; y = -1; mag = 0.8; }
     else if (t < 8) { x = 1; y = 0; mag = 1; }
@@ -456,14 +880,11 @@ const clock = new THREE.Clock();
 const camTarget = new THREE.Vector3();
 const posEl = document.getElementById('pos');
 let frames = 0;
+window.__perf = { calls: 0, tris: 0 };
+window.__perfDebug = () => ({ ...window.__perf, cars: cars.length, walkers: walkers.length });
 
 function tick() {
   requestAnimationFrame(tick);
-  // Advance game time by real elapsed time, split into substeps of at most
-  // 1/30s. Previously dt was clamped to 0.05s per rendered frame, so below
-  // 20fps the whole simulation (cars, signals) ran in slow motion — at a few
-  // fps the cars looked completely stopped. One frame now advances at most
-  // 1s of game time, so returning from a background tab causes no big jump.
   const frameDt = AUTOTEST ? 1 / 30 : Math.min(clock.getDelta(), 1.0);
   const steps = Math.max(1, Math.ceil(frameDt / (1 / 30)));
   const dt = frameDt / steps;
@@ -471,6 +892,8 @@ function tick() {
   if (player && (frames & 15) === 0)
     posEl.textContent = `pos: x=${playerState.pos.x.toFixed(1)} z=${playerState.pos.z.toFixed(1)} speed=${playerState.speed.toFixed(1)}`;
   renderer.render(scene, camera);
+  window.__perf.calls = renderer.info.render.calls;
+  window.__perf.tris = renderer.info.render.triangles;
   frames++;
   if (frames === 30) window.__protoReady = true;
 }
@@ -480,6 +903,7 @@ function stepFrame(dt) {
   const { x, y, mag } = inputVector();
 
   updateTraffic(dt);
+  updateWalkers(dt);
 
   if (player) {
     const maxSpeed = 5.2;
@@ -497,17 +921,15 @@ function stepFrame(dt) {
     }
     player.position.copy(playerState.pos);
     player.rotation.y = playerState.angle;
-    // animation state
     if (speed < 0.15) playAction('Idle');
     else if (speed < 3.1) { playAction('Walking_A'); currentAction.timeScale = 0.7 + speed * 0.25; }
     else { playAction('Running_A'); currentAction.timeScale = 0.6 + speed * 0.14; }
     mixer.update(dt);
-    // camera follow (fixed angle, slightly above and behind)
     camTarget.set(playerState.pos.x, 0, playerState.pos.z);
     const desired = new THREE.Vector3(camTarget.x, 11.5, camTarget.z + 13.5);
     camera.position.lerp(desired, 1 - Math.exp(-4 * dt));
     camera.lookAt(camTarget.x, 1.2, camTarget.z);
-    if (TOPVIEW) { camera.position.set(0, 135, 0.01); camera.lookAt(0, 0, 0); }
+    if (TOPVIEW) { camera.position.set(0, 185, 0.01); camera.lookAt(0, 0, 0); }
   }
 }
 
@@ -522,6 +944,7 @@ addEventListener('resize', () => {
   try {
     await buildCity();
     await buildPlayer();
+    await buildWalkers();
     camera.position.set(playerState.pos.x, 11.5, playerState.pos.z + 13.5);
     const el = document.getElementById('loading');
     el.style.opacity = '0';
