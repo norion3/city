@@ -459,7 +459,23 @@ let frames = 0;
 
 function tick() {
   requestAnimationFrame(tick);
-  const dt = AUTOTEST ? 1 / 30 : Math.min(clock.getDelta(), 0.05);
+  // Advance game time by real elapsed time, split into substeps of at most
+  // 1/30s. Previously dt was clamped to 0.05s per rendered frame, so below
+  // 20fps the whole simulation (cars, signals) ran in slow motion — at a few
+  // fps the cars looked completely stopped. One frame now advances at most
+  // 1s of game time, so returning from a background tab causes no big jump.
+  const frameDt = AUTOTEST ? 1 / 30 : Math.min(clock.getDelta(), 1.0);
+  const steps = Math.max(1, Math.ceil(frameDt / (1 / 30)));
+  const dt = frameDt / steps;
+  for (let i = 0; i < steps; i++) stepFrame(dt);
+  if (player && (frames & 15) === 0)
+    posEl.textContent = `pos: x=${playerState.pos.x.toFixed(1)} z=${playerState.pos.z.toFixed(1)} speed=${playerState.speed.toFixed(1)}`;
+  renderer.render(scene, camera);
+  frames++;
+  if (frames === 30) window.__protoReady = true;
+}
+
+function stepFrame(dt) {
   simTime += dt;
   const { x, y, mag } = inputVector();
 
@@ -492,12 +508,7 @@ function tick() {
     camera.position.lerp(desired, 1 - Math.exp(-4 * dt));
     camera.lookAt(camTarget.x, 1.2, camTarget.z);
     if (TOPVIEW) { camera.position.set(0, 135, 0.01); camera.lookAt(0, 0, 0); }
-    if ((frames & 15) === 0)
-      posEl.textContent = `pos: x=${playerState.pos.x.toFixed(1)} z=${playerState.pos.z.toFixed(1)} speed=${speed.toFixed(1)}`;
   }
-  renderer.render(scene, camera);
-  frames++;
-  if (frames === 30) window.__protoReady = true;
 }
 
 addEventListener('resize', () => {
