@@ -20,6 +20,17 @@ http://creativecommons.org/publicdomain/zero/1.0/
 
 Kenney のモデルは共有テクスチャ `Textures/colormap.png` を参照するため、各アセットフォルダに同梱しています。
 
+## 効果音（Kenney — https://kenney.nl）ライセンス: **CC0**
+
+| パック | 出所 | 使用ファイル |
+|---|---|---|
+| Impact Sounds | https://kenney.nl/assets/impact-sounds | impactSoft_heavy_000.ogg → `assets/audio/drop-soft-0.ogg`、impactSoft_heavy_001.ogg → `assets/audio/drop-soft-1.ogg`（落下音。Base64 テキスト `.b64` として同梱し実行時に復元） |
+
+- v11 で落下音に採用。入手経路: kenney.nl の直接ダウンロードがこの環境から
+  取得できなかったため、同 CC0 パックを再配布している GitHub ミラー
+  (Barty-Bart/motion-graphics) から取得し、パックのライセンス (CC0) を
+  アセットページで確認済み。
+
 ## 人物（KayKit — Kay Lousberg）
 
 | パック | 出所 | ライセンス | 使用モデル |
@@ -91,7 +102,7 @@ Kenney のモデルは共有テクスチャ `Textures/colormap.png` を参照す
 | パック | 出所 | ライセンス | 使用モデル |
 |---|---|---|---|
 | Kenney 各キット（tge-assets ミラー経由） | https://github.com/Hidencod/TinyGameEngine のモデルライブラリ（Kenney 公式モデルのテクスチャ埋め込み変換版。同リポジトリ LICENSE で「変換した派生ファイルも CC0」と明記） | **CC0**（原作者: Kenney — https://kenney.nl） | City Kit (Commercial): building-skyscraper-b/d/e, building-g/h/l/m（`assets/buildings/`）／ City Kit (Suburban): building-type-g/j/k/n/r/u（`assets/houses/`）／ Cube Pets: animal-cat（猫）, animal-dog（犬）（`assets/animals/`、walk/idle アニメ付き） |
-| kit-cidade-lowpoly | https://github.com/kayquer/kit-cidade-lowpoly （作者: Kayque） | **CC0**（リポジトリ同梱 LICENSE で確認） | mercado（スーパーマーケット）, shopping（ショッピング棟）, restaurante, loja_esquina（`assets/town/`）／ predio_alto, predio_apartamentos, hotel, predio_misto（`assets/buildings/kc-*.glb`）／ casa_sobrado, casa_terraco, casas_geminadas（`assets/houses/kc-*.glb`） |
+| kit-cidade-lowpoly | https://github.com/kayquer/kit-cidade-lowpoly （作者: Kayque） | **CC0**（リポジトリ同梱 LICENSE で確認） | mercado（スーパーマーケット）, shopping（ショッピング棟）, restaurante, loja_esquina（`assets/town/`）／ predio_alto, predio_apartamentos, hotel, predio_misto（`assets/buildings/kc-*.glb`）／ casa_sobrado, casa_terraco, casas_geminadas（`assets/houses/kc-*.glb`）／ v11 追加: casa_media, casa_simples_b, casa_simples_c, casa_sotao, casa_madeira_sul（`assets/houses/kc-casa-*.glb`、住宅バリエーション）※ mercado は v11 でちらつきのため使用停止（ファイルは残置） |
 | retro-town-buildings-low-poly-3d | https://github.com/kayquer/retro-town-buildings-low-poly-3d （作者: Kayque） | **CC0**（リポジトリ同梱 LICENSE で確認） | downtown_highrise_building（`assets/buildings/rt-highrise.glb`）, downtown_office_building（`rt-office.glb`） |
 
 - KayKit City Builder Bits 1.0（Kay Lousberg、**CC0**、同梱 LICENSE.txt で確認）もライセンス再確認を行いましたが、.gltf 分割ファイル形式で、優先モデルが他パックで揃ったため今回は取り込んでいません。
