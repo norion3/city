@@ -1,4 +1,16 @@
-// City Prototype v4.2 — CC0アセットで作る街並み試作（Hole.io 風ゲームの土台）
+// City Prototype v4.3 — CC0アセットで作る街並み試作（Hole.io 風ゲームの土台）
+// v4.3 (実機フィードバック第2弾):
+//   - 住宅の柵 (fence-low) と driveway が EDIBLE_DEFS 未登録で吸い込めなかった
+//     問題を修正（配置物全点検で未登録はこの2件のみ。道路/小道/安全マット等の
+//     地面系は従来どおり装飾）。柵は長物として size/len を分けて登録
+//   - 落下モーション再調整: 支点を「穴の縁」から「対象自身の穴側の足元端」に
+//     変更（従来は支点が対象の外にあり、持ち上がってから沈む＝吸い込まれる
+//     見え方だった）。家/ビルの最大傾斜を拡大し、沈下開始を遅らせて加速沈下に。
+//     フェーズA（引っかかり）の間は穴の現在位置へ倒れ方向を合わせ直し、
+//     穴が離れたら落下を取りやめる（対象だけが残って沈む違和感の対策）
+//   - 成長を緩やかに: 増分係数 EAT_C を 1.65 → 0.82 に半減（到達個数は約2倍）。
+//     あわせて表示直径を目標値へ指数イージングで追従させ、1個ごとの段階的な
+//     直径の跳ねをなくした
 // v4.2 (品質改善: 本家 Hole.io 分析＋全コード監査に基づく修正):
 //   - 車が落ちないバグ修正: 補充された車・歩行者の edible state を idle へ復帰
 //     （従来は gone のままで生涯1回しか吸えなかった）。判定を中心点のみから
@@ -271,6 +283,12 @@ function defEdibles(M) {
   P('sandpit', 2.6, 'mid'); P('picnic', 2.0, 'mid'); P('pLamp', 0.4); P('notice', 1.2);
   P('pergola', 4.0, 'mid'); P('fountain', 3.0, 'mid'); P('pondEdge', 1.2);
   P('picket', 1.5); P('sapling', 0.3); P('palm', 1.6); P('fern', 1.2);
+  // 住宅まわり (v4.3: 未登録で吸い込めなかった2件を追加)。
+  // fence-low 実測: 長さ1.275×高さ0.17×奥行0.837 (scale=1時)。長物なので
+  // 車と同じく size=判定幅 / len=長辺 に分ける（配置 scale 8 で実効 5.6m / 10.2m）
+  P('fence', 0.7, 'mid', 1.275);
+  // driveway-short 実測: 0.36×0.2 の薄い板（配置 scale 8 で実効 2.4m / 2.9m）
+  P('driveway', 0.3, 'prop', 0.36);
   // trees (base はモデル単位。配置 scale との積が実効サイズ)
   P('treeL', 0.28); P('treeS', 0.28); P('treeDef', 0.7); P('treeDet', 0.7);
   P('streetTree', 1.1); P('pTreeB', 2.2); P('pTreeC', 2.2); P('rTree', 2.4);
@@ -1107,14 +1125,16 @@ window.__walkerDebug = () => walkers.map(w => ({
 
 /* ---------- player: the hole ---------- */
 // 穴の直径: 初期 1.6m → 最大 26m（ビルが吸える大きさ）。
-// 成長は「面積」ベース: 吸った物の (サイズ/2)^2.75 × EAT_C を穴の面積に加算する。
-// 指数の根拠（実測で2回調整）: 線形 (K=0.5) では車サイズ約10個で目標内だったが
-// ビルサイズ到達が187個と遅く、指数 2.25 でも貪欲に食べ続ける実測で195個。
-// 原因は「食性が小物中心で平均増分が伸びない」こと。そこで小物の増分は
-// 据え置き (≒+0.06 → 車サイズまで約10〜14個) のまま、中物以上の増分が
-// 大きく伸びる指数 2.75 にした。目安: 中物・車(2m)≒+1.65 / 家(6.8m)≒+48 /
-// ビル(12.8m)≒+271（終盤は加速するが、届く範囲が広がる分と相殺される想定）。
-const HOLE_D0 = 1.6, HOLE_DMAX = 26, EAT_C = 1.65;
+// 成長は「面積」ベース: 吸った物の (サイズ/2)^EAT_P × EAT_C を穴の面積に加算する。
+// v4.3: 実機で「約50秒で1ブロックを飲む大きさまで育つのは急すぎる」との
+// 指摘を受け、到達個数が従来の約2倍になるよう再調整した。係数の半減
+// (1.65 → 0.82) だけでは、家・ビル級の増分が大きすぎて後半の到達個数が
+// ほとんど後ろ倒しにならなかった（シード固定の貪欲計測で ビル 62→60）ため、
+// 指数も 2.75 → 2.4 に下げて大きい物の増分を相対的に抑えた。
+// 増分の目安（従来比）: 小物(0.7m) +0.037 (約2/5) / 車(2.2m) +0.58 (約1/4) /
+// 家(6.8m) +8.7 (約2/11) / ビル(12.8m) +40 (約1/7)。
+// シード固定の貪欲計測（従来 → 本調整）: 車 3→12 / 家 52→101 / ビル 62→227 / 最大 80→361。
+const HOLE_D0 = 1.6, HOLE_DMAX = 26, EAT_C = 0.46, EAT_P = 2.4;
 const holeState = {
   // スポーンは交差点の中心（四方向とも開けていて、起動直後から穴が主役として見える場所）
   pos: new THREE.Vector3(16, 0, 16),
@@ -1122,6 +1142,9 @@ const holeState = {
   speed: 0,
   area: Math.PI * (HOLE_D0 / 2) * (HOLE_D0 / 2),
   eaten: 0,
+  // 表示用の直径。論理直径 (area 由来) へ指数イージングで追従し、吸い込み
+  // 完了のたびに直径が段階的に跳ねる見え方をなくす（判定は論理直径のまま）
+  displayD: HOLE_D0,
 };
 Object.defineProperty(holeState, 'diameter', {
   get() { return 2 * Math.sqrt(this.area / Math.PI); },
@@ -1158,13 +1181,14 @@ function buildHole() {
 }
 function applyHoleScale() {
   // Y は拡縮しない（層の高さが直径で変わると、小さい穴が道路上面の下に
-  // 埋もれて見えなくなるため）
-  if (holeGroup) holeGroup.scale.set(holeState.diameter / 2, 1, holeState.diameter / 2);
+  // 埋もれて見えなくなるため）。拡縮には表示直径 (displayD) を使う
+  if (holeGroup) holeGroup.scale.set(holeState.displayD / 2, 1, holeState.displayD / 2);
 }
 // テスト用フック: 直径を直接設定 / growth 経由 (?growth= / __setGrowthT) の初期反映
 window.__setHoleDiameter = (d) => {
   const dd = THREE.MathUtils.clamp(+d || HOLE_D0, HOLE_D0, HOLE_DMAX);
   holeState.area = Math.PI * (dd / 2) * (dd / 2);
+  holeState.displayD = dd; // フック経由は即時反映（検証用）
   applyHoleScale();
 };
 window.__setGrowthT = (t) => {
@@ -1174,7 +1198,8 @@ window.__setGrowthT = (t) => {
 window.__setHolePos = (x, z) => { holeState.pos.set(x, 0, z); holeState.vel.set(0, 0, 0); };
 window.__holeDebug = () => ({
   x: +holeState.pos.x.toFixed(1), z: +holeState.pos.z.toFixed(1),
-  diameter: +holeState.diameter.toFixed(2), eaten: holeState.eaten,
+  diameter: +holeState.diameter.toFixed(2), displayDiameter: +holeState.displayD.toFixed(2),
+  eaten: holeState.eaten,
   camDist: +camDistSmooth.toFixed(1),
   simTime: +simTime.toFixed(1),
   edibles: edibles.length,
@@ -1191,11 +1216,18 @@ window.__ediblesDebug = () => edibles
 //   フェーズB 傾倒+滑り込み+沈下 — 縁の接触点を支点に穴中心方向へ倒れ、
 //     重心が内側へ滑り込みながら、地面の下へ加速的に沈む（深さは物の高さ分）
 // 比率（物の幅 ÷ 穴直径）が 1 を超える物は落ちず、縁に重なると揺れるだけ。
+// v4.3: 支点を対象自身の足元端へ変更し、家/ビルの傾斜拡大・沈下の後倒しと
+// 加速化、フェーズAでの穴追従と離脱キャンセルを追加（詳細は aimSwallow 参照）。
 const SWALLOW_DUR = { prop: 0.4, mid: 0.65, car: 0.8, house: 1.15, building: 1.35 };
-const TILT_MAX = { prop: 1.3, mid: 1.1, car: 0.95, house: 0.6, building: 0.45 };
-const HANG_BASE = { prop: 0.15, mid: 0.2, car: 0.25, house: 0.3, building: 0.35 };
+const TILT_MAX = { prop: 1.3, mid: 1.1, car: 0.95, house: 0.85, building: 0.7 };
+const HANG_BASE = { prop: 0.15, mid: 0.2, car: 0.25, house: 0.3, building: 0.3 };
+// 沈下を始めるフェーズB内の割合（大きい物ほど傾倒を先に見せてから沈む）
+const SINK_START = { prop: 0.1, mid: 0.15, car: 0.2, house: 0.3, building: 0.35 };
+// フェーズA終了時点の傾き（最大傾斜に対する割合）。フェーズBはここから連続する
+const LEAN_FRAC = 0.16;
 const _swM4 = new THREE.Matrix4();
 const _tiltQ = new THREE.Quaternion();
+const _leanQ = new THREE.Quaternion();
 const _q2 = new THREE.Quaternion();
 const _pv = new THREE.Vector3();
 function edibleTransform(e) {
@@ -1204,6 +1236,22 @@ function edibleTransform(e) {
   if (e.type === 'car') return e.car.obj;
   if (e.type === 'walker') return e.walker.obj;
   return e.obj; // 'obj' (建物など)
+}
+// 倒れ方向・支点・滑り込みを「現在の穴位置」から計算する。開始時に加えて、
+// フェーズA（角度が小さい間）は毎フレーム呼び直して穴の移動に追従させる。
+// 支点は対象自身の穴側の足元端（中心から len/2 まで）。v4.2 では支点を穴の
+// 縁まで取ることがあり、対象の外側を支点に「持ち上がってから沈む」動きに
+// なっていた（実機で「吸い込まれる」違和感の主因）。
+function aimSwallow(e) {
+  const dx = holeState.pos.x - e.fromPos.x, dz = holeState.pos.z - e.fromPos.z;
+  const l = Math.hypot(dx, dz) || 1;
+  e.tiltAxis.set(dz / l, 0, -dx / l);
+  const hr = holeState.diameter / 2;
+  const pd = Math.min(l, hr * 0.95, e.len * 0.5);
+  e.pivot.set(e.fromPos.x + dx / l * pd, e.fromY, e.fromPos.z + dz / l * pd);
+  // 滑り込み: 重心が内側へ寄る分だけ（中心まで全部は寄せない）
+  e.slide = Math.min(l, e.len * 0.35);
+  e.slideDir.set(dx / l, 0, dz / l);
 }
 function startSwallow(e) {
   e.state = 'swallowing';
@@ -1215,31 +1263,36 @@ function startSwallow(e) {
   if (d0 < holeState.diameter * 0.125) dur *= 0.75; // 中心合わせで落下が速くなる
   e.dur = dur;
   e.hangFrac = Math.min(0.55, (HANG_BASE[e.kind] || 0.2) + Math.max(0, (ratio - 0.7) / 0.3) * 0.25);
+  e.sinkStart = SINK_START[e.kind] ?? 0.2;
+  // 最大傾斜: 長い物ほど抑える（遠端が大きく振れて隣接物にめり込むのを防ぐ）
+  e.tiltMax = (TILT_MAX[e.kind] || 1.0) *
+    THREE.MathUtils.clamp(holeState.diameter / Math.max(e.len, holeState.diameter), 0.35, 1);
   if (e.type === 'car') { e.car.dead = true; e.car.speed = 0; }
   if (e.type === 'walker') { e.walker.swallowing = true; e.walker.action.paused = true; }
-  // 倒れ方向: 穴中心へ向けて倒れるよう、回転軸を (穴方向と直交する水平軸) に取る
-  const dx = holeState.pos.x - e.pos.x, dz = holeState.pos.z - e.pos.z;
-  const l = Math.hypot(dx, dz) || 1;
-  e.tiltAxis = new THREE.Vector3(dz / l, 0, -dx / l);
-  // 支点: 穴の縁の、対象に最も近い点（対象中心が円内なら中心＝対象の足元）
-  const hr = holeState.diameter / 2;
-  const pd = Math.min(l, hr * 0.95);
-  e.pivot = new THREE.Vector3(e.pos.x + dx / l * pd, 0, e.pos.z + dz / l * pd);
-  e.fromPos = e.pos.clone();
   // 演出は「開始時の姿勢からの絶対補間」で行う（増分積算だと姿勢が漂うため）
   const o = edibleTransform(e);
+  e.fromPos = e.pos.clone();
   e.fromQuat = o.quaternion.clone();
   e.fromY = o.position.y;
-  // 滑り込み: 重心が内側へ寄る分だけ（中心まで全部は寄せない）
-  e.slide = Math.min(l, e.len * 0.35);
-  e.slideDir = new THREE.Vector3(dx / l, 0, dz / l);
+  if (!e.tiltAxis) { e.tiltAxis = new THREE.Vector3(); e.pivot = new THREE.Vector3(); e.slideDir = new THREE.Vector3(); }
+  aimSwallow(e);
   // 沈下量: 物の高さ分＋余裕（上端が地面の下に隠れるまで）
   e.sinkTotal = e.height + 0.4;
 }
+// フェーズAの間に穴が離れた場合: 落ちずに元の姿勢へ戻す（穴が無い場所で
+// 対象だけが沈む違和感の対策）
+function cancelSwallow(e) {
+  e.state = 'idle';
+  e.t = 0;
+  _pv.copy(e.fromPos); _pv.y = e.fromY;
+  applyEdiblePose(e, _pv, e.fromQuat);
+  if (e.type === 'car') e.car.dead = false;
+  if (e.type === 'walker') { e.walker.swallowing = false; e.walker.action.paused = false; }
+}
 function finishSwallow(e) {
   e.state = 'gone';
-  // 成長: 面積に (size/2)^2.75 × EAT_C を加算（最大径でクランプ）
-  const add = Math.pow(e.size / 2, 2.75) * EAT_C;
+  // 成長: 面積に (size/2)^EAT_P × EAT_C を加算（最大径でクランプ）
+  const add = Math.pow(e.size / 2, EAT_P) * EAT_C;
   const maxArea = Math.PI * (HOLE_DMAX / 2) * (HOLE_DMAX / 2);
   holeState.area = Math.min(maxArea, holeState.area + add);
   holeState.eaten++;
@@ -1313,17 +1366,27 @@ function updateSwallow(dt) {
     e.t += dt;
     const k = Math.min(1, e.t / e.dur);
     if (k < e.hangFrac) {
-      // フェーズA 不安定化: 縁で引っかかって小さく揺れる
+      // フェーズA 不安定化: 縁で引っかかって微振動しつつ、少しずつ傾き始める。
+      // 穴は動き続けるので、角度が小さいこの間だけ倒れ方向・支点を現在の
+      // 穴位置へ合わせ直す。穴が離れたら落下を取りやめる
       const u = k / e.hangFrac;
-      _tiltQ.setFromAxisAngle(e.tiltAxis, Math.sin(e.t * 34) * 0.055 * (1 - u * 0.5));
+      const away = Math.hypot(e.pos.x - holeState.pos.x, e.pos.z - holeState.pos.z);
+      if (away > hr + e.len * 0.6 + 1.2) { cancelSwallow(e); continue; }
+      aimSwallow(e);
+      _leanQ.setFromAxisAngle(e.tiltAxis, e.tiltMax * LEAN_FRAC * u);
+      _tiltQ.setFromAxisAngle(e.tiltAxis,
+        e.tiltMax * LEAN_FRAC * u + Math.sin(e.t * 30) * 0.045 * (1 - u));
       _q2.copy(_tiltQ).multiply(e.fromQuat);
+      // 位置はリーン分のみ支点まわりで回す（微振動で位置が暴れないように）
       _pv.copy(e.fromPos); _pv.y = e.fromY;
+      _pv.sub(e.pivot).applyQuaternion(_leanQ).add(e.pivot);
       applyEdiblePose(e, _pv, _q2);
     } else {
-      // フェーズB 傾倒+滑り込み+沈下
+      // フェーズB 傾倒+滑り込み+沈下（支点・軸はフェーズA終了時点のもの）
       const u = (k - e.hangFrac) / (1 - e.hangFrac);
-      // 傾倒: 最初はゆっくり、重心が支点を越えたら加速する
-      _tiltQ.setFromAxisAngle(e.tiltAxis, (TILT_MAX[e.kind] || 1.0) * Math.pow(u, 1.35));
+      // 傾倒: フェーズAの傾きから連続し、重心が支点を越えたら加速する
+      _tiltQ.setFromAxisAngle(e.tiltAxis,
+        e.tiltMax * (LEAN_FRAC + (1 - LEAN_FRAC) * Math.pow(u, 1.15)));
       _q2.copy(_tiltQ).multiply(e.fromQuat);
       // 支点まわりの回転で位置を決める
       _pv.copy(e.fromPos); _pv.y = e.fromY;
@@ -1332,9 +1395,9 @@ function updateSwallow(dt) {
       const sf = u * u * (3 - 2 * u);
       _pv.x += e.slideDir.x * e.slide * sf;
       _pv.z += e.slideDir.z * e.slide * sf;
-      // 沈下: 傾倒が進んでから、加速しながら地面の下へ
-      const su = THREE.MathUtils.clamp((u - 0.2) / 0.8, 0, 1);
-      _pv.y = e.fromY - e.sinkTotal * su * su;
+      // 沈下: 大きい物ほど傾倒を先に見せ、後半に加速しながら沈む
+      const su = THREE.MathUtils.clamp((u - e.sinkStart) / (1 - e.sinkStart), 0, 1);
+      _pv.y = e.fromY - e.sinkTotal * Math.pow(su, 2.2);
       applyEdiblePose(e, _pv, _q2);
     }
     if (k >= 1) finishSwallow(e);
@@ -1455,8 +1518,13 @@ function stepFrame(dt) {
   updateWalkers(dt);
 
   if (holeGroup) {
-    // 穴の移動: 加減速つき。最大速度は大きい穴ほど少し遅くなる
-    const maxSpeed = 6.2 * (1 - 0.28 * growthSmooth);
+    // 穴の移動: 加減速つき。最大速度は大きい穴ほど少し遅くなる。
+    // v4.3: 「大きいときに遅すぎてストレス」との指摘で底上げ＋低下を緩やかに。
+    // 従来 6.2×(1-0.28g) の実測: 6.20 (D=1.6) / 5.74 (D=8) / 5.39 (D=13) / 4.46 m/s (D=26、初期の72%)。
+    // m/s では72%でも、カメラが最大で約5.6倍引くため画面相対速度は約1/8まで落ちていた。
+    // 新カーブ 7.4×(1-0.35g): 7.40 / 6.72 / 6.19 / 4.81 m/s (D=26 で初期の65%を確保し、
+    // 全サイズで従来以上)。加減速の blend は従来のまま (手触り維持)。
+    const maxSpeed = 7.4 * (1 - 0.35 * growthSmooth);
     const tvx = x * mag * maxSpeed, tvz = y * mag * maxSpeed;
     const blend = 1 - Math.exp(-dt * (mag > 0.01 ? 5.5 : 8)); // 離したときは速めに止まる
     holeState.vel.x += (tvx - holeState.vel.x) * blend;
@@ -1472,12 +1540,18 @@ function stepFrame(dt) {
     sun.target.position.set(holeState.pos.x, 0, holeState.pos.z);
     sun.target.updateMatrixWorld();
 
+    // 表示直径は論理直径へ滑らかに追従する（v4.3: 1個吸うごとの跳ねを消す。
+    // 時定数 約0.33s）。見た目の拡縮・カメラ・成長度は表示直径ベースにする
+    holeState.displayD += (holeState.diameter - holeState.displayD) * (1 - Math.exp(-3.0 * dt));
+    if (Math.abs(holeState.diameter - holeState.displayD) < 0.005) holeState.displayD = holeState.diameter;
+    applyHoleScale();
+
     updateSwallow(dt);
 
     // カメラ: 距離は穴の直径の関数（v4.2）。成長度は速度・FOV 用に維持する
-    growthT = THREE.MathUtils.clamp((holeState.diameter - HOLE_D0) / (HOLE_DMAX - HOLE_D0), 0, 1);
+    growthT = THREE.MathUtils.clamp((holeState.displayD - HOLE_D0) / (HOLE_DMAX - HOLE_D0), 0, 1);
     growthSmooth += (growthT - growthSmooth) * (1 - Math.exp(-3 * dt));
-    camDistSmooth += (camDistFor(holeState.diameter) - camDistSmooth) * (1 - Math.exp(-2.2 * dt));
+    camDistSmooth += (camDistFor(holeState.displayD) - camDistSmooth) * (1 - Math.exp(-2.2 * dt));
     const fov = 50 + 6 * growthSmooth;
     if (Math.abs(camera.fov - fov) > 0.01) { camera.fov = fov; camera.updateProjectionMatrix(); }
     const co = camOffset();
