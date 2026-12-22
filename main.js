@@ -1,4 +1,14 @@
-// City Prototype v4 — CC0アセットで作る街並み試作（Hole.io 風ゲームの土台）
+// City Prototype v4.1 — CC0アセットで作る街並み試作（Hole.io 風ゲームの土台）
+// v4.1 (実機フィードバック修正):
+//   - ジョイスティック受付が旧 index.html の固定サイズ指定で 190x190 に潰れて
+//     いた問題を修正（zone を明示的に全画面化）。Pointer Events が発火しない
+//     WebView 向けに Touch Events フォールバックを追加
+//   - 穴の視認性を強化（明色アウトライン＋グラデーション内側＋影）。スポーンを
+//     建物に隠れない交差点中心 (16,16) へ移動
+//   - 画面の文字表示を全廃（HUD/座標/ヒント/ローディング文言を削除、
+//     ローディングはスピナーのみ）
+//   - 吸い込み演出を増分積算から開始姿勢ベースの絶対補間に作り替え
+//
 // Assets: Kenney (CC0), KayKit (CC0), Kayque (CC0), 3dassets.dev (CC0),
 //         agentonair (CC0), Left It Running (CC0), Vinish.Dev (CC BY 4.0) — see CREDITS.md
 //
@@ -45,15 +55,14 @@ function ensureDom() {
         -webkit-user-select:none; user-select:none; -webkit-tap-highlight-color:transparent; }
       #app { position:fixed; inset:0; }
       #app canvas { display:block; }
-      #hud { position:fixed; top:10px; left:12px; color:#fff; z-index:10; pointer-events:none;
-        text-shadow:0 1px 3px rgba(0,0,0,.6); }
-      #hud .title { font-size:15px; font-weight:700; letter-spacing:.04em; }
-      #hud .sub { font-size:11px; opacity:.85; margin-top:2px; }
-      #pos { font-size:11px; opacity:.7; margin-top:2px; font-variant-numeric:tabular-nums; }
+      #joy-zone { position:fixed; left:0; top:0; right:0; bottom:0; width:auto; height:auto;
+        z-index:15; touch-action:none; }
       #loading { position:fixed; inset:0; display:flex; align-items:center; justify-content:center;
-        color:#dfe8ff; background:#0b1020; z-index:20; font-size:14px; transition:opacity .5s; }
-      #hint { position:fixed; right:12px; bottom:12px; color:#fff; font-size:11px; opacity:.75;
-        text-shadow:0 1px 3px rgba(0,0,0,.6); z-index:10; pointer-events:none; text-align:right; }`;
+        background:#0b1020; z-index:20; transition:opacity .5s; }
+      #loading .spin { width:34px; height:34px; border-radius:50%;
+        border:3px solid rgba(255,255,255,.18); border-top-color:rgba(255,255,255,.75);
+        animation:citySpin .8s linear infinite; }
+      @keyframes citySpin { to { transform:rotate(360deg); } }`;
     document.head.appendChild(st);
   }
   const mk = (id, parent, html) => {
@@ -66,21 +75,20 @@ function ensureDom() {
     }
     return el;
   };
-  const app = mk('app');
-  const hud = mk('hud', null,
-    '<div class="title">City Prototype</div>' +
-    '<div class="sub">Hole.io 風テスト版：穴で街を吸い込んで大きくなる（車・建物も吸える）</div>' +
-    '<div id="pos">pos: -</div>');
-  if (!hud.querySelector('#pos')) {
-    const p = document.createElement('div'); p.id = 'pos'; p.textContent = 'pos: -'; hud.appendChild(p);
+  // 旧バージョンの文字表示要素が残っていたら取り除く（画面に文字は出さない）
+  for (const id of ['hud', 'hint', 'pos']) {
+    const el = document.getElementById(id);
+    if (el) el.remove();
   }
-  const sub = hud.querySelector('.sub');
-  if (sub) sub.textContent = 'Hole.io 風テスト版：穴で街を吸い込んで大きくなる（車・建物も吸える）';
-  const hint = mk('hint');
-  hint.textContent = '画面のどこをドラッグしても移動（フローティングスティック）／ WASD・矢印キーでも可';
-  // フローティングジョイスティック: 受付は全画面、ベース/ノブはタッチ位置に出現する
+  const app = mk('app');
+  // フローティングジョイスティック: 受付は全画面、ベース/ノブはタッチ位置に出現する。
+  // width/height を auto に戻すこと（旧 index.html の固定サイズ指定が残ると
+  // inset:0 でも 190x190 に潰れて全画面で受け付けなくなるため）。
   const zone = mk('joy-zone');
-  Object.assign(zone.style, { position: 'fixed', inset: '0', zIndex: '15', touchAction: 'none' });
+  Object.assign(zone.style, {
+    position: 'fixed', left: '0', top: '0', right: '0', bottom: '0',
+    width: 'auto', height: 'auto', zIndex: '15', touchAction: 'none',
+  });
   const base = mk('joy-base', zone);
   Object.assign(base.style, {
     position: 'fixed', width: '120px', height: '120px', borderRadius: '50%',
@@ -95,8 +103,12 @@ function ensureDom() {
     boxShadow: '0 2px 8px rgba(0,0,0,.4)', pointerEvents: 'none',
     transform: 'translate(-50%,-50%)', display: 'none', zIndex: '17',
   });
-  const loading = mk('loading');
-  if (!loading.textContent) loading.textContent = '街を読み込み中…';
+  // ローディングは文字なし（スピナーのみ）
+  const loading = mk('loading', null, '<div class="spin"></div>');
+  loading.textContent = '';
+  const spin = document.createElement('div');
+  spin.className = 'spin';
+  loading.appendChild(spin);
   return { app, loading };
 }
 const DOM = ensureDom();
@@ -1043,7 +1055,8 @@ window.__walkerDebug = () => walkers.map(w => ({
 // ビル(12.8m)≒+271（終盤は加速するが、届く範囲が広がる分と相殺される想定）。
 const HOLE_D0 = 1.6, HOLE_DMAX = 26, EAT_C = 1.65;
 const holeState = {
-  pos: new THREE.Vector3(4, 0, 19.6),
+  // スポーンは交差点の中心（四方向とも開けていて、起動直後から穴が主役として見える場所）
+  pos: new THREE.Vector3(16, 0, 16),
   vel: new THREE.Vector3(),
   speed: 0,
   area: Math.PI * (HOLE_D0 / 2) * (HOLE_D0 / 2),
@@ -1054,26 +1067,51 @@ Object.defineProperty(holeState, 'diameter', {
 });
 window.__playerState = holeState; // 互換フック (pos / speed を参照する検証用)
 let holeGroup = null;
+// 放射グラデーションの CanvasTexture（影用 / 穴内側用）
+function radialTex(stops) {
+  const c = document.createElement('canvas'); c.width = c.height = 128;
+  const g = c.getContext('2d');
+  const grad = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+  for (const [o, col] of stops) grad.addColorStop(o, col);
+  g.fillStyle = grad; g.fillRect(0, 0, 128, 128);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
 function buildHole() {
   holeGroup = new THREE.Group();
-  const mat = (color, basic) => basic
-    ? new THREE.MeshBasicMaterial({ color })
-    : new THREE.MeshStandardMaterial({ color, roughness: 0.9, metalness: 0.05 });
-  // 外側の柔らかい影 → 縁リング → 真っ黒な内側、の3層で穴らしく見せる
-  const blob = new THREE.Mesh(new THREE.CircleGeometry(1.18, 40),
-    new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.22, depthWrite: false }));
-  blob.rotation.x = -Math.PI / 2; blob.position.y = 0.045; blob.renderOrder = 1;
-  const rim = new THREE.Mesh(new THREE.RingGeometry(0.86, 1.03, 48), mat(0x33383f));
-  rim.rotation.x = -Math.PI / 2; rim.position.y = 0.06; rim.renderOrder = 2; rim.receiveShadow = true;
-  const inner = new THREE.Mesh(new THREE.CircleGeometry(0.88, 48), mat(0x020304, true));
-  inner.rotation.x = -Math.PI / 2; inner.position.y = 0.075; inner.renderOrder = 3;
-  holeGroup.add(blob, rim, inner);
+  // 層構成（外→内）: 柔らかい影 → 明るい縁取り → 暗い縁リング → 真っ黒な内側。
+  // 暗いアスファルトでも明るい歩道・芝生でも輪郭が立つよう、縁の外側に
+  // 薄い明色のアウトラインを入れ、内側は中心が完全な黒になるグラデーション
+  // （縁だけ僅かに持ち上げて「壁」の立体感を出す）。
+  // 注意: 層の高さは道路タイル上面（y≈0.1）より上にする。グループの拡縮で
+  // 高さが変わらないよう applyHoleScale は (s, 1, s) スケールにする。
+  const blob = new THREE.Mesh(new THREE.CircleGeometry(1.45, 40),
+    new THREE.MeshBasicMaterial({
+      map: radialTex([[0, 'rgba(0,0,0,0.40)'], [0.7, 'rgba(0,0,0,0.28)'], [1, 'rgba(0,0,0,0)']]),
+      transparent: true, depthWrite: false,
+    }));
+  blob.rotation.x = -Math.PI / 2; blob.position.y = 0.13; blob.renderOrder = 1;
+  const outline = new THREE.Mesh(new THREE.RingGeometry(1.07, 1.15, 48),
+    new THREE.MeshBasicMaterial({ color: 0xf2f5f8, transparent: true, opacity: 0.38, depthWrite: false }));
+  outline.rotation.x = -Math.PI / 2; outline.position.y = 0.145; outline.renderOrder = 2;
+  const rim = new THREE.Mesh(new THREE.RingGeometry(0.93, 1.08, 48),
+    new THREE.MeshStandardMaterial({ color: 0x2b2f36, roughness: 0.95, metalness: 0.0 }));
+  rim.rotation.x = -Math.PI / 2; rim.position.y = 0.16; rim.renderOrder = 3; rim.receiveShadow = true;
+  const inner = new THREE.Mesh(new THREE.CircleGeometry(0.96, 48),
+    new THREE.MeshBasicMaterial({
+      map: radialTex([[0, '#000000'], [0.72, '#000000'], [0.93, '#0a0c0f'], [1, '#16191f']]),
+    }));
+  inner.rotation.x = -Math.PI / 2; inner.position.y = 0.175; inner.renderOrder = 4;
+  holeGroup.add(blob, outline, rim, inner);
   holeGroup.position.copy(holeState.pos);
   scene.add(holeGroup);
   applyHoleScale();
 }
 function applyHoleScale() {
-  if (holeGroup) holeGroup.scale.setScalar(holeState.diameter / 2);
+  // Y は拡縮しない（層の高さが直径で変わると、小さい穴が道路上面の下に
+  // 埋もれて見えなくなるため）
+  if (holeGroup) holeGroup.scale.set(holeState.diameter / 2, 1, holeState.diameter / 2);
 }
 // テスト用フック: 直径を直接設定 / growth 経由 (?growth= / __setGrowthT) の初期反映
 window.__setHoleDiameter = (d) => {
@@ -1120,6 +1158,10 @@ function startSwallow(e) {
   const l = Math.hypot(dx, dz) || 1;
   e.tiltAxis = new THREE.Vector3(dz / l, 0, -dx / l);
   e.fromPos = e.pos.clone();
+  // 演出は「開始時の姿勢からの絶対補間」で行う（増分積算だと姿勢が漂うため）
+  const o = edibleTransform(e);
+  e.fromQuat = o.quaternion.clone();
+  e.fromY = o.position.y;
 }
 function finishSwallow(e) {
   e.state = 'gone';
@@ -1151,29 +1193,31 @@ function updateSwallow(dt) {
     const dx = e.pos.x - holeState.pos.x, dz = e.pos.z - holeState.pos.z;
     if (dx * dx + dz * dz <= hr * hr) startSwallow(e);
   }
-  // 演出: 穴中心へ寄りながら傾き、沈んで縮む
+  // 演出: 開始姿勢からの絶対補間（寄り=イーズアウト / 傾き=スムーズステップ /
+  // 沈み=加速 / 縮小=後半）。増分積算をやめ、毎フレーム同じ形に収束させる。
+  const TILT_MAX = { prop: 1.5, mid: 1.25, car: 1.1, house: 0.95, building: 0.8 };
+  const smooth = t => t * t * (3 - 2 * t);
   for (const e of edibles) {
     if (e.state !== 'swallowing') continue;
     e.t += dt;
     const k = Math.min(1, e.t / e.dur);
     const o = edibleTransform(e);
-    // 中心への寄り (重い物ほど遅れてついてくる)
-    const pull = 1 - Math.exp(-dt * (e.kind === 'building' || e.kind === 'house' ? 2.2 : 5.5));
-    o.position.x += (holeState.pos.x - o.position.x) * pull;
-    o.position.z += (holeState.pos.z - o.position.z) * pull;
-    // 傾き: 穴側へ倒れ込む
-    const tiltRate = (e.kind === 'building' ? 0.55 : e.kind === 'house' ? 0.8 : 1.6) * dt;
-    _tiltQ.setFromAxisAngle(e.tiltAxis, tiltRate * (0.4 + k));
-    o.quaternion.premultiply(_tiltQ);
-    // 沈み + 終盤で縮小
-    o.position.y -= dt * (0.5 + k * 1.6) * Math.min(2.5, Math.max(0.6, e.size * 0.35));
-    if (k > 0.55) {
-      const s = Math.max(0.001, 1 - (k - 0.55) / 0.45 * 0.85);
-      if (e.type === 'inst') o.scale.setScalar(e.dummyBaseScale * s);
-      else if (e.type === 'obj') o.scale.setScalar(e.baseScale * s);
-      else if (e.type === 'car') o.scale.setScalar(e.car.baseScale * s);
-      else if (e.type === 'walker') o.scale.setScalar(e.walker.baseScale * s);
-    }
+    // 中心への寄り: 最初は速く、中心で収まる（穴が動いても追従する）
+    const pullF = 1 - Math.pow(1 - k, 2);
+    o.position.x = e.fromPos.x + (holeState.pos.x - e.fromPos.x) * pullF;
+    o.position.z = e.fromPos.z + (holeState.pos.z - e.fromPos.z) * pullF;
+    // 傾き: 穴側へ倒れ込む（開始時の姿勢にワールド軸回転を合成）
+    _tiltQ.setFromAxisAngle(e.tiltAxis, (TILT_MAX[e.kind] || 1.2) * smooth(k));
+    o.quaternion.copy(_tiltQ).multiply(e.fromQuat);
+    // 沈み: 後半ほど速く沈む。深さはサイズ連動（大物ほど深く）
+    const sinkDepth = THREE.MathUtils.clamp(e.size * 0.5, 0.4, 8);
+    o.position.y = e.fromY - sinkDepth * Math.pow(k, 1.6);
+    // 縮小: k=0.3 から始めて最後に 18% まで（倒れ込みながら吸い込まれる見え方に）
+    const s = k < 0.3 ? 1 : 1 - 0.82 * smooth((k - 0.3) / 0.7);
+    if (e.type === 'inst') o.scale.setScalar(e.dummyBaseScale * s);
+    else if (e.type === 'obj') o.scale.setScalar(e.baseScale * s);
+    else if (e.type === 'car') o.scale.setScalar(e.car.baseScale * s);
+    else if (e.type === 'walker') o.scale.setScalar(e.walker.baseScale * s);
     if (e.type === 'inst') {
       o.updateMatrix();
       for (const p of e.parts) {
@@ -1195,20 +1239,20 @@ const joy = { x: 0, y: 0, mag: 0 };
   const zone = document.getElementById('joy-zone');
   const knob = document.getElementById('joy-knob');
   const base = document.getElementById('joy-base');
-  let pid = null, cx = 0, cy = 0;
+  let activeId = null, cx = 0, cy = 0;
+  let pointerAlive = false; // Pointer Events が実際に発火したら true（Touch 経路と二重化防止）
   const R = 52; // この距離で最大倒し (mag=1)
-  zone.addEventListener('pointerdown', e => {
-    if (pid !== null) return;
-    pid = e.pointerId;
-    try { zone.setPointerCapture(pid); } catch (_) { /* 合成イベント等では失敗しうる */ }
-    cx = e.clientX; cy = e.clientY; // 触れた場所が起点
+  function start(id, x, y) {
+    if (activeId !== null) return;
+    activeId = id;
+    cx = x; cy = y; // 触れた場所が起点
     base.style.left = cx + 'px'; base.style.top = cy + 'px'; base.style.display = 'block';
     knob.style.left = cx + 'px'; knob.style.top = cy + 'px'; knob.style.display = 'block';
-    move(e);
-  });
-  function move(e) {
-    if (e.pointerId !== pid) return;
-    const dx0 = e.clientX - cx, dy0 = e.clientY - cy;
+    move(id, x, y);
+  }
+  function move(id, x, y) {
+    if (id !== activeId) return;
+    const dx0 = x - cx, dy0 = y - cy;
     const d = Math.hypot(dx0, dy0);
     const cl = d > R ? R / d : 1;
     knob.style.left = (cx + dx0 * cl) + 'px';
@@ -1217,14 +1261,40 @@ const joy = { x: 0, y: 0, mag: 0 };
     if (m < 0.10) { joy.x = joy.y = 0; joy.mag = 0; }
     else { joy.x = (dx0 / (d || 1)) * m; joy.y = (dy0 / (d || 1)) * m; joy.mag = m; }
   }
-  zone.addEventListener('pointermove', move);
-  const end = e => {
-    if (e.pointerId !== pid) return;
-    pid = null; joy.x = joy.y = 0; joy.mag = 0;
+  function end(id) {
+    if (id !== activeId) return;
+    activeId = null; joy.x = joy.y = 0; joy.mag = 0;
     base.style.display = 'none'; knob.style.display = 'none';
+  }
+  // 第一経路: Pointer Events
+  zone.addEventListener('pointerdown', e => {
+    pointerAlive = true;
+    try { zone.setPointerCapture(e.pointerId); } catch (_) { /* 合成イベント等では失敗しうる */ }
+    start(e.pointerId, e.clientX, e.clientY);
+  });
+  zone.addEventListener('pointermove', e => move(e.pointerId, e.clientX, e.clientY));
+  zone.addEventListener('pointerup', e => end(e.pointerId));
+  zone.addEventListener('pointercancel', e => end(e.pointerId));
+  // フォールバック: Touch Events（Pointer Events が発火しない WebView 環境用）。
+  // Pointer Events 対応ブラウザでは pointerdown が touchstart より先に発火する
+  // ため、pointerAlive が立っていれば Touch 経路は無効化され二重処理にならない。
+  zone.addEventListener('touchstart', e => {
+    if (pointerAlive) return;
+    if (e.cancelable) e.preventDefault();
+    const t = e.changedTouches[0];
+    if (t) start('t' + t.identifier, t.clientX, t.clientY);
+  }, { passive: false });
+  zone.addEventListener('touchmove', e => {
+    if (pointerAlive) return;
+    if (e.cancelable) e.preventDefault(); // スクロール/ズーム抑止
+    for (const t of e.changedTouches) move('t' + t.identifier, t.clientX, t.clientY);
+  }, { passive: false });
+  const touchEnd = e => {
+    if (pointerAlive) return;
+    for (const t of e.changedTouches) end('t' + t.identifier);
   };
-  zone.addEventListener('pointerup', end);
-  zone.addEventListener('pointercancel', end);
+  zone.addEventListener('touchend', touchEnd);
+  zone.addEventListener('touchcancel', touchEnd);
 }
 const keys = {};
 addEventListener('keydown', e => { keys[e.code] = true; });
@@ -1245,7 +1315,6 @@ function inputVector() {
 /* ---------- main loop ---------- */
 const clock = new THREE.Clock();
 const camTarget = new THREE.Vector3();
-const posEl = document.getElementById('pos');
 let frames = 0;
 window.__perf = { calls: 0, tris: 0 };
 window.__perfDebug = () => ({ ...window.__perf, cars: cars.length, walkers: walkers.length });
@@ -1256,8 +1325,6 @@ function tick() {
   const steps = Math.max(1, Math.ceil(frameDt / (1 / 30)));
   const dt = frameDt / steps;
   for (let i = 0; i < steps; i++) stepFrame(dt);
-  if (holeGroup && (frames & 15) === 0)
-    posEl.textContent = `pos: x=${holeState.pos.x.toFixed(1)} z=${holeState.pos.z.toFixed(1)} hole: ⌀${holeState.diameter.toFixed(1)}m eaten: ${holeState.eaten}`;
   renderer.render(scene, camera);
   window.__perf.calls = renderer.info.render.calls;
   window.__perf.tris = renderer.info.render.triangles;
@@ -1327,7 +1394,8 @@ addEventListener('resize', () => {
     if (splash) splash.remove();
     tick();
   } catch (err) {
-    DOM.loading.textContent = '読み込みエラー: ' + err.message;
+    // 画面に文字は出さない（診断は console / __protoError で行う）
+    DOM.loading.remove();
     console.error(err);
     window.__protoError = String(err && err.stack || err);
   }
