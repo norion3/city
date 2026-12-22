@@ -720,6 +720,7 @@ async function buildCity() {
   buildStreetProps();
   buildLights();
   buildParked();
+  buildSpawnSupport();
   flushInstanced();
   initTraffic([M.sedan, M.taxi, M.suv, M.van, M.hatch, M.police, M.delivery,
     // v6 追加6: 働く車を通常交通に混ぜる (救急車・消防車・スクールバス・アイスクリーム車)
@@ -1224,6 +1225,78 @@ function buildLights() {
     placeI(M.traffic, X - 4.7, Z + 4.7, -Math.PI * 0.25, TILE, { cast: false });
     placeI(M.traffic, X + 4.7, Z + 4.7, -Math.PI * 0.75, TILE, { cast: false });
   }
+}
+
+/* ----- spawn food support (v8) ----- */
+// マルチ想定スポーン6点のうち、半径30mの局所成長チェーンが弱かった
+// 北側2点 (N: -16,-80 / NE: 80,-80) の周辺だけ、既存モデルの小物 (実効
+// size<4) を歩道ラインの空き間に構造的に追加し、全スポーンのチェーン
+// 上限を D7 以上に揃える (バランス検討メモ第2部 B4/B7 の「スポーン
+// 周辺の食料保証」)。成長式・速度・他スポーン周辺には触らない。
+// 配置は実測スナップショット上の歩道ラインの空き区間を埋めたもので、
+// 列・間隔は既存の街路小物 (8m周期) の中点に揃えてある。
+function buildSpawnSupport() {
+  // [key, x, z, rotY, scale] — cast は公園・街路の既存用法に合わせる
+  const rows = [
+    // --- spawn N ---
+    ['flowerBed', -19.82, -69.79, Math.PI / 2, 1.6],
+    ['hedge', -19.82, -66.6, Math.PI / 2, 1.6],
+    ['newsStand', -19.82, -63.51, Math.PI / 2, 1.4],
+    ['pTreeB', -19.82, -58.4, Math.PI / 2, 1.5],
+    ['planter', -19.82, -54.29, Math.PI / 2, 1.3],
+    ['parkBench', -19.82, -89.8, Math.PI / 2, 1],
+    ['pTreeB', -19.82, -93.6, Math.PI / 2, 1.5],
+    ['hedgeLong', -19.82, -98.38, Math.PI / 2, 1.4],
+    ['magStand', -19.82, -101.45, Math.PI / 2, 1.4],
+    ['planter', -19.82, -103.91, Math.PI / 2, 1.3],
+    ['parkBench', -6.35, -83.82, 0, 1],
+    ['flowerBed', -3.64, -83.82, 0, 1.6],
+    ['pTreeB', 1.75, -83.82, 0, 1.5],
+    ['planter', 5.57, -83.82, 0, 1.3],
+    ['parkBench', 9.65, -83.82, 0, 1],
+    ['flowerBed', -23.16, -83.82, 0, 1.6],
+    ['pTreeB', -25.82, -83.82, 0, 1.5],
+    ['planter', -29.57, -83.82, 0, 1.3],
+    ['parkBench', -33.85, -83.82, 0, 1],
+    ['flowerBed', -36.56, -83.82, 0, 1.6],
+    ['hedge', -12.18, -69.82, -Math.PI / 2, 1.6],
+    ['newsStand', -12.18, -66.73, -Math.PI / 2, 1.4],
+    ['pTreeB', -12.18, -59, -Math.PI / 2, 1.5],
+    ['planter', -12.18, -54.29, -Math.PI / 2, 1.3],
+    ['parkBench', -12.18, -86.6, -Math.PI / 2, 1],
+    ['pTreeB', -12.18, -88.7, -Math.PI / 2, 1.5],
+    ['hedgeLong', -12.18, -95.45, -Math.PI / 2, 1.4],
+    ['magStand', -12.18, -98.52, -Math.PI / 2, 1.4],
+    ['planter', -12.18, -100.98, -Math.PI / 2, 1.3],
+    ['pTreeB', -12.18, -105.65, -Math.PI / 2, 1.5],
+    ['hedgeLong', -5.67, -76.18, Math.PI, 1.4],
+    ['magStand', 2.24, -76.18, Math.PI, 1.4],
+    ['planter', 4.7, -76.18, Math.PI, 1.3],
+    ['parkBench', 6.76, -76.18, Math.PI, 1],
+    ['pTreeB', 8.86, -76.18, Math.PI, 1.5],
+    ['hedgeLong', -26.46, -76.18, Math.PI, 1.4],
+    ['magStand', -38.64, -76.18, Math.PI, 1.4],
+    ['planter', -41.09, -76.18, Math.PI, 1.3],
+    // --- spawn NE ---
+    ['flowerBed', 76.18, -72.19, Math.PI / 2, 1.3],
+    ['picnic', 76.18, -68.41, Math.PI / 2, 1.15],
+    ['pTreeB', 76.18, -87.33, Math.PI / 2, 1.25],
+    ['cafeTables', 76.18, -99.09, Math.PI / 2, 1.15],
+    ['hedge', 92.44, -83.82, 0, 1.3],
+    ['planter', 72.67, -83.82, 0, 1.15],
+    ['parkBench', 61.15, -83.82, 0, 1],
+    ['flowerBed', 83.82, -68.89, -Math.PI / 2, 1.3],
+    ['picnic', 83.82, -60.82, -Math.PI / 2, 1.15],
+    ['hedgeLong', 83.82, -91.61, -Math.PI / 2, 1.2],
+    ['pTreeB', 83.82, -99.09, -Math.PI / 2, 1.25],
+    ['cafeTables', 87.73, -76.18, Math.PI, 1.15],
+    ['hedge', 91.51, -76.18, Math.PI, 1.3],
+    ['planter', 98.68, -76.18, Math.PI, 1.15],
+    ['parkBench', 72.5, -76.18, Math.PI, 1],
+    ['flowerBed', 68.89, -76.18, Math.PI, 1.3],
+  ];
+  for (const [key, x, z, rotY, scale] of rows)
+    placeI(M[key], x, z, rotY, scale, { cast: key === 'pTreeB' });
 }
 
 /* ----- parked cars on the kerb band + industrial trucks ----- */
