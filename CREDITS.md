@@ -82,3 +82,51 @@ Kenney のモデルは共有テクスチャ `Textures/colormap.png` を参照す
 **Credit: "Apartment Block 01 / Apartment Block 02" by Vinish.Dev (https://vinish.dev) — Licensed under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)**
 
 - `assets/buildings/vin-apt-01.glb`（高さ23.2m）/ `vin-apt-02.glb`（高さ20.0m）: 店舗付き集合住宅。ダウンタウンの高層バリエーションとして使用。
+
+## v6 追加アセット（2026-12-22、ダウンロード済み素材パック取り込み）
+
+ユーザー許可のもと、事前にダウンロード済みの4リポジトリから取り込みました。
+**全パックとも同梱ライセンスファイルで CC0 を再確認済み**で、クレジット必須のものはありません（任意クレジットとして出典を記載します）。
+
+| パック | 出所 | ライセンス | 使用モデル |
+|---|---|---|---|
+| Kenney 各キット（tge-assets ミラー経由） | https://github.com/Hidencod/TinyGameEngine のモデルライブラリ（Kenney 公式モデルのテクスチャ埋め込み変換版。同リポジトリ LICENSE で「変換した派生ファイルも CC0」と明記） | **CC0**（原作者: Kenney — https://kenney.nl） | City Kit (Commercial): building-skyscraper-b/d/e, building-g/h/l/m（`assets/buildings/`）／ City Kit (Suburban): building-type-g/j/k/n/r/u（`assets/houses/`）／ Cube Pets: animal-cat（猫）, animal-dog（犬）（`assets/animals/`、walk/idle アニメ付き） |
+| kit-cidade-lowpoly | https://github.com/kayquer/kit-cidade-lowpoly （作者: Kayque） | **CC0**（リポジトリ同梱 LICENSE で確認） | mercado（スーパーマーケット）, shopping（ショッピング棟）, restaurante, loja_esquina（`assets/town/`）／ predio_alto, predio_apartamentos, hotel, predio_misto（`assets/buildings/kc-*.glb`）／ casa_sobrado, casa_terraco, casas_geminadas（`assets/houses/kc-*.glb`） |
+| retro-town-buildings-low-poly-3d | https://github.com/kayquer/retro-town-buildings-low-poly-3d （作者: Kayque） | **CC0**（リポジトリ同梱 LICENSE で確認） | downtown_highrise_building（`assets/buildings/rt-highrise.glb`）, downtown_office_building（`rt-office.glb`） |
+
+- KayKit City Builder Bits 1.0（Kay Lousberg、**CC0**、同梱 LICENSE.txt で確認）もライセンス再確認を行いましたが、.gltf 分割ファイル形式で、優先モデルが他パックで揃ったため今回は取り込んでいません。
+- kit-cidade / retro-town のモデルは頂点カラーまたはテクスチャ埋め込み済みで自己完結しており、既存の `tools/embed_and_b64.mjs` 方式で .b64 化しています。
+
+## v6 追加分（働く車・ランドマーク、2026-12-22）
+
+出典: **AgentOnAir City pack**（ローカル在庫 `city-assets-extra/agentonair-city-49`、
+同梱 LICENSE.txt で **CC0 1.0** を確認。既存の ao-sky / ao-apt / ao-house /
+ao-gas と同一作者・同一パック）。
+
+| ゲーム内ファイル | 元モデル | 用途 |
+|---|---|---|
+| assets/cars/ambulance.glb | City_05_Ambulance | 救急車（交通に混行） |
+| assets/cars/fire-truck.glb | City_06_FireTruck | 消防車（交通に混行） |
+| assets/cars/bus.glb | City_07_Bus | 路線バス（交通に混行） |
+| assets/cars/school-bus.glb | City_08_SchoolBus | スクールバス（交通に混行） |
+| assets/cars/icecream-truck.glb | City_18_IceCreamTruck | アイスクリーム車（交通に混行） |
+| assets/cars/garbage-truck.glb | City_12_GarbageTruck | ゴミ収集車（工業地帯に駐車） |
+| assets/buildings/ao-tower.glb | City_48_Skyscraper | ランドマークタワー（ダウンタウン中心、72m） |
+
+いずれもテクスチャ埋め込みの自己完結 GLB 化し、.b64 形式で格納。
+原点がモデル中心にあるため、取り込み時に子要素を接地位置へずらしてある。
+
+## v6 追加分（施設アンカー、2026-12-22）
+
+出典: **kayquer/kit-cidade-lowpoly**（207モデル版を再取得し、同梱 LICENSE で
+**CC0 1.0** を再確認）と **kayquer/kit-predios-brasil-lowpoly**（同梱 LICENSE で
+**CC0 1.0** を確認）。いずれもクレジット必須ではありません。
+
+| ゲーム内ファイル | 元モデル | 用途・配置 |
+|---|---|---|
+| assets/buildings/kc-hospital.glb | kit-cidade publicos/hospital | 病院（商業区画 C の中心） |
+| assets/buildings/kc-school.glb | kit-cidade publicos/escola | 学校（住宅地 R、公園2の近く） |
+| assets/buildings/kc-fire-station.glb | kit-cidade publicos/bombeiros | 消防署（商業区画 C） |
+| assets/buildings/kc-police.glb | kit-cidade publicos/policia | 警察署（商業区画 C） |
+| assets/buildings/kc-parque.glb | kit-cidade lazer/parque_diversoes | 遊園地（S 区画1ブロック全体） |
+| assets/buildings/kc-cinema.glb | kit-predios comercial/cinema_artdeco | 映画館（商業区画 C の中心） |
