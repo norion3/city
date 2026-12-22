@@ -2,6 +2,8 @@
 // Assets: Kenney (CC0), KayKit (CC0), Kayque (CC0), 3dassets.dev (CC0),
 //         agentonair (CC0), Left It Running (CC0), Vinish.Dev (CC BY 4.0) — see CREDITS.md
 //
+// v3.1: カメラを成長度 growthT で補間する方式に変更 (B: 高さ20m/後方10m ⇔
+//   C: 高さ28m/後方8m)。旧カメラ (11.5m/13.5m) は建物に自キャラが隠れたため。
 // v3: マップを 4x4 交差点グリッド (タイル -8..8, 約136m四方) に拡張し、ゾーン分け
 //   （商業 / 住宅 / 公園 / 工業) と街の小物・公園遊具・歩行者を追加。
 //   静的モデルは InstancedMesh でまとめて描画し、ドローコールを抑える。
@@ -16,6 +18,7 @@ const WORLD = { x: 66, z: 66 }; // playable bounds (half extents)
 const params = new URLSearchParams(location.search);
 const AUTOTEST = params.has('autotest');
 const TOPVIEW = params.has('topview');
+const GROWTH_PARAM = parseFloat(params.get('growth')); // camera test hook: ?growth=0..1
 
 const hash2 = (a, b) => { const v = Math.sin(a * 127.1 + b * 311.7) * 43758.5453; return v - Math.floor(v); };
 
@@ -46,6 +49,25 @@ scene.fog = new THREE.Fog(0xc4d6e4, 150, 430);
 
 const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.1, 900);
 window.__camera = camera;
+
+/* ---------- camera growth presets ---------- */
+// 成長度 growthT (0 = B 小さいとき, 1 = C 大きいとき) でカメラを補間する。
+// 将来の Hole.io 化では穴のサイズから growthT を書き換える前提で、値はここに集約。
+// 現状は人物プレイヤーのため既定 0 (B)。テスト用フック:
+//   URL ?growth=0..1 で初期値 / window.__setGrowthT(t) で実行時変更
+//   window.__growthDebug() で { target, smooth } を取得
+const CAM_PRESET_B = { height: 20, back: 10 };
+const CAM_PRESET_C = { height: 28, back: 8 };
+let growthT = Number.isFinite(GROWTH_PARAM) ? THREE.MathUtils.clamp(GROWTH_PARAM, 0, 1) : 0;
+let growthSmooth = growthT; // 補間後の値 (t の変化にイージングで追従)
+window.__setGrowthT = (t) => { growthT = THREE.MathUtils.clamp(+t || 0, 0, 1); };
+window.__growthDebug = () => ({ target: growthT, smooth: +growthSmooth.toFixed(3) });
+function camOffset() {
+  return {
+    height: CAM_PRESET_B.height + (CAM_PRESET_C.height - CAM_PRESET_B.height) * growthSmooth,
+    back: CAM_PRESET_B.back + (CAM_PRESET_C.back - CAM_PRESET_B.back) * growthSmooth,
+  };
+}
 
 const hemi = new THREE.HemisphereLight(0xbfd6e8, 0x53614a, 0.9);
 scene.add(hemi);
@@ -793,6 +815,7 @@ window.__walkerDebug = () => walkers.map(w => ({
 /* ---------- player character ---------- */
 let player = null, mixer = null, actions = {}, currentAction = null;
 const playerState = { pos: new THREE.Vector3(4, 0, 19.6), angle: Math.PI, speed: 0 };
+window.__playerState = playerState; // verification hook (teleport / inspect)
 
 async function buildPlayer() {
   const gltf = await loadGltf('assets/character/person.glb');
@@ -925,8 +948,10 @@ function stepFrame(dt) {
     else if (speed < 3.1) { playAction('Walking_A'); currentAction.timeScale = 0.7 + speed * 0.25; }
     else { playAction('Running_A'); currentAction.timeScale = 0.6 + speed * 0.14; }
     mixer.update(dt);
+    growthSmooth += (growthT - growthSmooth) * (1 - Math.exp(-3 * dt));
+    const co = camOffset();
     camTarget.set(playerState.pos.x, 0, playerState.pos.z);
-    const desired = new THREE.Vector3(camTarget.x, 11.5, camTarget.z + 13.5);
+    const desired = new THREE.Vector3(camTarget.x, co.height, camTarget.z + co.back);
     camera.position.lerp(desired, 1 - Math.exp(-4 * dt));
     camera.lookAt(camTarget.x, 1.2, camTarget.z);
     if (TOPVIEW) { camera.position.set(0, 185, 0.01); camera.lookAt(0, 0, 0); }
@@ -945,7 +970,8 @@ addEventListener('resize', () => {
     await buildCity();
     await buildPlayer();
     await buildWalkers();
-    camera.position.set(playerState.pos.x, 11.5, playerState.pos.z + 13.5);
+    const co0 = camOffset();
+    camera.position.set(playerState.pos.x, co0.height, playerState.pos.z + co0.back);
     const el = document.getElementById('loading');
     el.style.opacity = '0';
     setTimeout(() => el.remove(), 600);
