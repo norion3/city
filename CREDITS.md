@@ -128,5 +128,11 @@ ao-gas と同一作者・同一パック）。
 | assets/buildings/kc-school.glb | kit-cidade publicos/escola | 学校（住宅地 R、公園2の近く） |
 | assets/buildings/kc-fire-station.glb | kit-cidade publicos/bombeiros | 消防署（商業区画 C） |
 | assets/buildings/kc-police.glb | kit-cidade publicos/policia | 警察署（商業区画 C） |
-| assets/buildings/kc-parque.glb | kit-cidade lazer/parque_diversoes | 遊園地（S 区画1ブロック全体） |
+| assets/buildings/kc-parque.glb | kit-cidade lazer/parque_diversoes | 遊園地（S 区画1ブロック全体）※v7 で下記の分割モデルに置き換え（原典モデルは未使用として残置） |
+| assets/buildings/parque-base.glb / parque-pq*.glb | kc-parque.glb の分割派生（tools/split-parque で地面ベース＋アトラクション13個に分割） | 遊園地（地面ベースは静的、アトラクションは個別に吸い込み可能） |
 | assets/buildings/kc-cinema.glb | kit-predios comercial/cinema_artdeco | 映画館（商業区画 C の中心） |
+
+※ v7 形状修正: kc-misto.glb と kc-mercado.glb は屋上面に同一高さ・同一範囲の
+重複ポリゴン（別マテリアルの上面が重なり z-fighting でノイズ化）があり、
+tools/fix-dup-roof.mjs で隠れる側の重複三角形（各2枚）を除去した。
+見た目の色・形は変えていない。

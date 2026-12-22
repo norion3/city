@@ -195,8 +195,13 @@ function camDistFor(d) {
 }
 let camDistSmooth = CAM_DIST_MIN; // イージング後のカメラ距離
 function camOffset() {
-  // 距離から height/back を 2:1 比率で配分（距離 = sqrt(h^2+b^2)）
-  return { height: camDistSmooth * 0.894, back: camDistSmooth * 0.447 };
+  // v7 追加A: 真上寄りの画では高層ビルの「高さ」が伝わらないため、成長に
+  // 合わせて俯角を少しずつ緩める。height 比率 0.87 (仰角 約60°) → 0.80
+  // (約53°)。序盤は従来どおり真上寄りで穴と周囲の見やすさを保ち、大きく
+  // なってカメラが引くほど建物の立面が見える割合を増やす
+  const hFrac = 0.87 - 0.07 * growthSmooth;
+  const bFrac = Math.sqrt(Math.max(0.05, 1 - hFrac * hFrac));
+  return { height: camDistSmooth * hFrac, back: camDistSmooth * bFrac };
 }
 
 const hemi = new THREE.HemisphereLight(0xbfd6e8, 0x53614a, 1.05); // v6: 補助として微増のみ (主対策は太陽角度と配置)
@@ -225,11 +230,17 @@ scene.add(sun);
 const HOLE_CUT = {
   center: { value: new THREE.Vector2(0, 0) },
   radius: { value: 0 },
+  // v7: カットする高さの上限 (穴が今いる地面の高さ)。XZ だけだと、一段高い
+  // 地面 (遊園地プラットフォーム等) の上に低い地面のカットが及んだり、逆に
+  // 高い地面の上にいる穴の開口が切れなかったりした。高さでゲートし、
+  // 「今いる面にだけ開口が切れる」ようにする
+  y: { value: 0.16 },
 };
 function patchGroundMaterial(mat) {
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uHoleCenter = HOLE_CUT.center;
     shader.uniforms.uHoleCutR = HOLE_CUT.radius;
+    shader.uniforms.uHoleY = HOLE_CUT.y;
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vHoleWP;')
       .replace('#include <project_vertex>', `#include <project_vertex>
@@ -239,11 +250,11 @@ function patchGroundMaterial(mat) {
         #endif
         vHoleWP = (modelMatrix * hwp).xyz;`);
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vHoleWP;\nuniform vec2 uHoleCenter;\nuniform float uHoleCutR;')
+      .replace('#include <common>', '#include <common>\nvarying vec3 vHoleWP;\nuniform vec2 uHoleCenter;\nuniform float uHoleCutR;\nuniform float uHoleY;')
       .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>
-        if (distance(vHoleWP.xz, uHoleCenter) < uHoleCutR) discard;`);
+        if (distance(vHoleWP.xz, uHoleCenter) < uHoleCutR && vHoleWP.y < uHoleY + 0.2) discard;`);
   };
-  mat.customProgramCacheKey = () => 'holecut1';
+  mat.customProgramCacheKey = () => 'holecut2';
   return mat;
 }
 
@@ -367,7 +378,16 @@ function defEdibles(M) {
   // v6 追加6: 施設 (実測寸法、原点は接地済み)
   B('kcHospital', 4, 'building', 4); B('kcSchool', 4, 'building', 4);
   B('kcFireSt', 2, 'building', 2); B('kcPolice', 2, 'building', 2);
-  B('kcParque', 6, 'building', 6); B('kcCinema', 0.98, 'building', 1.19);
+  B('kcCinema', 0.98, 'building', 1.19);
+  // v7 追加B: 遊園地の分割アトラクション (寸法は分割時の実測・モデル単位。
+  // 実効寸法は配置 scale 3.9 との積: 観覧車 9.6m / カルーセル 7.3m /
+  // コースター 13.7×7.4m / 屋台 2.5m)。観覧車は円盤形なので size/len
+  // とも直径相当、コースターは長辺を len に取る
+  B('pqWheel', 2.46, 'building', 2.46); B('pqCarousel', 1.88, 'house', 1.88);
+  B('pqCoaster', 1.90, 'building', 3.51); B('pqTicket', 0.70, 'mid', 0.80);
+  B('pqStall95', 0.54, 'mid', 0.65); B('pqStall165', 0.54, 'mid', 0.65); B('pqStall235', 0.54, 'mid', 0.65);
+  P('pqPiece0', 0.10, 'prop', 0.10); P('pqPiece1', 0.10, 'prop', 0.10); P('pqPiece2', 0.10, 'prop', 0.10);
+  P('pqPiece3', 0.46, 'prop', 0.46); P('pqPiece4', 0.46, 'prop', 0.46); P('pqPiece5', 0.46, 'prop', 0.46);
   // buildings: 1軒ずつ個別管理して吸い込めるようにする
   for (const k of ['bA', 'bB', 'bC', 'bD', 'bE', 'bF']) B(k, 1.6);
   B('skyA', 2.0); B('skyC', 2.0);
@@ -580,6 +600,16 @@ async function buildCity() {
     kcHospital: 'assets/buildings/kc-hospital.glb', kcSchool: 'assets/buildings/kc-school.glb',
     kcFireSt: 'assets/buildings/kc-fire-station.glb', kcPolice: 'assets/buildings/kc-police.glb',
     kcParque: 'assets/buildings/kc-parque.glb', kcCinema: 'assets/buildings/kc-cinema.glb',
+    // v7 追加B: 遊園地を一体物から分解した分割モデル (tools/split-parque)。
+    // pqBase は地面ベース (静的)、他はアトラクション単位の吸い込み対象
+    pqBase: 'assets/buildings/parque-base.glb',
+    pqWheel: 'assets/buildings/parque-pqWheel.glb', pqCarousel: 'assets/buildings/parque-pqCarousel.glb',
+    pqCoaster: 'assets/buildings/parque-pqCoaster.glb', pqTicket: 'assets/buildings/parque-pqTicket.glb',
+    pqStall95: 'assets/buildings/parque-pqStall95.glb', pqStall165: 'assets/buildings/parque-pqStall165.glb',
+    pqStall235: 'assets/buildings/parque-pqStall235.glb',
+    pqPiece0: 'assets/buildings/parque-pqPiece0.glb', pqPiece1: 'assets/buildings/parque-pqPiece1.glb',
+    pqPiece2: 'assets/buildings/parque-pqPiece2.glb', pqPiece3: 'assets/buildings/parque-pqPiece3.glb',
+    pqPiece4: 'assets/buildings/parque-pqPiece4.glb', pqPiece5: 'assets/buildings/parque-pqPiece5.glb',
     sedan: 'assets/cars/sedan.glb', taxi: 'assets/cars/taxi.glb', suv: 'assets/cars/suv.glb',
     van: 'assets/cars/van.glb', hatch: 'assets/cars/hatchback-sports.glb',
     police: 'assets/cars/police.glb', delivery: 'assets/cars/delivery.glb',
@@ -673,7 +703,9 @@ async function buildCity() {
     const groundMats = new Set();
     for (const key of ['roadStraight', 'roadCross', 'roadCrossing', 'tileLow',
       // 公園の園路・遊具下マットも地面の一部 (穴が公園でも開口が切れるように)
-      'pathTile', 'safetyM', 'safetyB']) {
+      'pathTile', 'safetyM', 'safetyB',
+      // v7: 遊園地プラットフォーム (盛り土状の地面) にも開口を切る
+      'pqBase']) {
       M[key].traverse(n => {
         if (n.isMesh) (Array.isArray(n.material) ? n.material : [n.material]).forEach(m => groundMats.add(m));
       });
@@ -690,8 +722,9 @@ async function buildCity() {
   buildParked();
   flushInstanced();
   initTraffic([M.sedan, M.taxi, M.suv, M.van, M.hatch, M.police, M.delivery,
-    // v6 追加6: 働く車を通常交通に混ぜる (救急車・消防車・バス・スクールバス・アイスクリーム車)
-    M.amb, M.fireTruck, M.bus, M.schoolBus, M.iceCream]);
+    // v6 追加6: 働く車を通常交通に混ぜる (救急車・消防車・スクールバス・アイスクリーム車)
+    // v7: 緑一色で大きく街の雰囲気に合わないバス (AgentOnAir bus) は交通から除外
+    M.amb, M.fireTruck, M.schoolBus, M.iceCream]);
 }
 
 /* ----- road + pavement tiles ----- */
@@ -767,7 +800,20 @@ function buildBlocks() {
       // 遊園地=ショッピング区画1ブロック全体を専有するレジャーアンカー
       const isCenterTile = tx === (tx0 + tx1) / 2 && tz === (tz0 + tz1) / 2;
       if (bc === 6 && br === 4) { // 遊園地ブロック (S 区画をレジャー化)
-        if (isCenterTile) placeI(M.kcParque, x, z, 0, 3.9);
+        if (isCenterTile) {
+          // v7 追加B: 一体物モデルを廃し、地面ベース (静的・開口カット対象) +
+          // アトラクション単位の個別対象に分解。相対位置は分割時の実測中心
+          // (モデル単位) × scale 3.9。ベースはモデル座標のまま中心に置く
+          place(M.pqBase, x, z, 0, 3.9, false);
+          const PQ_RIDES = [
+            ['pqWheel', 1.45, 1.60], ['pqCarousel', -1.55, 1.35], ['pqCoaster', 1.081, -1.924],
+            ['pqTicket', -0.92, -2.478], ['pqStall95', -0.95, -1.158], ['pqStall165', -1.65, -1.158],
+            ['pqStall235', -2.35, -1.158], ['pqPiece0', -2.6, 2.605], ['pqPiece1', 2.6, 0.355],
+            ['pqPiece2', -0.2, 2.555], ['pqPiece3', -2.6, 2.6], ['pqPiece4', -0.2, 2.55],
+            ['pqPiece5', 2.6, 0.35],
+          ];
+          for (const [key, cx, cz] of PQ_RIDES) placeI(M[key], x + cx * 3.9, z + cz * 3.9, 0, 3.9);
+        }
         else if ((tx + tz) % 2 === 0) placeI(M.planter, x, z, 0, 1, { cast: false });
         continue;
       }
@@ -1036,6 +1082,15 @@ function buildPark(bc, br) {
   // pergola (SE quadrant)
   P(M.pergola, 7.4, 6.2, 0.35, 1);
   P(M.pBench, 7.4, 9.8, Math.PI, 1, { cast: false });
+  // v7: 芝生クアドラント (SE/NE) は配置物がまばらで「飲み込む物がない
+  // 空き地」に見えた (実機指摘)。園路・池・遊具に干渉しない芝生上に
+  // 既存の小物を足し、公園のどこでも吸い込んで遊べる密度にする
+  P(M.picnic, 4.2, 4.6, 0.7, 1, { cast: false });
+  P(M.pBench, 2.8, 7.8, -0.5, 1, { cast: false });
+  P(M.flowerBed, 9.6, 3.4, 0.2, 0.9, { cast: false });
+  P(M.pBench, 2.6, -4.6, 2.6, 1, { cast: false });
+  P(M.shrub, 9.4, -4.2, 1.1, 1.1, { cast: false });
+  P(M.pTreeB, 4.4, 0.6, 2.2, 1.05, { cast: true });
   // entrances, lamps, bins, hedges, trees
   P(M.notice, 1.9, 10.6, 0, 1, { cast: false });
   P(M.pBikeRack, -2.2, 10.8, 0, 1, { cast: false });
@@ -1645,7 +1700,10 @@ window.__animalDebug = () => animals.map(a => ({
 const HOLE_D0 = 1.6, HOLE_DMAX = 26, EAT_C = 0.46, EAT_P = 2.4;
 const holeState = {
   // スポーンは交差点の中心（四方向とも開けていて、起動直後から穴が主役として見える場所）
-  pos: new THREE.Vector3(16, 0, 16),
+  // v7: 旧スポーン (16,16) はダウンタウンの高層群の影に入り開始画面が暗かった。
+  // 東のマーケット区画脇の交差点 (80,16) へ移設: 北西は低い遊園地と商業棟で
+  // 影が届かず、開けた交差点から明るく始まる (影の向きは北西→南東)
+  pos: new THREE.Vector3(80, 0, 16),
   vel: new THREE.Vector3(),
   speed: 0,
   area: Math.PI * (HOLE_D0 / 2) * (HOLE_D0 / 2),
@@ -1667,7 +1725,14 @@ const PARK_AREAS = PARK_BLOCKS.map(([bc, br]) => {
   const [tx0, tx1] = BLOCKS[bc], [tz0, tz1] = BLOCKS[br];
   return { x0: tx0 * TILE - 5, x1: tx1 * TILE + 5, z0: tz0 * TILE - 5, z1: tz1 * TILE + 5 };
 });
+// v7: 盛り土状に高い地面。遊園地プラットフォームは区画全体が一段高く
+// (上面 0.39)、従来の 0.16 扱いでは穴が台の下に潜って消えた (実機指摘)。
+// 範囲はモデルのフットプリント実測 (中心 (64,0) ± 11.7)
+const RAISED_AREAS = [
+  { x0: 52.3, x1: 75.7, z0: -11.7, z1: 11.7, y: 0.39 },
+];
 function groundYAt(x, z) {
+  for (const a of RAISED_AREAS) if (x >= a.x0 && x <= a.x1 && z >= a.z0 && z <= a.z1) return a.y;
   return PARK_AREAS.some(a => x >= a.x0 && x <= a.x1 && z >= a.z0 && z <= a.z1) ? 0.0 : 0.16;
 }
 let holeGroundY = 0.16; // イージング後の穴グループの高さ
@@ -1726,6 +1791,7 @@ function buildHole() {
   holeGroundY = groundYAt(holeState.pos.x, holeState.pos.z);
   holeGroup.position.set(holeState.pos.x, holeGroundY, holeState.pos.z);
   HOLE_CUT.center.value.set(holeState.pos.x, holeState.pos.z);
+  HOLE_CUT.y.value = holeGroundY;
   scene.add(holeGroup);
   window.__holeGroup = holeGroup;
   applyHoleScale();
@@ -1785,15 +1851,21 @@ window.__ediblesDebug = () => edibles
 //     上端が地面下に隠れてから消えるようにした
 const SWALLOW_DUR = { prop: 0.5, mid: 0.85, car: 0.8, house: 1.15, building: 1.35 };
 const MIN_DUR = { prop: 0.42, mid: 0.62, car: 0.7, house: 0.95, building: 1.15 };
-const TILT_MAX = { prop: 1.3, mid: 1.1, car: 0.95, house: 0.78, building: 0.58 };
+// v7 修正1: 傾倒が強すぎて「横に倒れ込む」見た目になり、吸い込まれる感じが
+// 薄いと実機で指摘。沈下支配に戻す: 傾きは穴側への軽い傾斜 (最大でも
+// ビル 0.22rad ≒ 13° / 家 0.30rad ≒ 17°) に大幅に弱め、主体は
+// 「中心へ滑りながら真下へ沈む」動きにする
+const TILT_MAX = { prop: 0.55, mid: 0.5, car: 0.45, house: 0.30, building: 0.22 };
 const HANG_BASE = { prop: 0.10, mid: 0.2, car: 0.25, house: 0.3, building: 0.3 };
 // 沈下量 = 物の高さ + この余裕 (消去時点で上端が確実に地面下へ隠れる量)
 const SINK_MARGIN = { prop: 0.55, mid: 0.55, car: 0.5, house: 0.8, building: 0.8 };
 // 沈下カーブの指数 (小さいほど中盤から沈みが見える)
-const SINK_POW = { prop: 1.6, mid: 1.6, car: 1.9, house: 2.0, building: 1.9 };
-// 沈下を始めるフェーズB内の割合（本家は傾きながら同時に沈む）
-// v6: 建物は沈下を支配的にするため開始を前倒し (横たわり時間の短縮)
-const SINK_START = { prop: 0.1, mid: 0.15, car: 0.2, house: 0.14, building: 0.12 };
+// v7: 沈下支配に合わせ全種で緩め、序盤から沈みが目で追えるようにする
+const SINK_POW = { prop: 1.35, mid: 1.35, car: 1.45, house: 1.5, building: 1.5 };
+// 沈下を始めるフェーズB内の割合
+// v7: 全種 0 にし、フェーズB開始と同時に沈み始める (傾きの小さい分、
+// 「滑って沈む」までの空白時間を作らない)
+const SINK_START = { prop: 0, mid: 0, car: 0, house: 0, building: 0 };
 // フェーズA終了時点の傾き（最大傾斜に対する割合）。フェーズBはここから連続する
 const LEAN_FRAC = 0.16;
 // v6: 大物 (house/building) の同時落下開始をずらすための最終開始時刻
@@ -1829,7 +1901,8 @@ function aimSwallow(e) {
     // 寄せてから消える見え方にする。寄せ量は穴半径の 60% まで許す
     e.slide = Math.min(l * 0.9, Math.max(e.len * 0.5, hr * 0.6));
   } else {
-    e.slide = Math.min(l * 0.7, e.len * 0.5);
+    // v7: 大物も傾けるより滑らせる (沈下支配)。寄せ量を少し増やす
+    e.slide = Math.min(l * 0.85, e.len * 0.55);
   }
   e.slideDir.set(dx / l, 0, dz / l);
 }
@@ -1988,7 +2061,7 @@ function updateSwallow(dt) {
       aimSwallow(e);
       _leanQ.setFromAxisAngle(e.tiltAxis, e.tiltMax * LEAN_FRAC * u);
       // 小物は微振動を掛けない (本家は小物が静止→急変せず即座に沈む。比較分析 提案2)
-      const vib = e.kind === 'prop' ? 0 : Math.sin(e.t * 30) * 0.045 * (1 - u);
+      const vib = e.kind === 'prop' ? 0 : Math.sin(e.t * 30) * 0.03 * (1 - u); // v7: 傾き縮小に合わせ微振動も弱める
       _tiltQ.setFromAxisAngle(e.tiltAxis, e.tiltMax * LEAN_FRAC * u + vib);
       _q2.copy(_tiltQ).multiply(e.fromQuat);
       // 位置はリーン分のみ支点まわりで回す（微振動で位置が暴れないように）
@@ -2152,7 +2225,13 @@ function stepFrame(dt) {
     // あわせて加減速 blend を 5.5→7.5 / 停止 8→10 に上げ、スティックへの
     // 追従遅れ (もっさり感) を解消する。小さい穴の速度はマグニチュード比例で
     // 従来とほぼ同じ操作感を維持する。
-    const maxSpeed = 8.8 * (1 - 0.22 * growthSmooth);
+    // v7 追加C: 最大サイズでもまだ遅いと再指摘 (マップが大きい) が、
+    // バランス検討 (6人・180秒シミュレーション) では現行速度で建物消化率
+    // 約89%、×1.2 以上では 98〜100% で「取り切れてしまう」側に倒れる。
+    // 推奨の ×1.1 に着地: v6 カーブを一律 1.1 倍し、最大径時は
+    // 6.86 → 7.55 m/s。9.68×(1-0.22g): 9.68 (D=1.6) / 9.12 (D=8) /
+    // 8.68 (D=13) / 8.08 (D=20) / 7.55 m/s (D=26)。blend は v6 のまま
+    const maxSpeed = 9.68 * (1 - 0.22 * growthSmooth);
     const tvx = x * mag * maxSpeed, tvz = y * mag * maxSpeed;
     const blend = 1 - Math.exp(-dt * (mag > 0.01 ? 7.5 : 10)); // 離したときは速めに止まる
     holeState.vel.x += (tvx - holeState.vel.x) * blend;
@@ -2164,6 +2243,7 @@ function stepFrame(dt) {
     holeGroundY += (groundYAt(holeState.pos.x, holeState.pos.z) - holeGroundY) * (1 - Math.exp(-8 * dt));
     holeGroup.position.set(holeState.pos.x, holeGroundY, holeState.pos.z);
     HOLE_CUT.center.value.set(holeState.pos.x, holeState.pos.z); // 地面の開口を穴に追従
+    HOLE_CUT.y.value = holeGroundY; // v7: 開口カットの高さゲートも今いる地面に追従
     // 影カメラは穴に追従（範囲 ±62m に絞った分、解像度が上がる）
     sun.position.set(holeState.pos.x - 34, 105, holeState.pos.z - 24);
     sun.target.position.set(holeState.pos.x, 0, holeState.pos.z);
