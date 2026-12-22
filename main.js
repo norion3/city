@@ -221,7 +221,18 @@ sun.shadow.camera.left = -62; sun.shadow.camera.right = 62;
 sun.shadow.camera.top = 62; sun.shadow.camera.bottom = -62;
 sun.shadow.camera.far = 260;
 sun.shadow.bias = -0.0006;
+// v10: normalBias を追加。法線方向へサンプル点をずらし、テクスチャ付き壁面の
+// シャドウアクネ (縞模様に沿った暗い斑点) を抑える。ちらつき対策の本命は
+// stepFrame 側のテクセルスナップ (下記 SUN_TEXEL)
+sun.shadow.normalBias = 0.06;
 scene.add(sun);
+// v10: テクセルスナップ用の光源空間基底。太陽オフセット (-34,105,-24) は
+// 固定なので光源空間の向きは不変であり、基底は一度だけ求めればよい。
+// _sunZ は視線の逆向き (target→光源)、_sunX/_sunY が影カメラの右/上
+const SUN_TEXEL = 124 / 2048; // 影カメラ幅 124m ÷ マップ 2048 = 1テクセル (m)
+const _sunZ = new THREE.Vector3(-34, 105, -24).normalize();
+const _sunX = new THREE.Vector3(0, 1, 0).cross(_sunZ).normalize();
+const _sunY = new THREE.Vector3().crossVectors(_sunZ, _sunX);
 
 /* ---------- hole ground cut (v6: 本家ステンシル方式の等価実装) ---------- */
 // 地面マテリアルに円形 discard を注入し、穴の位置に実際の開口を切る。
@@ -1841,16 +1852,20 @@ function buildHole() {
     new THREE.MeshBasicMaterial({ color: 0x2e7cf6 }));
   rim.rotation.x = -Math.PI / 2; rim.position.y = 0.045;
   // ピットの筒: 上端 r=0.96 (開口 0.97 の内側) → 下端 r=0.70 のテーパー。
-  // 頂点カラーで上端 #272e3c → 底は真っ黒 (ピット内は無照明、本家式)
+  // v10: 上端色を明るいスレート (#46506a) に上げ、減衰を pow(t,1.15) に
+  // 緩めた。v9 は上端 #1b212c + pow(t,0.55) で縁のすぐ下からほぼ真っ黒に
+  // なり、沈み始めた物が「暗闇へ吸われて消える」見え方の一因だった。
+  // 内壁の上部がグラデーションとして見えることで、物が「穴の中へ沈んで
+  // いく」奥行きを知覚できるようにする (底は真っ黒のまま)
   const wallGeo = new THREE.CylinderGeometry(0.96, 0.70, 1, 48, 1, true);
   wallGeo.translate(0, -0.5, 0);
   {
     const posA = wallGeo.attributes.position;
     const colors = [];
-    const topC = new THREE.Color(0x1b212c), botC = new THREE.Color(0x000000), tmpC = new THREE.Color();
+    const topC = new THREE.Color(0x46506a), botC = new THREE.Color(0x000000), tmpC = new THREE.Color();
     for (let i = 0; i < posA.count; i++) {
       const t = THREE.MathUtils.clamp(-posA.getY(i), 0, 1); // 0=上端, 1=下端
-      tmpC.copy(topC).lerp(botC, Math.pow(t, 0.55)); // v6: 上端から速く暗くし内壁の陰影を強める
+      tmpC.copy(topC).lerp(botC, Math.pow(t, 1.15)); // v10: 上部は緩やかに、深部で黒へ
       colors.push(tmpC.r, tmpC.g, tmpC.b);
     }
     wallGeo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
@@ -1861,19 +1876,26 @@ function buildHole() {
     new THREE.MeshBasicMaterial({ color: 0x000000 }));
   pitBottom.rotation.x = -Math.PI / 2; pitBottom.position.y = -1;
   // コンタクトシャドウ: 穴の周囲の地面へ柔らかい落ち影を敷き、明るい芝生や
-  // 歩道でも「貼った円盤」でなく「地面に開いた穴」に見せる。グラデーションの
-  // 内側 (ピット上空) は沈む物を均一に暗くし、沈下の奥行き感も補助する
+  // 歩道でも「貼った円盤」でなく「地面に開いた穴」に見せる。
+  // v10: 影を開口の外側の環 (リング) だけに限定した。v9 は中心から
+  // 0.46 の黒が開口の内側まで一様に掛かり、地面面を境に沈む物へ最大46%の
+  // 黒が突然被さって「沈みながら見える」でなく「暗くなって消える」見え方
+  // になっていた (実機指摘「落ちたものがすぐ暗く見えなくなる」の一因)。
+  // 暗さの役割はピット内壁のグラデーションと物の深度フェードへ移した
   {
     const cv = document.createElement('canvas');
     cv.width = cv.height = 256;
     const g2 = cv.getContext('2d');
-    const grad = g2.createRadialGradient(128, 128, 92, 128, 128, 128);
-    grad.addColorStop(0, 'rgba(0,0,0,0.46)');
-    grad.addColorStop(1, 'rgba(0,0,0,0)');
+    // 平面半幅 1.5 単位 = 128px。開口半径 1.0 単位 = 85px (stop 0.667)
+    const grad = g2.createRadialGradient(128, 128, 0, 128, 128, 128);
+    grad.addColorStop(0, 'rgba(0,0,0,0)');
+    grad.addColorStop(0.60, 'rgba(0,0,0,0)');       // 開口内 (〜0.90R) は無色
+    grad.addColorStop(0.707, 'rgba(0,0,0,0.38)');   // 縁の少し外 (1.06R) がピーク
+    grad.addColorStop(1, 'rgba(0,0,0,0)');          // 1.5R で消える
     g2.fillStyle = grad;
     g2.fillRect(0, 0, 256, 256);
     const shTex = new THREE.CanvasTexture(cv);
-    const contact = new THREE.Mesh(new THREE.PlaneGeometry(2.35, 2.35),
+    const contact = new THREE.Mesh(new THREE.PlaneGeometry(3.0, 3.0),
       new THREE.MeshBasicMaterial({ map: shTex, transparent: true, depthWrite: false }));
     contact.rotation.x = -Math.PI / 2;
     contact.position.y = 0.02;
@@ -1926,8 +1948,8 @@ window.__ediblesDebug = () => edibles
 /* ---------- sound: WebAudio 合成 (アセットなし) ---------- */
 // v9: 実機フィードバックで効果音を追加。方針は「吸う音は使わない」:
 // 掃除機的な吸気音 (シューー) は落下感を壊すため排除し、物が支点を越えて
-// 落ちる瞬間に「落下の気配 + 着底のドスン」で "落ちた" 手応えを作る。
-// 大きい物ほど低く・重く・長く (小物=コトン / 車=ドスン / ビル=地響き)。
+// 落ちる瞬間に音を鳴らす。v10: 本家の実音声分析に基づき sfxDrop を
+// 「嚥下音 (ゴクッ) + 短い低域 whump」へ作り替えた (詳細は GULP_PARAM 参照)。
 // AudioContext はユーザー操作 (タッチ/ポインタ) を起点に開始する通常作法。
 // 音量 UI は作らない (画面に文字を出さない方針)。例外は全て握り潰し、
 // 音が出ない環境でもゲームは止めない
@@ -1948,12 +1970,24 @@ function sfxUnlock() {
     for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
   } catch (_) { AC = null; }
 }
-// kind ごとの着底音: [基準周波数Hz, 減衰秒, 音量]
-const THUD_PARAM = {
-  prop: [200, 0.10, 0.10], mid: [155, 0.16, 0.14], car: [108, 0.27, 0.20],
-  house: [74, 0.44, 0.27], building: [50, 0.68, 0.34],
+// v10: 本家 Hole.io の実プレイ音声 (YouTube の実プレイ動画 2 本) を分析して
+// 作り替えた。本家の吸い込み音の実態は、掃除機のような吸気音 (シューー)
+// ではなく、短い音程変化を持つ「ゴクッ」という嚥下音に近い音だった:
+//   - 音程のある主体が 300〜800Hz にあり、冒頭で約 +25% 上がってから落ちる
+//   - 持続は 0.15〜0.4s 程度と短く、明るい倍音 (重心 1000〜1700Hz) を伴う
+//   - 大きい物ほど低く (大きな物で約 300Hz 以下)、小物ほど高い
+//   - 連続で食べると 1 個ごとにピッチが半音ずつ上がるラダーがある
+// v9 の「帯域が下がる空気音 (whoosh) + 長い着底ドスン」は本家に無い要素で、
+// 特に whoosh はユーザーが嫌った「吸う感じ」に近かったため廃止した。
+// 物理的な「落ちた」重さは、短く弱い低域 whump を遅れて重ねて残す。
+// これで「吸う音は嫌・落ちる感じが大事」と「本家の音に近づける」が両立する
+// kind ごとの基準: [基準周波数Hz, 長さs, 音量]
+const GULP_PARAM = {
+  prop: [560, 0.16, 0.10], mid: [470, 0.20, 0.13], car: [360, 0.26, 0.18],
+  house: [265, 0.33, 0.24], building: [185, 0.42, 0.30],
 };
 let sfxLastDropT = 0, sfxActiveDrops = 0;
+let sfxComboStep = 0, sfxComboLastT = -10;
 function sfxDrop(e) {
   try {
     if (!AC || AC.state !== 'running' || !sfxNoiseBuf) return;
@@ -1961,45 +1995,60 @@ function sfxDrop(e) {
     if (now - sfxLastDropT < 0.05) return; // 間引き: 連続落下で煩くしない
     if (sfxActiveDrops >= 5) return;       // 同時発音数の上限
     sfxLastDropT = now; sfxActiveDrops++;
-    const [f0, decay, vol] = THUD_PARAM[e.kind] || THUD_PARAM.mid;
+    // コンボラダー: 1.2s 以内の連続落下で半音ずつ上がる (最大 +6 半音)
+    if (now - sfxComboLastT < 1.2) sfxComboStep = Math.min(6, sfxComboStep + 1);
+    else sfxComboStep = 0;
+    sfxComboLastT = now;
+    const [fBase, dur, vol] = GULP_PARAM[e.kind] || GULP_PARAM.mid;
     // 同種内でも大きい物ほど低く: サイズで微調整
-    const freq = f0 * THREE.MathUtils.clamp(5 / Math.max(e.size, 1.2), 0.6, 1.3);
-    // 落下時間の目安 (フェーズB2 の所要時間)。着底はその終盤に合わせる
-    const dropDur = THREE.MathUtils.clamp(e.dur * (1 - e.hangFrac) * (1 - (e.tipFrac ?? 0.35)) * 0.8, 0.07, 0.5);
-    // (1) 落下の気配: 帯域が下がっていく短いノイズ (吸気音ではなく空気の移動)
+    const sizeMul = THREE.MathUtils.clamp(5 / Math.max(e.size, 1.2), 0.7, 1.25);
+    const f0 = fBase * sizeMul * Math.pow(2, sfxComboStep / 12);
+    // (1) 主体: 音程が上がってから落ちる嚥下音 (三角波 + 半分の周波数のサイン)
     {
-      const src = AC.createBufferSource(); src.buffer = sfxNoiseBuf;
-      const bp = AC.createBiquadFilter(); bp.type = 'bandpass'; bp.Q.value = 1.1;
-      bp.frequency.setValueAtTime(850, now);
-      bp.frequency.exponentialRampToValueAtTime(240, now + dropDur);
+      const tOsc = AC.createOscillator(); tOsc.type = 'triangle';
+      const sOsc = AC.createOscillator(); sOsc.type = 'sine';
+      for (const [osc, mul] of [[tOsc, 1], [sOsc, 0.5]]) {
+        osc.frequency.setValueAtTime(f0 * mul * 0.92, now);
+        osc.frequency.exponentialRampToValueAtTime(f0 * mul * 1.28, now + dur * 0.35);
+        osc.frequency.exponentialRampToValueAtTime(f0 * mul * 0.78, now + dur);
+      }
       const g = AC.createGain();
       g.gain.setValueAtTime(0, now);
-      g.gain.linearRampToValueAtTime(vol * 0.22, now + dropDur * 0.55);
-      g.gain.linearRampToValueAtTime(0, now + dropDur);
-      src.connect(bp); bp.connect(g); g.connect(sfxMaster);
-      src.start(now); src.stop(now + dropDur + 0.02);
+      g.gain.linearRampToValueAtTime(vol, now + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+      const g2 = AC.createGain(); g2.gain.value = 0.5;
+      tOsc.connect(g); sOsc.connect(g2); g2.connect(g); g.connect(sfxMaster);
+      tOsc.start(now); tOsc.stop(now + dur + 0.05);
+      sOsc.start(now); sOsc.stop(now + dur + 0.05);
     }
-    // (2) 着底: 低いサインの衝撃 + 低域ノイズの重み
-    const tHit = now + dropDur;
+    // (2) 噛み込み: 冒頭 30ms の短い帯域ノイズ (縁への接触の手応え。
+    // 持続する吸気音ではなく一瞬のノイズなので「吸う感じ」にはならない)
     {
+      const src = AC.createBufferSource(); src.buffer = sfxNoiseBuf;
+      src.playbackRate.value = 0.9 + Math.random() * 0.2;
+      const bp = AC.createBiquadFilter(); bp.type = 'bandpass'; bp.Q.value = 0.9;
+      bp.frequency.value = f0 * 3;
+      const g = AC.createGain();
+      g.gain.setValueAtTime(vol * 0.25, now);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.03);
+      src.connect(bp); bp.connect(g); g.connect(sfxMaster);
+      src.start(now); src.stop(now + 0.05);
+    }
+    // (3) 重み: 低域の短い whump を少し遅れて重ねる (着底の物理感。
+    // v9 の長いドスンより短く・弱くし、本家の短さに寄せる)
+    {
+      const tHit = now + Math.min(0.12, (e.dropDur || 0.2) * 0.35);
       const osc = AC.createOscillator(); osc.type = 'sine';
-      osc.frequency.setValueAtTime(freq * 1.7, tHit);
-      osc.frequency.exponentialRampToValueAtTime(freq, tHit + decay * 0.5);
+      osc.frequency.setValueAtTime(f0 * 0.55, tHit);
+      osc.frequency.exponentialRampToValueAtTime(f0 * 0.34, tHit + dur * 0.5);
       const g = AC.createGain();
       g.gain.setValueAtTime(0, tHit);
-      g.gain.linearRampToValueAtTime(vol, tHit + 0.008);
-      g.gain.exponentialRampToValueAtTime(0.0001, tHit + decay);
+      g.gain.linearRampToValueAtTime(vol * 0.5, tHit + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.0001, tHit + dur * 0.7);
       osc.connect(g); g.connect(sfxMaster);
-      osc.start(tHit); osc.stop(tHit + decay + 0.05);
-      const src = AC.createBufferSource(); src.buffer = sfxNoiseBuf;
-      const lp = AC.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 260;
-      const g2 = AC.createGain();
-      g2.gain.setValueAtTime(vol * 0.55, tHit);
-      g2.gain.exponentialRampToValueAtTime(0.0001, tHit + decay * 0.55);
-      src.connect(lp); lp.connect(g2); g2.connect(sfxMaster);
-      src.start(tHit); src.stop(tHit + decay * 0.55 + 0.02);
+      osc.start(tHit); osc.stop(tHit + dur * 0.7 + 0.05);
     }
-    setTimeout(() => { sfxActiveDrops = Math.max(0, sfxActiveDrops - 1); }, (dropDur + decay) * 1000 + 80);
+    setTimeout(() => { sfxActiveDrops = Math.max(0, sfxActiveDrops - 1); }, dur * 1000 + 200);
   } catch (_) { /* 音が出なくてもゲームは続行 */ }
 }
 // 成長の小さな確認音: 直径が 2m 刻みの節目を越えたときだけ、控えめに
@@ -2032,7 +2081,7 @@ function sfxGrowthCheck() {
 //   フェーズB 傾倒+滑り込み+沈下 — 縁の接触点を支点に穴中心方向へ倒れ、
 //     重心が内側へ滑り込みながら、地面の下へ加速的に沈む（深さは物の高さ分）
 // v9: フェーズB を B1 倒れ込み + B2 自由落下に分割し、滑り込みを全廃
-// (詳細は TILT_MAX / TIP_FRAC のコメント参照)
+// (v10 で秒ベース + 重力モデルへ再々改修。詳細は HANG_DUR のコメント参照)
 // 比率（物の幅 ÷ 穴直径）が 1 を超える物は落ちず、縁に重なると揺れるだけ。
 // v4.3: 支点を対象自身の足元端へ変更し、家/ビルの傾斜拡大・沈下の後倒しと
 // 加速化、フェーズAでの穴追従と離脱キャンセルを追加（詳細は aimSwallow 参照）。
@@ -2046,8 +2095,31 @@ function sfxGrowthCheck() {
 //   - 小物・中物は沈みながら穴の内側へ寄せ (aimSwallow)、円盤の黒の上で沈む
 //   - 沈下カーブを種別ごとに緩め (SINK_POW)、沈下量の余裕 (SINK_MARGIN) を拡大し、
 //     上端が地面下に隠れてから消えるようにした
-const SWALLOW_DUR = { prop: 0.5, mid: 0.85, car: 0.8, house: 1.15, building: 1.35 };
-const MIN_DUR = { prop: 0.42, mid: 0.62, car: 0.7, house: 0.95, building: 1.15 };
+// v10: 実機で「まだ落ちるのが不自然。落ちたものがすぐ暗く見えなくなる
+// から?」と再指摘。ブラウザ実測 (32.6m のビル) では v9 の落下は:
+//   傾き主体の 0.8s の後、33.4m の沈下が 0.3s (平均 155m/s) で終わる
+// 「ゆっくり傾れてから一瞬で消える」動きだった。加えて地面面で
+// コンタクトシャドウの黒が被さり、ピット内は縁直下から真っ黒で、
+// 沈む過程が知覚できなかった。ユーザーの仮説は概ね正しい。
+// v10 の設計 (物理 + 知覚):
+//   - フェーズ時間は全体比でなく秒で直接持つ (HANG_DUR / TIP_DUR)。
+//     比率・中心ボーナスは A (引っかかり) と B1 (倒れ込み) にだけ効かせ、
+//     B2 (落下) の時間は重力モデルから決める: 初速は B1 終端の角速度が
+//     支点まわりの回転から生む接線速度、加速度は DROP_G の等加速度。
+//     高い建物ほど落下距離が長く、自然に時間が延びる (105m で約 3s)
+//   - B1 の傾きは Hermite 補間: 入口勾配をフェーズA末尾の角速度に一致
+//     させ (ポップ防止)、終端勾配 2.2 で「重心が支点を越えて加速する
+//     転倒」にする
+//   - 知覚面: 沈んだ量に応じて物自体を徐々に暗くする深度フェード
+//     (fadeBySink)、ピット内壁のグラデーション緩和、コンタクトシャドウの
+//     環状化 (buildHole 側) を組み合わせ、「沈みながら見え続け、深くで
+//     消える」ようにする
+const HANG_DUR = { prop: 0.07, mid: 0.15, car: 0.20, house: 0.30, building: 0.38 };
+const TIP_DUR = { prop: 0.16, mid: 0.24, car: 0.30, house: 0.46, building: 0.58 };
+// B2 自由落下の重力加速度 (m/s^2)。実重力 (9.8) では大物の落下が間延びし、
+// v9 のような瞬間移動では「消えた」になる。その中間で「目で追える加速」
+// になる値。初速との合成は startSwallow/updateSwallow 参照
+const DROP_G = 60;
 // v7 修正1: 傾倒が強すぎて「横に倒れ込む」見た目になり、吸い込まれる感じが
 // 薄いと実機で指摘。沈下支配に戻す: 傾きは穴側への軽い傾斜に大幅に弱め、
 // 主体は「中心へ滑りながら真下へ沈む」動きにした
@@ -2063,9 +2135,6 @@ const MIN_DUR = { prop: 0.42, mid: 0.62, car: 0.7, house: 0.95, building: 1.15 }
 // 大きな物ほど B1 の割合を長くし「縁で傾いてからストンと落ちる」重さを
 // 出す。傾き自体は v7 の抑制基調を維持 (ビルでも 0.30rad ≒ 17°)
 const TILT_MAX = { prop: 0.55, mid: 0.5, car: 0.52, house: 0.38, building: 0.30 };
-// フェーズBのうち B1 (倒れ込み) が占める割合。残りが B2 (落下)
-const TIP_FRAC = { prop: 0.22, mid: 0.32, car: 0.38, house: 0.48, building: 0.55 };
-const HANG_BASE = { prop: 0.10, mid: 0.2, car: 0.25, house: 0.3, building: 0.3 };
 // 沈下量 = 物の高さ + この余裕 (消去時点で上端が確実に地面下へ隠れる量)
 const SINK_MARGIN = { prop: 0.55, mid: 0.55, car: 0.5, house: 0.8, building: 0.8 };
 // フェーズA終了時点の傾き（最大傾斜に対する割合）。フェーズBはここから連続する
@@ -2112,13 +2181,24 @@ function startSwallow(e) {
   e.holeStartZ = holeState.pos.z;
   if (e.kind === 'house' || e.kind === 'building') lastLargeSwallowT = simTime;
   const ratio = e.size / holeState.diameter;
-  let dur = SWALLOW_DUR[e.kind] || 0.5;
-  if (ratio > 0.7) dur *= 1 + (ratio - 0.7) / 0.3 * 0.3; // 縁に近いほど時間がかかる
+  // v10: フェーズ時間を秒で直接決める。比率 (縁への近さ) と中心ボーナスは
+  // A (引っかかり) と B1 (倒れ込み) にだけ効かせ、B2 (落下) は重力モデル
+  // (updateSwallow) が決める。高層ビルは倒れ込み自体も少し長くする
+  let hangDur = HANG_DUR[e.kind] ?? 0.15;
+  let tipDur = (TIP_DUR[e.kind] ?? 0.24) +
+    (e.kind === 'building' ? THREE.MathUtils.clamp((e.height - 25) * 0.006, 0, 0.3) : 0);
+  if (ratio > 0.7) { // 縁に近いほど引っかかりと倒れ込みが長い
+    const m = 1 + (ratio - 0.7) / 0.3 * 0.3;
+    hangDur *= m; tipDur *= m;
+  }
   const d0 = Math.hypot(e.pos.x - holeState.pos.x, e.pos.z - holeState.pos.z);
-  if (d0 < holeState.diameter * 0.25) dur *= 0.65; // 中心合わせで落下が速くなる (v5: 範囲と効果を拡大)
-  e.dur = Math.max(dur, MIN_DUR[e.kind] || 0.4); // v6: 「間」が見える最低時間を保証
-  e.hangFrac = Math.min(0.40, (HANG_BASE[e.kind] || 0.2) + Math.max(0, (ratio - 0.7) / 0.3) * 0.25); // v6: 「止まって見える」上限を短縮
-  e.tipFrac = TIP_FRAC[e.kind] ?? 0.35; // フェーズBのうち倒れ込み (B1) の割合
+  if (d0 < holeState.diameter * 0.25) { hangDur *= 0.65; tipDur *= 0.65; } // 中心合わせは速い
+  e.hangDur = hangDur;
+  e.tipDur = tipDur;
+  e.dur = hangDur + tipDur; // 参考値 (実際の総時間は B2 の重力計算で決まる)
+  // B1 の Hermite 補間の開始勾配: フェーズA末尾の角速度 (tiltMax×LEAN/hangDur)
+  // と B1 入口の角速度が一致するようにする (接続点のポップ防止)
+  e.tipM0 = THREE.MathUtils.clamp(LEAN_FRAC * tipDur / ((1 - LEAN_FRAC) * hangDur), 0, 1.2);
   e.dropStarted = false; // B2 (落下) に入ったか。落下音のトリガーにも使う
   // 最大傾斜: 長い物ほど抑える（遠端が大きく振れて隣接物にめり込むのを防ぐ）。
   // v5: 下限 0.35→0.55。本家建物は 30〜55° 傾くが、従来は実効 14〜28° に潰れていた
@@ -2140,6 +2220,16 @@ function startSwallow(e) {
   aimSwallow(e);
   // 沈下量: 物の高さ分＋余裕（上端が地面の下に隠れるまで）
   e.sinkTotal = e.height + (SINK_MARGIN[e.kind] ?? 0.4);
+  // v10: B2 落下時間の見込み (穴追従ドラッグの正規化に使う。実際の落下
+  // パラメータは B2 開始時に確定した支点で再計算する)
+  {
+    const settle0 = (e.pivotDist || 0) * Math.sin(e.tiltMax) * 0.12;
+    const w1 = e.tiltMax * (1 - LEAN_FRAC) * 2.2 / e.tipDur;
+    const v0 = THREE.MathUtils.clamp(
+      0.5 * (e.pivotDist || 0) * w1 * Math.cos(e.tiltMax), 0.5, 6.5);
+    const dist0 = Math.max(0.3, e.sinkTotal - settle0);
+    e.dropDurEst = (Math.sqrt(v0 * v0 + 2 * DROP_G * dist0) - v0) / DROP_G;
+  }
 }
 // フェーズAの間に穴が離れた場合: 落ちずに元の姿勢へ戻す（穴が無い場所で
 // 対象だけが沈む違和感の対策）
@@ -2168,13 +2258,16 @@ function finishSwallow(e) {
   if (e.type === 'inst') {
     for (const p of e.parts) { p.im.setMatrixAt(e.index, _zeroM4); p.im.instanceMatrix.needsUpdate = true; }
   } else if (e.type === 'car') {
+    applyDepthFade(e, 1); // v10: 補充時に暗いまま戻らないよう深度フェード解除
     e.car.obj.visible = false;
     e.car.respawnT = 6; // テスト版仕様: 6秒後にマップ端から補充
   } else if (e.type === 'walker') {
+    applyDepthFade(e, 1);
     e.walker.obj.visible = false;
     e.walker.dead = true; e.walker.swallowing = false;
     e.walker.respawnT = 5; // テスト版仕様: 5秒後に歩道ループへ補充
   } else if (e.type === 'animal') {
+    applyDepthFade(e, 1);
     e.animal.obj.visible = false;
     e.animal.dead = true; e.animal.swallowing = false;
     e.animal.respawnT = 6; // テスト版仕様: 6秒後に徘徊エリアへ補充
@@ -2196,6 +2289,43 @@ function applyEdiblePose(e, pos, quat) {
     }
     e.pos.copy(o.position);
   }
+}
+// v10: 深度フェード。沈んだ量に応じて物自体を徐々に暗くし、「地面面で
+// クリップされてパッと消える」のではなく「暗いピットの奥へ沈んで
+// 見えなくなる」知覚にする。マテリアルはモデル間で共有されるため、
+// 初回にその物のメッシュ分だけ複製してから色を掛ける (ベース色は保持)。
+// inst 型は全インスタンスでマテリアル共有のため対象外 (小物が大半で
+// 落下も速く、本家でも小物は素早く消える)
+function applyDepthFade(e, bright) {
+  if (e.type === 'inst') return;
+  if (e.__fadeV !== undefined && Math.abs(e.__fadeV - bright) < 0.01) return;
+  e.__fadeV = bright;
+  const o = edibleTransform(e);
+  if (!o) return;
+  o.traverse(n => {
+    if (!n.isMesh) return;
+    let fm = n.userData.__fadeMats;
+    if (!fm) {
+      const src = Array.isArray(n.material) ? n.material : [n.material];
+      fm = src.map(m => {
+        const c = m.clone();
+        return { c, col: c.color ? c.color.clone() : null, emi: c.emissive ? c.emissive.clone() : null };
+      });
+      n.material = Array.isArray(n.material) ? fm.map(x => x.c) : fm[0].c;
+      n.userData.__fadeMats = fm;
+    }
+    for (const mm of fm) {
+      if (mm.col) mm.c.color.copy(mm.col).multiplyScalar(bright);
+      if (mm.emi) mm.c.emissive.copy(mm.emi).multiplyScalar(bright);
+    }
+  });
+}
+// 沈下量 sink (m) からフェード率を求める: 物の高さの 55% が沈むまでは
+// 明るさ 1 を保ち、消去時点 (sink = 高さ + 余裕) で 0.15 まで落とす
+function fadeBySink(e, sink) {
+  const f = THREE.MathUtils.clamp(
+    (sink - e.height * 0.55) / (e.height * 0.45 + (SINK_MARGIN[e.kind] ?? 0.4)), 0, 1);
+  applyDepthFade(e, 1 - 0.85 * f);
 }
 // 落ちない物（幅が穴より大きい）が縁に重なっている間の揺れ（本家 wobble）
 function wobbleEdible(e) {
@@ -2250,12 +2380,12 @@ function updateSwallow(dt) {
     }
     if (e.state !== 'swallowing') continue;
     e.t += dt;
-    const k = Math.min(1, e.t / e.dur);
-    if (k < e.hangFrac) {
+    let dropFinished = false;
+    if (e.t < e.hangDur) {
       // フェーズA 不安定化: 縁で引っかかって微振動しつつ、少しずつ傾き始める。
       // 穴は動き続けるので、角度が小さいこの間だけ倒れ方向・支点を現在の
       // 穴位置へ合わせ直す。穴が離れたら落下を取りやめる
-      const u = k / e.hangFrac;
+      const u = e.t / e.hangDur;
       const away = Math.hypot(e.pos.x - holeState.pos.x, e.pos.z - holeState.pos.z);
       if (away > hr + e.len * 0.9 + 2.0) { cancelSwallow(e); continue; } // v5: 緩和 (同時落下を妨げない)
       aimSwallow(e);
@@ -2271,43 +2401,68 @@ function updateSwallow(dt) {
       // (底面が地面から離れて見えないように)
       _pv.y = e.fromY - (e.pivotDist || 0) * Math.sin(e.tiltMax * LEAN_FRAC * u) * 0.12;
       applyEdiblePose(e, _pv, _q2);
-    } else {
-      // フェーズB 倒れ込み→落下（支点・軸はフェーズA終了時点のもの）
-      const u = (k - e.hangFrac) / (1 - e.hangFrac);
-      const tipFrac = e.tipFrac ?? 0.35;
-      // 倒れ込み末尾の「沈み」量 (浮き上がり相殺の行き先)。B2 開始点と連続させる
-      const settle = (e.pivotDist || 0) * Math.sin(e.tiltMax) * 0.12;
-      if (u < tipFrac) {
-        // B1 倒れ込み: 重心が支点を越えるまで加速しながら傾く。
-        // 水平移動は支点回転の弧のみ (中心への引き寄せはしない)
-        const tu = u / tipFrac;
-        const tiltA = e.tiltMax * (LEAN_FRAC + (1 - LEAN_FRAC) * Math.pow(tu, 1.4));
-        _tiltQ.setFromAxisAngle(e.tiltAxis, tiltA);
-        _q2.copy(_tiltQ).multiply(e.fromQuat);
-        _pv.copy(e.fromPos); _pv.y = e.fromY;
-        _pv.sub(e.pivot).applyQuaternion(_tiltQ).add(e.pivot);
-        // 浮き上がりを相殺し、わずかな沈みに変える (フェーズAと同式)
-        _pv.y = e.fromY - (e.pivotDist || 0) * Math.sin(tiltA) * 0.12;
-      } else {
-        // B2 落下: 支点を越えたら重力で落ちる。沈下は自由落下カーブ
-        // (距離 ∝ 時間^2) でためらわず加速し、回転は倒れ込みの継続
-        // として控えめに増えるだけにする
-        const du = (u - tipFrac) / (1 - tipFrac);
-        if (!e.dropStarted) { e.dropStarted = true; sfxDrop(e); }
-        _tiltQ.setFromAxisAngle(e.tiltAxis, e.tiltMax * (1 + 0.3 * du * du));
-        _q2.copy(_tiltQ).multiply(e.fromQuat);
-        _pv.copy(e.fromPos); _pv.y = e.fromY;
-        _pv.sub(e.pivot).applyQuaternion(_tiltQ).add(e.pivot);
-        _pv.y = e.fromY - settle - e.sinkTotal * du * du;
-      }
+    } else if (e.t < e.hangDur + e.tipDur) {
+      // B1 倒れ込み (v10): Hermite 補間で入口の角速度をフェーズA末尾と
+      // 一致させ、終端の角速度 (無次元勾配 2.2) へ加速していく転倒にする。
+      // 水平移動は支点回転の弧のみ (中心への引き寄せはしない、v9 方針維持)
+      const tu = (e.t - e.hangDur) / e.tipDur;
+      const m0 = e.tipM0 ?? 0.3;
+      const herm = (tu * tu * tu - 2 * tu * tu + tu) * m0
+        + (-2 * tu * tu * tu + 3 * tu * tu)
+        + (tu * tu * tu - tu * tu) * 2.2;
+      const tiltA = e.tiltMax * (LEAN_FRAC + (1 - LEAN_FRAC) * herm);
+      _tiltQ.setFromAxisAngle(e.tiltAxis, tiltA);
+      _q2.copy(_tiltQ).multiply(e.fromQuat);
+      _pv.copy(e.fromPos); _pv.y = e.fromY;
+      _pv.sub(e.pivot).applyQuaternion(_tiltQ).add(e.pivot);
+      // 浮き上がりを相殺し、わずかな沈みに変える (フェーズAと同式)
+      _pv.y = e.fromY - (e.pivotDist || 0) * Math.sin(tiltA) * 0.12;
+      fadeBySink(e, (e.pivotDist || 0) * Math.sin(tiltA) * 0.12);
       // 穴追従ドラッグ: 落下中に穴が動いた分だけ物も付いていく (物自体を
       // 穴へ引き寄せる力ではない)。v9: 係数を弱め後半寄りにし横滑り感を消す
-      const follow = u * u * 0.6;
+      const bp = Math.min(1, (e.t - e.hangDur) / (e.tipDur + (e.dropDurEst || 0.4)));
+      const follow = bp * bp * 0.6;
       _pv.x += (holeState.pos.x - e.holeStartX) * follow;
       _pv.z += (holeState.pos.z - e.holeStartZ) * follow;
       applyEdiblePose(e, _pv, _q2);
+    } else {
+      // B2 自由落下 (v10): 支点を離れた時点の角速度から初速を求め、DROP_G の
+      // 等加速度で沈める。高い物ほど落下距離が長く、時間も自然に延びる
+      if (!e.dropStarted) {
+        e.dropStarted = true;
+        e.settle = (e.pivotDist || 0) * Math.sin(e.tiltMax) * 0.12;
+        // B1 終端の角速度 (rad/s)。Hermite 終端勾配 2.2 から求める
+        const w1 = e.tiltMax * (1 - LEAN_FRAC) * 2.2 / e.tipDur;
+        // 初速: 支点まわり回転の接線速度 (係数 0.5 は支点→重心の距離比)
+        e.dropV0 = THREE.MathUtils.clamp(
+          0.5 * (e.pivotDist || 0) * w1 * Math.cos(e.tiltMax), 0.5, 6.5);
+        e.dropDist = Math.max(0.3, e.sinkTotal - e.settle);
+        // v0*T + (g/2)*T^2 = dropDist を解いた落下時間
+        e.dropDur = (Math.sqrt(e.dropV0 * e.dropV0 + 2 * DROP_G * e.dropDist) - e.dropV0) / DROP_G;
+        // 落下中の追加の傾き: 角速度の持続分を ease-out で (暴れない量に制限)
+        e.dropExtraTilt = THREE.MathUtils.clamp(0.425 * w1 * e.dropDur, 0.04, e.tiltMax * 1.15);
+        e.dropT = 0;
+        sfxDrop(e);
+      }
+      e.dropT += dt;
+      const du = Math.min(1, e.dropT / e.dropDur);
+      const tt = e.dropDur * du;
+      const distNow = e.dropV0 * tt + 0.5 * DROP_G * tt * tt;
+      const tiltA = e.tiltMax + e.dropExtraTilt * (1 - (1 - du) * (1 - du));
+      _tiltQ.setFromAxisAngle(e.tiltAxis, tiltA);
+      _q2.copy(_tiltQ).multiply(e.fromQuat);
+      _pv.copy(e.fromPos); _pv.y = e.fromY;
+      _pv.sub(e.pivot).applyQuaternion(_tiltQ).add(e.pivot);
+      _pv.y = e.fromY - e.settle - distNow;
+      fadeBySink(e, e.settle + distNow);
+      const bp = Math.min(1, (e.t - e.hangDur) / (e.tipDur + (e.dropDurEst || 0.4)));
+      const follow = bp * bp * 0.6;
+      _pv.x += (holeState.pos.x - e.holeStartX) * follow;
+      _pv.z += (holeState.pos.z - e.holeStartZ) * follow;
+      applyEdiblePose(e, _pv, _q2);
+      if (du >= 1) dropFinished = true;
     }
-    if (k >= 1) finishSwallow(e);
+    if (dropFinished) finishSwallow(e);
   }
 }
 
@@ -2465,6 +2620,24 @@ function stepFrame(dt) {
     // 影カメラは穴に追従（範囲 ±62m に絞った分、解像度が上がる）
     sun.position.set(holeState.pos.x - 34, 105, holeState.pos.z - 24);
     sun.target.position.set(holeState.pos.x, 0, holeState.pos.z);
+    // v10: テクセルスナップ。追従する影カメラがサブテクセル単位で動くと
+    // 影マップ全体が毎フレーム再標本化され、静止した建物の影まで明滅する
+    // (実機動画の「建物がちらつく」の主因。ブラウザ実測: 半テクセル移動で
+    // 全画素の 8〜20% が大きく変化し、スナップ後は輪郭の 2% 程度に低下)。
+    // アンカー (穴位置) を光源空間のテクセル格子へ量子化し、影マップを
+    // ワールドに対して静止させる
+    {
+      const ax = holeState.pos.x, az = holeState.pos.z;
+      const lx = ax * _sunX.x + az * _sunX.z;
+      const ly = ax * _sunY.x + az * _sunY.z;
+      const qx = Math.round(lx / SUN_TEXEL) * SUN_TEXEL - lx;
+      const qy = Math.round(ly / SUN_TEXEL) * SUN_TEXEL - ly;
+      const cx = qx * _sunX.x + qy * _sunY.x;
+      const cy = qx * _sunX.y + qy * _sunY.y;
+      const cz = qx * _sunX.z + qy * _sunY.z;
+      sun.position.x += cx; sun.position.y += cy; sun.position.z += cz;
+      sun.target.position.x += cx; sun.target.position.y += cy; sun.target.position.z += cz;
+    }
     sun.target.updateMatrixWorld();
 
     // 表示直径は論理直径へ滑らかに追従する（v4.3: 1個吸うごとの跳ねを消す。
