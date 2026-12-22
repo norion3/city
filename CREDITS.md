@@ -13,7 +13,7 @@ http://creativecommons.org/publicdomain/zero/1.0/
 | City Kit (Commercial) | 2.1 | https://kenney.nl/assets/city-kit-commercial | building-a〜f, building-skyscraper-a/c |
 | City Kit (Suburban) | — | https://kenney.nl/assets/city-kit-suburban | building-type-a〜f（住宅）, driveway-short, fence-low, tree-large/small |
 | City Kit (Roads) | — | https://kenney.nl/assets/city-kit-roads | road-straight, road-crossroad, road-crossing, tile-low, light-square/curved, traffic-light |
-| City Kit (Industrial) | — | https://kenney.nl/assets/city-kit-industrial | building-a〜j（工業ビル）, chimney-medium/large, detail-tank |
+| City Kit (Industrial) | — | https://kenney.nl/assets/city-kit-industrial | building-a〜j, building-k/l/m/n/q/r（工業ビル）, chimney-medium/large, detail-tank |
 | Retro Urban Kit | — | https://kenney.nl/assets/retro-urban-kit | detail-dumpster（開/閉）, truck（灰カーゴ/緑）, detail-bench, tree-park-large（※現在は予備素材として同梱） |
 | Nature Kit | — | https://kenney.nl/assets/nature-kit | tree_default, tree_detailed |
 | Car Kit | — | https://kenney.nl/assets/car-kit | sedan, taxi, suv, van, hatchback-sports, police, delivery |
@@ -36,7 +36,7 @@ Kenney のモデルは共有テクスチャ `Textures/colormap.png` を参照す
 | パック | 出所 | 使用モデル |
 |---|---|---|
 | Street Props | https://kayque-games.itch.io/ | mailbox, park_bench, fire_hydrant, phone_booth, bus_shelter, street_trash_bin, wheeled_trash_container, traffic_cone（大/小）, parking_meter, shopping_cart, bike_rack, bollard, octagonal_stop_sign, concrete_planter, potted_plant, trimmed_hedge, bush, magazine_stand, popcorn_cart, telegraph_pole, information_totem, market_crate_fruit, white_picket_fence, ceramic_pot, sapling_leafy, palm_tree_small, fern_large, broadleaf_clump, flowering_bush, warning_sign（`assets/props/`） |
-| Low Poly Characters | https://kayque-games.itch.io/ | 歩行アニメ（andar）付き人物6体（`assets/people/`、Idle/Walkクリップのみに加工） |
+| Low Poly Characters | https://kayque-games.itch.io/ | 歩行アニメ（andar）付き人物（`assets/people/`）。v5 で crowd 系6体（suit / woman-pink / woman-purple / oldwoman / beard / worker）を追加し歩行者を13種に |
 
 ## 公園・遊具（3dassets.dev — City Park and Playground）ライセンス: **CC0**
 
@@ -69,3 +69,16 @@ Kenney のモデルは共有テクスチャ `Textures/colormap.png` を参照す
 
 - 空のグラデーションと草地の色はコード生成（Canvas / マテリアル色）で、外部アセットは使用していません。
 - 公園の池の水面はコード生成の円盤メッシュ（マテリアル色）です。縁には 3dassets.dev の pond-edge を使用しています。
+
+## v5 追加アセット（2026-12-22、マップ拡張）
+
+| パック | 出所 | ライセンス | 使用モデル |
+|---|---|---|---|
+| AgentOnAir City Pack | https://agentonair.itch.io/ （パック内 LICENSE.txt） | **CC0** | City_48_Skyscraper（`assets/buildings/ao-sky.glb`）, City_45_Apartment（`ao-apt.glb`）, City_44_House（`assets/houses/ao-house.glb`）, City_47_GasStation（`assets/town/ao-gas.glb`） |
+| Gobkit Free Animals | https://gobkit.com/ （公式無料配布） | **CC0** | Corgi / Chihuahua / Fox / Duck / Pigeon / Chick（`assets/animals/`、walk/idle アニメ付き） |
+
+### Vinish.Dev（CC BY 4.0）追加分
+
+**Credit: "Apartment Block 01 / Apartment Block 02" by Vinish.Dev (https://vinish.dev) — Licensed under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)**
+
+- `assets/buildings/vin-apt-01.glb`（高さ23.2m）/ `vin-apt-02.glb`（高さ20.0m）: 店舗付き集合住宅。ダウンタウンの高層バリエーションとして使用。

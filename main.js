@@ -57,7 +57,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 
 const TILE = 8;
-const WORLD = { x: 66, z: 66 }; // playable bounds (half extents)
+const WORLD = { x: 130, z: 130 }; // playable bounds (half extents) — v5: マップ4倍 (約272m四方)
 const params = new URLSearchParams(location.search);
 const AUTOTEST = params.has('autotest');
 const TOPVIEW = params.has('topview');
@@ -160,9 +160,9 @@ window.__scene = scene;
   tex.colorSpace = THREE.SRGBColorSpace;
   scene.background = tex;
 }
-scene.fog = new THREE.Fog(0xc4d6e4, 170, 560);
+scene.fog = new THREE.Fog(0xc4d6e4, 200, 720);
 
-const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.5, 700);
+const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.5, 900);
 window.__camera = camera;
 
 /* ---------- camera: 距離は穴の直径の関数 ---------- */
@@ -188,7 +188,7 @@ function camOffset() {
   return { height: camDistSmooth * 0.894, back: camDistSmooth * 0.447 };
 }
 
-const hemi = new THREE.HemisphereLight(0xbfd6e8, 0x53614a, 0.9);
+const hemi = new THREE.HemisphereLight(0xbfd6e8, 0x53614a, 1.0); // v5: 高層の影で区画が沈まないよう微増
 scene.add(hemi);
 const sun = new THREE.DirectionalLight(0xfff2dd, 2.2);
 sun.position.set(-50, 80, -35);
@@ -220,8 +220,21 @@ scene.add(sun);
 const loader = new GLTFLoader();
 async function loadGltf(path) {
   const res = await fetch(path + '.b64');
-  if (!res.ok) throw new Error(`asset fetch failed: ${path}.b64 (${res.status})`);
-  const b64 = (await res.text()).trim();
+  // v5: push 1回あたりの上限 (~1.4MB) を超える .b64 は分割ファイル
+  // (<path>.b64.0, .1, ...) で配置し、ここで連結して復元する
+  let b64;
+  if (res.ok) {
+    b64 = (await res.text()).trim();
+  } else {
+    const parts = [];
+    for (let i = 0; ; i++) {
+      const pr = await fetch(`${path}.b64.${i}`);
+      if (!pr.ok) break;
+      parts.push((await pr.text()).trim());
+    }
+    if (!parts.length) throw new Error(`asset fetch failed: ${path}.b64 (${res.status})`);
+    b64 = parts.join('');
+  }
   // v4.2: 1文字ずつの変換ループをやめ、チャンク単位で atob + ネイティブ変換する
   const bytes = new Uint8Array(Math.floor(b64.length * 3 / 4));
   let off = 0;
@@ -304,6 +317,12 @@ function defEdibles(M) {
   // buildings: 1軒ずつ個別管理して吸い込めるようにする
   for (const k of ['bA', 'bB', 'bC', 'bD', 'bE', 'bF']) B(k, 1.6);
   B('skyA', 2.0); B('skyC', 2.0);
+  // v5 追加分: vinApt は実メートル寸法 (01: 幅14.7×奥行13.6 / 02: 11.2×12.6)。
+  // ao 系は高さ1.0正規化モデルなので scale=1 時の寸法で定義し、配置 scale で実寸化する
+  B('vinApt1', 13.6, 'building', 14.7); B('vinApt2', 11.2, 'building', 12.6);
+  B('aoSky', 0.28, 'building', 0.31); B('aoApt', 0.63, 'building', 0.63);
+  B('aoHouse', 0.95, 'house', 0.99); B('aoGas', 1.0, 'house', 1.0);
+  for (const k of ['indK', 'indL', 'indM', 'indN', 'indQ', 'indR']) B(k, 2.0);
   B('cafe', 4.6, 'house'); B('bookshop', 4.2, 'house'); B('townhouse', 3.6, 'house');
   for (const k of ['hA', 'hB', 'hC', 'hD', 'hE', 'hF']) B(k, 1.1, 'house');
   for (const k of ['indA', 'indB', 'indC', 'indD', 'indE', 'indF', 'indG', 'indH', 'indI', 'indJ']) B(k, 2.0);
@@ -322,7 +341,7 @@ const instLists = new Map(); // model -> { list: [{x,y,z,rotY,scale}], cast }
 const indivQueue = [];       // buildings etc: placed as individual objects after load
 function placeI(model, x, z, rotY = 0, scale = 1, opts = {}) {
   const def = EDIBLE_DEFS.get(model);
-  if (def && def.indiv) { indivQueue.push({ model, x, y: opts.y || 0, z, rotY, scale, def }); return; }
+  if (def && def.indiv) { indivQueue.push({ model, x, y: opts.y || 0, z, rotY, scale, sy: opts.sy || 1, def }); return; }
   let e = instLists.get(model);
   if (!e) { e = { list: [], cast: opts.cast !== false }; instLists.set(model, e); }
   e.list.push({ x, y: opts.y || 0, z, rotY, scale });
@@ -386,7 +405,8 @@ function buildIndiv() {
     const o = it.model.clone(true);
     o.position.set(it.x, it.y, it.z);
     o.rotation.y = it.rotY;
-    o.scale.setScalar(it.scale);
+    // sy: 縦方向のバリエーション（高層の階層積み増し相当。スカイライン用）
+    o.scale.set(it.scale, it.scale * (it.sy || 1), it.scale);
     o.traverse(n => { if (n.isMesh) { n.castShadow = true; n.receiveShadow = true; } });
     scene.add(o);
     o.updateMatrixWorld(true);
@@ -403,20 +423,29 @@ function buildIndiv() {
 }
 
 /* ---------- road network & blocks ---------- */
-const ROAD_T = [-6, -2, 2, 6];                       // road tile coords (both axes)
-const ROAD_XS = ROAD_T.map(t => t * TILE);           // [-48,-16,16,48]
+const ROAD_T = [-14, -10, -6, -2, 2, 6, 10, 14];     // road tile coords (both axes) — v5: 8x8 交差点
+const ROAD_XS = ROAD_T.map(t => t * TILE);           // [-112,-80,-48,-16,16,48,80,112]
 const ROAD_ZS = ROAD_T.map(t => t * TILE);
 const isRoadT = t => ROAD_T.includes(t);
-// block tile ranges between roads (index 0..4, west->east / north->south)
-const BLOCKS = [[-8, -7], [-5, -3], [-1, 1], [3, 5], [7, 8]];
-// zones per block [row][col]: C=commercial R=residential P=park I=industrial
+// block tile ranges between roads (index 0..8, west->east / north->south)
+const BLOCKS = [[-16, -15], [-13, -11], [-9, -7], [-5, -3], [-1, 1], [3, 5], [7, 9], [11, 13], [15, 16]];
+// zones per block [row][col] — v5: 区画ごとに特色を持たせた 9x9 設計。
+//   T=ダウンタウン（高層タワー。中心ほど高いスカイラインのグラデーション）
+//   C=商業（中層オフィス・店舗） S=ショッピング（商店・スーパー）
+//   M=マーケット（小物密集の広場） R=住宅 P=公園 I=工業（南東ベルト）
 const ZONES = [
-  ['C', 'C', 'C', 'C', 'C'],
-  ['C', 'C', 'P', 'C', 'C'],
-  ['R', 'C', 'C', 'R', 'I'],
-  ['R', 'R', 'R', 'R', 'I'],
-  ['R', 'R', 'R', 'R', 'I'],
+  ['R', 'R', 'C', 'C', 'S', 'S', 'C', 'R', 'R'],
+  ['R', 'R', 'C', 'T', 'T', 'C', 'S', 'R', 'R'],
+  ['C', 'C', 'T', 'T', 'T', 'T', 'C', 'C', 'R'],
+  ['R', 'C', 'T', 'T', 'T', 'T', 'S', 'M', 'R'],
+  ['R', 'P', 'C', 'T', 'T', 'C', 'S', 'M', 'I'],
+  ['R', 'R', 'C', 'C', 'S', 'C', 'M', 'I', 'I'],
+  ['R', 'R', 'R', 'P', 'R', 'C', 'I', 'I', 'I'],
+  ['R', 'R', 'R', 'R', 'C', 'C', 'I', 'I', 'I'],
+  ['R', 'R', 'C', 'R', 'R', 'C', 'I', 'I', 'I'],
 ];
+// ダウンタウンの中心ブロック（高さグラデーションの基準）
+const DT_CENTER = { bc: 4, br: 3 };
 const blockOf = (tx, tz) => {
   const bc = BLOCKS.findIndex(([a, b]) => tx >= a && tx <= b);
   const br = BLOCKS.findIndex(([a, b]) => tz >= a && tz <= b);
@@ -446,6 +475,13 @@ async function buildCity() {
     bC: 'assets/buildings/building-c.glb', bD: 'assets/buildings/building-d.glb',
     bE: 'assets/buildings/building-e.glb', bF: 'assets/buildings/building-f.glb',
     skyA: 'assets/buildings/building-skyscraper-a.glb', skyC: 'assets/buildings/building-skyscraper-c.glb',
+    // v5: 未使用在庫から追加した建物バリエーション
+    vinApt1: 'assets/buildings/vin-apt-01.glb', vinApt2: 'assets/buildings/vin-apt-02.glb',
+    aoSky: 'assets/buildings/ao-sky.glb', aoApt: 'assets/buildings/ao-apt.glb',
+    aoHouse: 'assets/houses/ao-house.glb', aoGas: 'assets/town/ao-gas.glb',
+    indK: 'assets/industrial/building-k.glb', indL: 'assets/industrial/building-l.glb',
+    indM: 'assets/industrial/building-m.glb', indN: 'assets/industrial/building-n.glb',
+    indQ: 'assets/industrial/building-q.glb', indR: 'assets/industrial/building-r.glb',
     hA: 'assets/houses/building-type-a.glb', hB: 'assets/houses/building-type-b.glb',
     hC: 'assets/houses/building-type-c.glb', hD: 'assets/houses/building-type-d.glb',
     hE: 'assets/houses/building-type-e.glb', hF: 'assets/houses/building-type-f.glb',
@@ -528,7 +564,7 @@ async function buildCity() {
   defEdibles(M);
   buildTiles();
   buildBlocks();
-  buildPark();
+  for (const [pbc, pbr] of PARK_BLOCKS) buildPark(pbc, pbr);
   buildStreetProps();
   buildLights();
   buildParked();
@@ -538,7 +574,7 @@ async function buildCity() {
 
 /* ----- road + pavement tiles ----- */
 function buildTiles() {
-  for (let tx = -8; tx <= 8; tx++) for (let tz = -8; tz <= 8; tz++) {
+  for (let tx = -16; tx <= 16; tx++) for (let tz = -16; tz <= 16; tz++) {
     const x = tx * TILE, z = tz * TILE;
     const vRoad = isRoadT(tx), hRoad = isRoadT(tz);
     const [bc, br] = blockOf(tx, tz);
@@ -562,13 +598,24 @@ const commercialPool = [
   ['bA', 8], ['bF', 8], ['bB', 8], ['bD', 8],
   ['cafe', 1.3], ['bookshop', 1.35], ['townhouse', 1.25],
 ];
-const housePool = ['hA', 'hB', 'hC', 'hD', 'hE', 'hF'];
-const indPool = ['indA', 'indB', 'indC', 'indD', 'indE', 'indF', 'indG', 'indH', 'indI', 'indJ'];
+const housePool = ['hA', 'hB', 'hC', 'hD', 'hE', 'hF', 'aoHouse', 'hB', 'hD', 'aoHouse'];
+// v5: ダウンタウン用タワープール (中心ほど高い)。新規取得タワーはここへ追加する
+const towerPool = [
+  ['skyA', 8], ['skyC', 8], ['aoSky', 34], ['vinApt1', 1], ['skyA', 8], ['skyC', 8],
+  ['aoSky', 30], ['vinApt2', 1], ['aoApt', 16], ['bF', 8], ['bB', 8], ['aoApt', 15],
+];
+// v5: ショッピング用プール (店舗棟。新規の商店/スーパーはここへ追加する)
+const shopPool = [
+  ['cafe', 1.3], ['bookshop', 1.35], ['townhouse', 1.25], ['aoGas', 12],
+  ['bookshop', 1.35], ['bC', 8], ['bE', 8], ['townhouse', 1.25], ['aoGas', 11],
+];
+const indPool = ['indA', 'indB', 'indC', 'indD', 'indE', 'indF', 'indG', 'indH', 'indI', 'indJ',
+  'indK', 'indL', 'indM', 'indN', 'indQ', 'indR'];
 let poolIdx = 0;
 const pickFrom = (pool, a, b) => pool[Math.floor(hash2(a * 1.7 + poolIdx++ * 0.13, b * 2.3) * pool.length) % pool.length];
 
 function buildBlocks() {
-  for (let br = 0; br < 5; br++) for (let bc = 0; bc < 5; bc++) {
+  for (let br = 0; br < 9; br++) for (let bc = 0; bc < 9; bc++) {
     const zone = ZONES[br][bc];
     if (zone === 'P') continue;
     const [tx0, tx1] = BLOCKS[bc], [tz0, tz1] = BLOCKS[br];
@@ -577,7 +624,64 @@ function buildBlocks() {
       const h = hash2(tx * 3.1, tz * 4.7);
       const [dx, dz] = roadDir(tx, tz);
       const faceRoad = Math.atan2(dx, dz); // for models whose front is +Z
-      if (zone === 'C') {
+      if (zone === 'T') {
+        // ダウンタウン: 高層タワーのみ。中心ブロックほど高い (sy = 縦バリエーション)
+        const distC = Math.abs(bc - DT_CENTER.bc) + Math.abs(br - DT_CENTER.br);
+        if (h < 0.10) { // たまに広場タイル (抜け感)
+          placeI(M.planter, x - 2, z - 2, faceRoad, 1, { cast: false });
+          placeI(M.bollard, x + 3.4, z - 3.4, 0, 1, { cast: false });
+          placeI(M.bollard, x + 3.4, z + 3.4, 0, 1, { cast: false });
+          if (h < 0.05) placeI(M.palm, x + 1.5, z + 1.5, h * 6.28, 1.2, { cast: false });
+          continue;
+        }
+        const [mk, ms] = pickFrom(towerPool, tx, tz);
+        const syBase = [2.05, 1.7, 1.4, 1.15][Math.min(distC, 3)];
+        // vinApt は実寸の集合住宅なので縦伸ばししない (不自然な引き伸ばし回避)
+        const sy = ms === 1 ? 1 : syBase * (0.9 + hash2(tx * 9.3, tz * 5.1) * 0.25);
+        placeI(M[mk], x, z, faceRoad + Math.PI, ms, { sy });
+        const fx = x + dx * 4.4, fz = z + dz * 4.4;
+        const fh = hash2(tx * 7.7, tz * 3.9);
+        if (fh < 0.14) placeI(M.planter, fx, fz, h * 6.28, 1, { cast: false });
+        else if (fh < 0.24) placeI(M.trashBin, fx, fz, h * 6.28, 1, { cast: false });
+      } else if (zone === 'S') {
+        // ショッピング: 商店・スーパー。低めの店舗棟 + 店先の小物とカート
+        if (h < 0.10) { // 駐車場タイル
+          placeI(M.shopCart, x - 1.5, z + 1, h * 6.28, 1, { cast: false });
+          placeI(M.shopCart, x - 0.6, z + 1.8, h * 4, 1, { cast: false });
+          placeI(M.crate, x + 2, z - 1.5, h * 3, 1.5, { cast: false });
+          continue;
+        }
+        const [mk, ms] = pickFrom(shopPool, tx, tz);
+        const rot = ms === 8 ? faceRoad + Math.PI : faceRoad;
+        placeI(M[mk], x, z, rot, ms, { sy: 0.85 + hash2(tx * 4.9, tz * 8.3) * 0.3 });
+        const fx = x + dx * 4.4, fz = z + dz * 4.4;
+        const fh = hash2(tx * 7.7, tz * 3.9);
+        if (fh < 0.18) placeI(M.cafeTables, fx, fz, h * 6.28, 1, { cast: false });
+        else if (fh < 0.32) placeI(M.potPlant, fx, fz, h * 6.28, 1, { cast: false });
+        else if (fh < 0.44) placeI(M.shopCart, fx, fz, h * 6.28, 1, { cast: false });
+        else if (fh < 0.54) placeI(M.vending, fx, fz, faceRoad, 1, { cast: false });
+      } else if (zone === 'M') {
+        // マーケット: 建物なし。小物だけが密集する広場 (序盤の食料密集地)
+        const stall = hash2(tx * 13.7, tz * 6.1);
+        if (stall < 0.30) placeI(M.magStand, x - 1, z - 1, h * 6.28, 1.15);
+        else if (stall < 0.52) placeI(M.foodCart, x, z, h * 6.28, 1.1);
+        else if (stall < 0.70) placeI(M.cafeTables, x, z + 0.5, h * 5, 1.1, { cast: false });
+        else if (stall < 0.86) placeI(M.noodleCart, x + 0.5, z, h * 6.28, 1.05);
+        else placeI(M.popcorn, x, z, h * 6.28, 1.1, { cast: false });
+        placeI(M.crate, x + 2.6, z + 2.4, h * 4, 1.5, { cast: false });
+        placeI(M.crate, x - 2.8, z - 2.2, h * 2, 1.2, { cast: false });
+        placeI(M.crate, x - 2.9, z + 2.8, h * 3, 1.1, { cast: false });
+        placeI(M.crate, x + 3, z - 0.5, h * 5, 0.9, { cast: false });
+        if (h < 0.5) placeI(M.planter, x + 2.4, z - 2.6, 0, 1, { cast: false });
+        else placeI(M.parkBench, x - 2.4, z + 2.6, faceRoad, 1, { cast: false });
+        if (h > 0.62) placeI(M.bicycle, x - 3, z + 3, h * 6.28, 1, { cast: false });
+        // 密度を上げる小物 (ゴミ箱・自販機・消火栓・コーンをタイルごとに散らす)
+        const sub = hash2(tx * 3.3, tz * 11.1);
+        if (sub < 0.3) placeI(M.trashBin, x + 3.2, z + 0.8, h * 6.28, 1, { cast: false });
+        else if (sub < 0.55) placeI(M.vending, x - 3.4, z - 0.6, faceRoad, 1, { cast: false });
+        else if (sub < 0.75) placeI(M.hydrant, x + 0.8, z - 3.2, h * 6.28, 1, { cast: false });
+        else placeI(M.cone, x - 1.2, z + 3.3, 0, 1, { cast: false });
+      } else if (zone === 'C') {
         if (h < 0.14) { // parking / plaza tile
           if (h < 0.07) placeI(M.planter, x - 2, z - 2, faceRoad, 1, { cast: false });
           placeI(M.bollard, x + 3.4, z - 3.4, 0, 1, { cast: false });
@@ -596,7 +700,7 @@ function buildBlocks() {
         else if (fh < 0.38) placeI(M.trashBin, fx, fz, h * 6.28, 1, { cast: false });
       } else if (zone === 'R') {
         const frontage = isRoadT(tx - 1) || isRoadT(tx + 1) || isRoadT(tz - 1) || isRoadT(tz + 1) ||
-          tx === -8 || tx === 8 || tz === -8 || tz === 8;
+          tx === -16 || tx === 16 || tz === -16 || tz === 16;
         if (frontage) {
           const hx = x - dx * 0.8, hz = z - dz * 0.8; // house sits back from the road
           placeI(M[pickFrom(housePool, tx, tz)], hx, hz, faceRoad, 6.2);
@@ -606,7 +710,7 @@ function buildBlocks() {
           // (skip any that would land on a road tile or outside the map)
           const fenceOK = (fx, fz) => {
             const ftx = Math.round(fx / TILE), ftz = Math.round(fz / TILE);
-            return ftx >= -8 && ftx <= 8 && ftz >= -8 && ftz <= 8 && !isRoadT(ftx) && !isRoadT(ftz);
+            return ftx >= -16 && ftx <= 16 && ftz >= -16 && ftz <= 16 && !isRoadT(ftx) && !isRoadT(ftz);
           };
           if (dz !== 0) {
             if (fenceOK(hx - 4.4, hz)) placeI(M.fence, hx - 4.4, hz, Math.PI / 2, TILE, { cast: false });
@@ -640,9 +744,14 @@ function buildBlocks() {
   }
 }
 
-/* ----- park block (bc=2, br=1): centre (0, -32), local u,v in [-12,12] ----- */
-function buildPark() {
-  const CX = 0, CZ = -32;
+/* ----- park blocks: local u,v in [-12,12] (3-tile block = 24m) ----- */
+const PARK_BLOCKS = [[1, 4], [3, 6]]; // [bc, br] — ZONES の 'P' と一致させる
+const parkCenter = (bc, br) => {
+  const [tx0, tx1] = BLOCKS[bc], [tz0, tz1] = BLOCKS[br];
+  return [(tx0 + tx1) / 2 * TILE, (tz0 + tz1) / 2 * TILE];
+};
+function buildPark(bc, br) {
+  const [CX, CZ] = parkCenter(bc, br);
   const P = (model, u, v, rotY = 0, scale = 1, opts = {}) => placeI(model, CX + u, CZ + v, rotY, scale, opts);
   // perimeter + cross paths (2m tiles)
   for (let t = -10; t <= 10; t += 2) {
@@ -716,7 +825,7 @@ function buildPark() {
 /* ----- street props along sidewalks, shelters, corners ----- */
 function buildStreetProps() {
   const SW = 3.82; // sidewalk prop offset from road centre
-  for (let tx = -8; tx <= 8; tx++) for (let tz = -8; tz <= 8; tz++) {
+  for (let tx = -16; tx <= 16; tx++) for (let tz = -16; tz <= 16; tz++) {
     const vRoad = isRoadT(tx) && !isRoadT(tz), hRoad = isRoadT(tz) && !isRoadT(tx);
     if (!vRoad && !hRoad) continue;
     const nearCross = isRoadT(tz - 1) || isRoadT(tz + 1) || isRoadT(tx - 1) || isRoadT(tx + 1);
@@ -808,12 +917,12 @@ function buildStreetProps() {
 
 /* ----- street lights + traffic lights ----- */
 function buildLights() {
-  for (const X of ROAD_XS) for (let z = -60; z <= 60; z += 16) {
+  for (const X of ROAD_XS) for (let z = -124; z <= 124; z += 16) {
     if (ROAD_ZS.some(nz => Math.abs(z - nz) < 9)) continue;
     const side = (Math.round(z / 16) % 2 === 0) ? -1 : 1;
     placeI(M.lightSq, X + side * 3.6, z, side < 0 ? -Math.PI / 2 : Math.PI / 2, TILE, { cast: false });
   }
-  for (const Z of ROAD_ZS) for (let x = -60; x <= 60; x += 16) {
+  for (const Z of ROAD_ZS) for (let x = -124; x <= 124; x += 16) {
     if (ROAD_XS.some(nx => Math.abs(x - nx) < 9)) continue;
     const side = (Math.round(x / 16) % 2 === 0) ? -1 : 1;
     placeI(M.lightCv, x, Z + side * 3.6, side < 0 ? Math.PI : 0, TILE, { cast: false });
@@ -831,24 +940,25 @@ function buildParked() {
   const carModels = [M.sedan, M.taxi, M.suv, M.van, M.hatch, M.police, M.delivery];
   let ci = 0;
   const park = (x, z, rotY) => placeI(carModels[ci++ % carModels.length], x, z, rotY, 1.45, { cast: true });
-  for (const X of ROAD_XS) for (let z = -58; z <= 58; z += 15) {
+  for (const X of ROAD_XS) for (let z = -122; z <= 122; z += 15) {
     if (ROAD_ZS.some(nz => Math.abs(z - nz) < 8)) continue;
     const h = hash2(X * 1.3, z * 2.9);
     if (h < 0.42) continue;
     const side = h > 0.71 ? 1 : -1;
     park(X + side * 2.8, z + (h - 0.5) * 4, side < 0 ? Math.PI : 0);
   }
-  for (const Z of ROAD_ZS) for (let x = -58; x <= 58; x += 15) {
+  for (const Z of ROAD_ZS) for (let x = -122; x <= 122; x += 15) {
     if (ROAD_XS.some(nx => Math.abs(x - nx) < 8)) continue;
     const h = hash2(x * 2.9, Z * 1.3);
     if (h < 0.42) continue;
     const side = h > 0.71 ? 1 : -1;
     park(x + (h - 0.5) * 4, Z + side * 2.8, side < 0 ? Math.PI / 2 : -Math.PI / 2);
   }
-  // industrial trucks in the east strip yards
-  placeI(M.truckCargo, 60, -6, Math.PI, 3.2);
-  placeI(M.truckGreen, 61, 26, Math.PI, 3.2);
-  placeI(M.truckCargo, 59, 58, Math.PI * 0.95, 3.2);
+  // industrial trucks in the south-east industrial belt yards (v5: 区画に合わせて移設)
+  placeI(M.truckCargo, 100, 36, Math.PI, 3.2);
+  placeI(M.truckGreen, 124, 68, Math.PI, 3.2);
+  placeI(M.truckCargo, 96, 116, Math.PI * 0.95, 3.2);
+  placeI(M.truckGreen, 68, 100, Math.PI * 0.9, 3.2);
 }
 
 /* ---------- traffic: cars driving the network (left-hand traffic) ---------- */
@@ -939,7 +1049,7 @@ function decideTurn(car) {
 function initTraffic(carModels) {
   const edges = [];
   for (const n of NODES) for (const d of Object.keys(DIRS)) if (neighborNode(n, d)) edges.push([n, d]);
-  const picks = [0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44];
+  const picks = [0, 11, 23, 34, 46, 57, 69, 80, 92, 103, 115, 126, 138, 149, 161, 172, 184, 195, 207, 218];
   picks.forEach((ei, k) => {
     const [from, dir] = edges[ei % edges.length];
     const model = carModels[k % carModels.length];
@@ -1026,27 +1136,43 @@ const PEOPLE = [
   { path: 'assets/people/oldman-hat.glb', clip: 'andar', phi: Math.PI, scale: 1.0 },
   { path: 'assets/people/worker.glb', clip: 'andar', phi: Math.PI, scale: 1.0 },
   { path: 'assets/people/kid.glb', clip: 'Walk', phi: Math.PI / 2, scale: 0.82 },
+  // v5: 未使用在庫の Kayque キャラクター (CC0) を追加し歩行者の種類を増やす。
+  // 同一リグのため歩行クリップは 'andar'、前方オフセットは既存 Kayque と同じ phi=0
+  { path: 'assets/people/kq-suit.glb', clip: 'andar', phi: 0, scale: 0.99 },
+  { path: 'assets/people/kq-woman-pink.glb', clip: 'andar', phi: 0, scale: 1.05 },
+  { path: 'assets/people/kq-woman-purple.glb', clip: 'andar', phi: 0, scale: 1.02 },
+  { path: 'assets/people/kq-oldwoman.glb', clip: 'andar', phi: 0, scale: 1.08 },
+  { path: 'assets/people/kq-beard.glb', clip: 'andar', phi: 0, scale: 0.93 },
+  { path: 'assets/people/kq-worker.glb', clip: 'andar', phi: 0, scale: 1.0 },
 ];
 const walkers = [];
 function blockRing(bc, br) {
   const [tx0, tx1] = BLOCKS[bc], [tz0, tz1] = BLOCKS[br];
-  const x0 = Math.max(tx0 * TILE - 4.7, -65), x1 = Math.min(tx1 * TILE + 4.7, 65);
-  const z0 = Math.max(tz0 * TILE - 4.7, -65), z1 = Math.min(tz1 * TILE + 4.7, 65);
+  const x0 = Math.max(tx0 * TILE - 4.7, -133), x1 = Math.min(tx1 * TILE + 4.7, 133);
+  const z0 = Math.max(tz0 * TILE - 4.7, -133), z1 = Math.min(tz1 * TILE + 4.7, 133);
   return [[x0, z0], [x1, z0], [x1, z1], [x0, z1]];
 }
 async function buildWalkers() {
   // [personIdx, corners, dir(1=cw order / -1=reverse), speed, phase]
   const jobs = [
-    [0, blockRing(1, 0), 1, 1.35, 0.0],
-    [1, blockRing(0, 3), -1, 1.5, 0.3],
-    [2, blockRing(2, 1), 1, 1.3, 0.5],   // around the park block
-    [3, blockRing(3, 2), -1, 1.45, 0.1],
-    [4, blockRing(2, 3), 1, 0.95, 0.6],
-    [5, blockRing(3, 3), -1, 1.6, 0.2],
-    [6, [[-10.2, -42.2], [10.2, -42.2], [10.2, -21.8], [-10.2, -21.8]], 1, 1.7, 0.0], // park inner loop
-    [1, blockRing(1, 4), -1, 1.4, 0.45],
-    [5, blockRing(0, 1), 1, 1.5, 0.7],
-    [3, blockRing(4, 1), -1, 1.35, 0.15],
+    [0, blockRing(4, 4), 1, 1.35, 0.0],    // downtown
+    [1, blockRing(3, 3), -1, 1.5, 0.3],    // downtown
+    [2, blockRing(1, 4), 1, 1.3, 0.5],     // around park 1
+    [7, blockRing(6, 3), -1, 1.45, 0.1],   // shopping
+    [4, blockRing(5, 0), 1, 0.95, 0.6],    // shopping north
+    [8, blockRing(7, 4), -1, 1.6, 0.2],    // market
+    [6, [[-106.2, -10.2], [-85.8, -10.2], [-85.8, 10.2], [-106.2, 10.2]], 1, 1.7, 0.0], // park 1 inner loop
+    [1, blockRing(2, 6), -1, 1.4, 0.45],   // residential SW
+    [5, blockRing(0, 1), 1, 1.5, 0.7],     // residential NW
+    [9, blockRing(8, 2), -1, 1.35, 0.15],  // east edge
+    [0, blockRing(3, 6), 1, 1.25, 0.35],   // around park 2
+    [6, [[-42.2, 53.8], [-21.8, 53.8], [-21.8, 74.2], [-42.2, 74.2]], -1, 1.55, 0.2], // park 2 inner loop (kid)
+    [10, blockRing(6, 5), 1, 1.45, 0.55],  // market south
+    [4, blockRing(2, 2), -1, 1.3, 0.8],    // commercial NW
+    [11, blockRing(7, 7), 1, 1.5, 0.25],   // industrial edge
+    [1, blockRing(4, 7), -1, 1.4, 0.65],   // south central
+    [12, blockRing(0, 5), 1, 1.35, 0.9],   // residential W
+    [0, blockRing(5, 2), -1, 1.5, 0.05],   // downtown fringe
   ];
   for (const [pi, corners, dir, speed, phase] of jobs) {
     const spec = PEOPLE[pi];
@@ -1123,6 +1249,122 @@ window.__walkerDebug = () => walkers.map(w => ({
   x: +w.obj.position.x.toFixed(1), z: +w.obj.position.z.toFixed(1), rotY: +w.obj.rotation.y.toFixed(2),
 }));
 
+/* ---------- animals wandering the parks (v5) ---------- */
+// Gobkit 動物 (CC0): walk / idle クリップ付き。公園内をランダムに徘徊し、
+// 歩行者と同じ仕組みで穴に吸い込める（吸われると徘徊エリア内へ補充される）。
+const ANIMALS = [
+  { path: 'assets/animals/corgi.glb', h: 0.55, speed: 1.15, size: 0.8 },
+  { path: 'assets/animals/chihuahua.glb', h: 0.35, speed: 1.3, size: 0.55 },
+  { path: 'assets/animals/fox.glb', h: 0.6, speed: 1.5, size: 0.85 },
+  { path: 'assets/animals/duck.glb', h: 0.4, speed: 0.55, size: 0.5 },
+  { path: 'assets/animals/pigeon.glb', h: 0.3, speed: 0.7, size: 0.4 },
+  { path: 'assets/animals/chick.glb', h: 0.25, speed: 0.6, size: 0.35 },
+];
+const ANIMAL_PHI = 0; // Gobkit 動物の前方オフセット (検証で必要なら調整)
+const animals = [];
+const ANIMAL_AREAS = [ // [x0, z0, x1, z1] 公園2か所の内側
+  [-106, -10, -86, 10], [-42, 54, -22, 74],
+];
+function pickAnimalTarget(a) {
+  const [x0, z0, x1, z1] = a.area;
+  a.tx = x0 + Math.random() * (x1 - x0);
+  a.tz = z0 + Math.random() * (z1 - z0);
+}
+function setAnimalMode(a, mode) {
+  if (a.mode === mode) return;
+  a.mode = mode;
+  const on = mode === 'walk' ? a.walkAct : a.idleAct;
+  const off = mode === 'walk' ? a.idleAct : a.walkAct;
+  if (off) { off.fadeOut(0.25); }
+  if (on) { on.reset().fadeIn(0.25).play(); on.paused = false; }
+}
+async function buildAnimals() {
+  let ai = 0;
+  for (const spec of ANIMALS) {
+    const count = (spec.path.includes('pigeon') || spec.path.includes('chick')) ? 3 : 2;
+    for (let n = 0; n < count; n++, ai++) {
+      const gltf = await loadGltf(spec.path);
+      const o = gltf.scene;
+      const mixer = new THREE.AnimationMixer(o);
+      const walkClip = gltf.animations.find(a => /walk/i.test(a.name)) || gltf.animations[0];
+      const idleClip = gltf.animations.find(a => /idle/i.test(a.name));
+      const walkAct = mixer.clipAction(walkClip); walkAct.play();
+      mixer.update(0.15);
+      // スキン付きモデルは静的寸法が当てにならないため、アニメを少し進めた
+      // 状態で Box3 実測し、目標の体高へ正規化する
+      o.updateMatrixWorld(true);
+      const box = new THREE.Box3().setFromObject(o);
+      const mh = Math.max(0.05, box.max.y - box.min.y);
+      const scale = spec.h / mh;
+      o.scale.setScalar(scale);
+      o.traverse(m => { if (m.isMesh) m.castShadow = true; });
+      scene.add(o);
+      const a = {
+        obj: o, mixer, walkAct, idleAct: idleClip ? mixer.clipAction(idleClip) : null,
+        area: ANIMAL_AREAS[ai % ANIMAL_AREAS.length],
+        speed: spec.speed * (0.85 + hash2(ai, 3) * 0.4), angle: hash2(ai, 7) * 6.28,
+        tx: 0, tz: 0, pauseT: 0, mode: 'walk', dead: false, swallowing: false,
+        respawnT: 0, baseScale: scale, spec,
+      };
+      pickAnimalTarget(a);
+      o.position.set(a.tx, 0, a.tz);
+      pickAnimalTarget(a);
+      animals.push(a);
+      o.updateMatrixWorld(true);
+      const abox = new THREE.Box3().setFromObject(o);
+      a.edible = regEdible('animal', spec.size, 'prop', {
+        type: 'animal', animal: a, pos: o.position,
+        height: Math.max(0.1, abox.max.y - abox.min.y),
+      });
+    }
+  }
+}
+function respawnAnimal(a) {
+  pickAnimalTarget(a);
+  a.obj.position.set(a.tx, 0, a.tz);
+  pickAnimalTarget(a);
+  a.obj.visible = true;
+  a.obj.quaternion.identity();
+  a.obj.scale.setScalar(a.baseScale);
+  a.dead = false; a.swallowing = false; a.pauseT = 0; a.mode = 'walk';
+  if (a.walkAct) a.walkAct.paused = false;
+  if (a.idleAct) a.idleAct.paused = false;
+  if (a.edible) { a.edible.state = 'idle'; a.edible.t = 0; }
+}
+function updateAnimals(dt) {
+  for (const a of animals) {
+    if (a.dead) {
+      if (a.respawnT > 0) { a.respawnT -= dt; if (a.respawnT <= 0) respawnAnimal(a); }
+      continue;
+    }
+    if (a.swallowing) { a.mixer.update(dt); continue; } // 姿勢は吸い込み側が制御
+    if (a.pauseT > 0) {
+      a.pauseT -= dt;
+      setAnimalMode(a, 'idle');
+      a.mixer.update(dt);
+      continue;
+    }
+    setAnimalMode(a, 'walk');
+    const dx = a.tx - a.obj.position.x, dz = a.tz - a.obj.position.z;
+    const d = Math.hypot(dx, dz);
+    if (d < 0.4) { a.pauseT = 1 + Math.random() * 3; pickAnimalTarget(a); continue; }
+    const target = Math.atan2(dx, dz) - ANIMAL_PHI;
+    let diff = target - a.angle;
+    while (diff > Math.PI) diff -= Math.PI * 2;
+    while (diff < -Math.PI) diff += Math.PI * 2;
+    a.angle += diff * Math.min(1, dt * 6);
+    a.obj.rotation.y = a.angle;
+    const step = Math.min(d, a.speed * dt);
+    a.obj.position.x += Math.sin(a.angle + ANIMAL_PHI) * step;
+    a.obj.position.z += Math.cos(a.angle + ANIMAL_PHI) * step;
+    a.mixer.update(dt);
+  }
+}
+window.__animalDebug = () => animals.map(a => ({
+  sp: a.spec.path.split('/').pop(), x: +a.obj.position.x.toFixed(1), z: +a.obj.position.z.toFixed(1),
+  rotY: +a.obj.rotation.y.toFixed(2), h: +a.edible.height.toFixed(2), dead: a.dead, mode: a.mode,
+}));
+
 /* ---------- player: the hole ---------- */
 // 穴の直径: 初期 1.6m → 最大 26m（ビルが吸える大きさ）。
 // 成長は「面積」ベース: 吸った物の (サイズ/2)^EAT_P × EAT_C を穴の面積に加算する。
@@ -1155,9 +1397,12 @@ let holeGroup = null;
 // 上面は実測で y=0.16、公園ブロック内は小道・芝生で約 0.0。従来は層が道路上面と
 // 同一平面 (rim y=0.16) で z-fighting し、影/アウトライン層は上面より下に埋没
 // していた。層は地面 +0.03 / +0.045 に置き、場所による見た目の差をなくす。
-const PARK_AREA = { x0: -13, x1: 13, z0: -45, z1: -19 }; // 公園ブロック (bc=2, br=1)
+const PARK_AREAS = PARK_BLOCKS.map(([bc, br]) => {
+  const [tx0, tx1] = BLOCKS[bc], [tz0, tz1] = BLOCKS[br];
+  return { x0: tx0 * TILE - 5, x1: tx1 * TILE + 5, z0: tz0 * TILE - 5, z1: tz1 * TILE + 5 };
+});
 function groundYAt(x, z) {
-  return (x >= PARK_AREA.x0 && x <= PARK_AREA.x1 && z >= PARK_AREA.z0 && z <= PARK_AREA.z1) ? 0.0 : 0.16;
+  return PARK_AREAS.some(a => x >= a.x0 && x <= a.x1 && z >= a.z0 && z <= a.z1) ? 0.0 : 0.16;
 }
 let holeGroundY = 0.16; // イージング後の穴グループの高さ
 function buildHole() {
@@ -1166,10 +1411,11 @@ function buildHole() {
   // 縁リングだけ（ベタ塗りの青、太さは直径の約7%）。影 blob や明色アウト
   // ラインは「浮いたステッカー」に見えるため廃止した。深さは穴自体ではなく
   // 物が地面の下へ沈むことで表現する（本家分析 §1）。
-  const inner = new THREE.Mesh(new THREE.CircleGeometry(0.93, 48),
+  // v5: リングを本家相当の太さ (直径の約6%) に。従来は約3%で足元の掛かりが読みにくかった
+  const inner = new THREE.Mesh(new THREE.CircleGeometry(0.885, 48),
     new THREE.MeshBasicMaterial({ color: 0x000000 }));
   inner.rotation.x = -Math.PI / 2; inner.position.y = 0.03;
-  const rim = new THREE.Mesh(new THREE.RingGeometry(0.925, 1.0, 48),
+  const rim = new THREE.Mesh(new THREE.RingGeometry(0.88, 1.0, 48),
     new THREE.MeshBasicMaterial({ color: 0x2e7cf6 }));
   rim.rotation.x = -Math.PI / 2; rim.position.y = 0.045;
   holeGroup.add(inner, rim);
@@ -1218,11 +1464,14 @@ window.__ediblesDebug = () => edibles
 // 比率（物の幅 ÷ 穴直径）が 1 を超える物は落ちず、縁に重なると揺れるだけ。
 // v4.3: 支点を対象自身の足元端へ変更し、家/ビルの傾斜拡大・沈下の後倒しと
 // 加速化、フェーズAでの穴追従と離脱キャンセルを追加（詳細は aimSwallow 参照）。
-const SWALLOW_DUR = { prop: 0.4, mid: 0.65, car: 0.8, house: 1.15, building: 1.35 };
+// v5: 本家実写比較 (city-fall-compare-2026-12-22.md) で調整:
+//   小物は「通過しながら」0.1〜0.3s で消える本家型に寄せ prop を高速化し、
+//   建物は傾きと沈下を同時進行させるため SINK_START を前倒しした
+const SWALLOW_DUR = { prop: 0.26, mid: 0.65, car: 0.8, house: 1.15, building: 1.35 };
 const TILT_MAX = { prop: 1.3, mid: 1.1, car: 0.95, house: 0.85, building: 0.7 };
-const HANG_BASE = { prop: 0.15, mid: 0.2, car: 0.25, house: 0.3, building: 0.3 };
-// 沈下を始めるフェーズB内の割合（大きい物ほど傾倒を先に見せてから沈む）
-const SINK_START = { prop: 0.1, mid: 0.15, car: 0.2, house: 0.3, building: 0.35 };
+const HANG_BASE = { prop: 0.04, mid: 0.2, car: 0.25, house: 0.3, building: 0.3 };
+// 沈下を始めるフェーズB内の割合（本家は傾きながら同時に沈む）
+const SINK_START = { prop: 0.1, mid: 0.15, car: 0.2, house: 0.18, building: 0.22 };
 // フェーズA終了時点の傾き（最大傾斜に対する割合）。フェーズBはここから連続する
 const LEAN_FRAC = 0.16;
 const _swM4 = new THREE.Matrix4();
@@ -1235,6 +1484,7 @@ function edibleTransform(e) {
   if (e.type === 'inst') return e.dummy;
   if (e.type === 'car') return e.car.obj;
   if (e.type === 'walker') return e.walker.obj;
+  if (e.type === 'animal') return e.animal.obj;
   return e.obj; // 'obj' (建物など)
 }
 // 倒れ方向・支点・滑り込みを「現在の穴位置」から計算する。開始時に加えて、
@@ -1249,8 +1499,8 @@ function aimSwallow(e) {
   const hr = holeState.diameter / 2;
   const pd = Math.min(l, hr * 0.95, e.len * 0.5);
   e.pivot.set(e.fromPos.x + dx / l * pd, e.fromY, e.fromPos.z + dz / l * pd);
-  // 滑り込み: 重心が内側へ寄る分だけ（中心まで全部は寄せない）
-  e.slide = Math.min(l, e.len * 0.35);
+  // 滑り込み: 本家は重心がほぼ穴中心まで寄る (長さの40〜60%)。v5 で拡大
+  e.slide = Math.min(l * 0.7, e.len * 0.5);
   e.slideDir.set(dx / l, 0, dz / l);
 }
 function startSwallow(e) {
@@ -1260,15 +1510,21 @@ function startSwallow(e) {
   let dur = SWALLOW_DUR[e.kind] || 0.5;
   if (ratio > 0.7) dur *= 1 + (ratio - 0.7) / 0.3 * 0.3; // 縁に近いほど時間がかかる
   const d0 = Math.hypot(e.pos.x - holeState.pos.x, e.pos.z - holeState.pos.z);
-  if (d0 < holeState.diameter * 0.125) dur *= 0.75; // 中心合わせで落下が速くなる
+  if (d0 < holeState.diameter * 0.25) dur *= 0.65; // 中心合わせで落下が速くなる (v5: 範囲と効果を拡大)
   e.dur = dur;
   e.hangFrac = Math.min(0.55, (HANG_BASE[e.kind] || 0.2) + Math.max(0, (ratio - 0.7) / 0.3) * 0.25);
   e.sinkStart = SINK_START[e.kind] ?? 0.2;
-  // 最大傾斜: 長い物ほど抑える（遠端が大きく振れて隣接物にめり込むのを防ぐ）
+  // 最大傾斜: 長い物ほど抑える（遠端が大きく振れて隣接物にめり込むのを防ぐ）。
+  // v5: 下限 0.35→0.55。本家建物は 30〜55° 傾くが、従来は実効 14〜28° に潰れていた
   e.tiltMax = (TILT_MAX[e.kind] || 1.0) *
-    THREE.MathUtils.clamp(holeState.diameter / Math.max(e.len, holeState.diameter), 0.35, 1);
+    THREE.MathUtils.clamp(holeState.diameter / Math.max(e.len, holeState.diameter), 0.55, 1);
   if (e.type === 'car') { e.car.dead = true; e.car.speed = 0; }
   if (e.type === 'walker') { e.walker.swallowing = true; e.walker.action.paused = true; }
+  if (e.type === 'animal') {
+    e.animal.swallowing = true;
+    if (e.animal.walkAct) e.animal.walkAct.paused = true;
+    if (e.animal.idleAct) e.animal.idleAct.paused = true;
+  }
   // 演出は「開始時の姿勢からの絶対補間」で行う（増分積算だと姿勢が漂うため）
   const o = edibleTransform(e);
   e.fromPos = e.pos.clone();
@@ -1288,6 +1544,11 @@ function cancelSwallow(e) {
   applyEdiblePose(e, _pv, e.fromQuat);
   if (e.type === 'car') e.car.dead = false;
   if (e.type === 'walker') { e.walker.swallowing = false; e.walker.action.paused = false; }
+  if (e.type === 'animal') {
+    e.animal.swallowing = false;
+    if (e.animal.walkAct) e.animal.walkAct.paused = false;
+    if (e.animal.idleAct) e.animal.idleAct.paused = false;
+  }
 }
 function finishSwallow(e) {
   e.state = 'gone';
@@ -1306,6 +1567,10 @@ function finishSwallow(e) {
     e.walker.obj.visible = false;
     e.walker.dead = true; e.walker.swallowing = false;
     e.walker.respawnT = 5; // テスト版仕様: 5秒後に歩道ループへ補充
+  } else if (e.type === 'animal') {
+    e.animal.obj.visible = false;
+    e.animal.dead = true; e.animal.swallowing = false;
+    e.animal.respawnT = 6; // テスト版仕様: 6秒後に徘徊エリアへ補充
   } else {
     e.obj.visible = false;
   }
@@ -1331,7 +1596,7 @@ function wobbleEdible(e) {
   const dx = holeState.pos.x - e.pos.x, dz = holeState.pos.z - e.pos.z;
   const l = Math.hypot(dx, dz) || 1;
   const seed = e.pos.x * 12.9898 + e.pos.z * 78.233;
-  _tiltQ.setFromAxisAngle(_pv.set(dz / l, 0, -dx / l), Math.sin(simTime * 20 + seed) * 0.05);
+  _tiltQ.setFromAxisAngle(_pv.set(dz / l, 0, -dx / l), Math.sin(simTime * 9 + seed) * 0.09); // v5: ゆっくり大きく (本家の「あと少し」揺れ)
   _q2.copy(_tiltQ).multiply(e.baseQuat);
   _pv.set(e.pos.x, edibleTransform(e).position.y, e.pos.z);
   applyEdiblePose(e, _pv, _q2);
@@ -1354,7 +1619,10 @@ function updateSwallow(dt) {
         // フットプリント重なり判定（監査 H2）: 細長い物は中心が円外でも車体が
         // 穴に十分掛かっていれば落ち、大物は重心が縁を越えた分で落ちる。
         // 小物は従来どおり中心が円内に入った時点で落ちる（加算は僅か）。
-        const trig = hr + Math.max(0, e.len - e.size) * 0.35 + e.size * 0.15;
+        // v5: 係数 0.35→0.55 に拡大し、車は車体の過半が掛かれば落ちる条件を追加
+        // (本家実写比較: 従来は中心距離ベースで走行車が発動前に離脱し落下ゼロだった)
+        let trig = hr + Math.max(0, e.len - e.size) * 0.55 + e.size * 0.15;
+        if (e.kind === 'car') trig = Math.max(trig, hr + e.len * 0.5);
         if (dist <= trig) startSwallow(e);
       } else if (e.size <= D * 1.3 && (e.type === 'obj' || e.type === 'inst')) {
         // 落ちないが縁に重なる物は揺れて「あと少し」を伝える
@@ -1371,11 +1639,12 @@ function updateSwallow(dt) {
       // 穴位置へ合わせ直す。穴が離れたら落下を取りやめる
       const u = k / e.hangFrac;
       const away = Math.hypot(e.pos.x - holeState.pos.x, e.pos.z - holeState.pos.z);
-      if (away > hr + e.len * 0.6 + 1.2) { cancelSwallow(e); continue; }
+      if (away > hr + e.len * 0.9 + 2.0) { cancelSwallow(e); continue; } // v5: 緩和 (同時落下を妨げない)
       aimSwallow(e);
       _leanQ.setFromAxisAngle(e.tiltAxis, e.tiltMax * LEAN_FRAC * u);
-      _tiltQ.setFromAxisAngle(e.tiltAxis,
-        e.tiltMax * LEAN_FRAC * u + Math.sin(e.t * 30) * 0.045 * (1 - u));
+      // 小物は微振動を掛けない (本家は小物が静止→急変せず即座に沈む。比較分析 提案2)
+      const vib = e.kind === 'prop' ? 0 : Math.sin(e.t * 30) * 0.045 * (1 - u);
+      _tiltQ.setFromAxisAngle(e.tiltAxis, e.tiltMax * LEAN_FRAC * u + vib);
       _q2.copy(_tiltQ).multiply(e.fromQuat);
       // 位置はリーン分のみ支点まわりで回す（微振動で位置が暴れないように）
       _pv.copy(e.fromPos); _pv.y = e.fromY;
@@ -1386,7 +1655,7 @@ function updateSwallow(dt) {
       const u = (k - e.hangFrac) / (1 - e.hangFrac);
       // 傾倒: フェーズAの傾きから連続し、重心が支点を越えたら加速する
       _tiltQ.setFromAxisAngle(e.tiltAxis,
-        e.tiltMax * (LEAN_FRAC + (1 - LEAN_FRAC) * Math.pow(u, 1.15)));
+        e.tiltMax * (LEAN_FRAC + (1 - LEAN_FRAC) * Math.pow(u, 1.6))); // v5: 後半加速を強化 (等速感の解消)
       _q2.copy(_tiltQ).multiply(e.fromQuat);
       // 支点まわりの回転で位置を決める
       _pv.copy(e.fromPos); _pv.y = e.fromY;
@@ -1516,6 +1785,7 @@ function stepFrame(dt) {
 
   updateTraffic(dt);
   updateWalkers(dt);
+  updateAnimals(dt);
 
   if (holeGroup) {
     // 穴の移動: 加減速つき。最大速度は大きい穴ほど少し遅くなる。
@@ -1559,7 +1829,7 @@ function stepFrame(dt) {
     const desired = new THREE.Vector3(camTarget.x, co.height, camTarget.z + co.back);
     camera.position.lerp(desired, 1 - Math.exp(-4 * dt));
     camera.lookAt(camTarget.x, 0.6, camTarget.z);
-    if (TOPVIEW) { camera.position.set(0, 185, 0.01); camera.lookAt(0, 0, 0); }
+    if (TOPVIEW) { camera.position.set(0, 345, 0.01); camera.lookAt(0, 0, 0); }
   }
 }
 
@@ -1575,6 +1845,7 @@ addEventListener('resize', () => {
     await buildCity();
     buildHole();
     await buildWalkers();
+    await buildAnimals();
     // ?growth= フック: 初期の穴サイズを指定（カメラ検証用に維持）
     if (Number.isFinite(GROWTH_PARAM)) window.__setGrowthT(GROWTH_PARAM);
     growthSmooth = growthT = THREE.MathUtils.clamp((holeState.diameter - HOLE_D0) / (HOLE_DMAX - HOLE_D0), 0, 1);
