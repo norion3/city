@@ -1,4 +1,15 @@
-// City Prototype v4.1 — CC0アセットで作る街並み試作（Hole.io 風ゲームの土台）
+// City Prototype v4.2 — CC0アセットで作る街並み試作（Hole.io 風ゲームの土台）
+// v4.2 (品質改善: 本家 Hole.io 分析＋全コード監査に基づく修正):
+//   - 車が落ちないバグ修正: 補充された車・歩行者の edible state を idle へ復帰
+//     （従来は gone のままで生涯1回しか吸えなかった）。判定を中心点のみから
+//     フットプリント重なりへ変更し、車のサイズ表を実寸（幅・長さ）へ是正
+//   - 落下モーションを本家式に作り替え: 縮小・吸い寄せを廃止し、「縁で引っか
+//     かって揺れる → 縁を支点に傾倒 → 滑り込み → 地面下へ加速しながら沈む」
+//   - 穴の見た目を本家式に: 真っ黒ベタ＋青リングのみ。道路上面 (y=0.16) と
+//     rim が同一平面で起きていた z-fighting と層の埋没を解消し、穴の高さを
+//     地面種別（道路/公園）に追従させた
+//   - カメラを穴直径の関数（距離 ∝ 直径^0.62）にし、最大サイズでも穴が
+//     画面幅の約半分以下に収まるようにした。影カメラも穴に追従
 // v4.1 (実機フィードバック修正):
 //   - ジョイスティック受付が旧 index.html の固定サイズ指定で 190x190 に潰れて
 //     いた問題を修正（zone を明示的に全画面化）。Pointer Events が発火しない
@@ -126,6 +137,7 @@ DOM.app.appendChild(renderer.domElement);
 window.__renderer = renderer;
 
 const scene = new THREE.Scene();
+window.__scene = scene;
 {
   const c = document.createElement('canvas'); c.width = 4; c.height = 256;
   const g = c.getContext('2d');
@@ -136,27 +148,32 @@ const scene = new THREE.Scene();
   tex.colorSpace = THREE.SRGBColorSpace;
   scene.background = tex;
 }
-scene.fog = new THREE.Fog(0xc4d6e4, 150, 430);
+scene.fog = new THREE.Fog(0xc4d6e4, 170, 560);
 
-const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.1, 900);
+const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.5, 700);
 window.__camera = camera;
 
-/* ---------- camera growth presets ---------- */
-// 成長度 growthT (0 = B 小さいとき, 1 = C 大きいとき) でカメラを補間する。
-// フェーズ2以降、growthT は穴の直径から自動算出される（下記 hole セクション）。
+/* ---------- camera: 距離は穴の直径の関数 ---------- */
+// v4.2: 旧 B→C プリセット補間は距離が最大でも +30% しか増えず、直径 16.25 倍に
+// 全く追いつかなかった（監査 H4）。本家分析の画面占有率（画面幅に対する穴直径:
+// 小 ~18% → 大 ~40% 台）を目安に、距離 = 21 × (直径/1.6)^0.62 で引く。
+// 縦持ち (横FOV 約24°) では占有率は直径 1.6m で約18%、26m で約45〜50% になる。
+// 仰角は従来の B と同じ比率 (height:back = 2:1) を保つ。
+// growthT / growthSmooth は穴の最大速度や FOV 微調整に使う成長度として維持する。
 // テスト用フック:
 //   URL ?growth=0..1 で初期の穴サイズを指定 / window.__setGrowthT(t) で穴サイズ経由で変更
 //   window.__growthDebug() で { target, smooth } を取得
-const CAM_PRESET_B = { height: 20, back: 10 };
-const CAM_PRESET_C = { height: 28, back: 8 };
 let growthT = 0;        // 穴の直径から毎フレーム算出される目標値
 let growthSmooth = 0;   // 補間後の値 (t の変化にイージングで追従)
 window.__growthDebug = () => ({ target: growthT, smooth: +growthSmooth.toFixed(3) });
+const CAM_DIST_MIN = 21, CAM_DIST_MAX = 120;
+function camDistFor(d) {
+  return THREE.MathUtils.clamp(21 * Math.pow(Math.max(d, 1.6) / 1.6, 0.62), CAM_DIST_MIN, CAM_DIST_MAX);
+}
+let camDistSmooth = CAM_DIST_MIN; // イージング後のカメラ距離
 function camOffset() {
-  return {
-    height: CAM_PRESET_B.height + (CAM_PRESET_C.height - CAM_PRESET_B.height) * growthSmooth,
-    back: CAM_PRESET_B.back + (CAM_PRESET_C.back - CAM_PRESET_B.back) * growthSmooth,
-  };
+  // 距離から height/back を 2:1 比率で配分（距離 = sqrt(h^2+b^2)）
+  return { height: camDistSmooth * 0.894, back: camDistSmooth * 0.447 };
 }
 
 const hemi = new THREE.HemisphereLight(0xbfd6e8, 0x53614a, 0.9);
@@ -165,8 +182,10 @@ const sun = new THREE.DirectionalLight(0xfff2dd, 2.2);
 sun.position.set(-50, 80, -35);
 sun.castShadow = true;
 sun.shadow.mapSize.set(2048, 2048);
-sun.shadow.camera.left = -92; sun.shadow.camera.right = 92;
-sun.shadow.camera.top = 92; sun.shadow.camera.bottom = -92;
+// v4.2: 影範囲は穴の周囲 ±62m に絞り、位置は穴に追従させる（stepFrame 内）。
+// 街全体 ±92m だと 1テクセル約9cm で粗く、チラつきの一因だった（監査 M2/H3）。
+sun.shadow.camera.left = -62; sun.shadow.camera.right = 62;
+sun.shadow.camera.top = 62; sun.shadow.camera.bottom = -62;
 sun.shadow.camera.far = 260;
 sun.shadow.bias = -0.0006;
 scene.add(sun);
@@ -191,10 +210,16 @@ async function loadGltf(path) {
   const res = await fetch(path + '.b64');
   if (!res.ok) throw new Error(`asset fetch failed: ${path}.b64 (${res.status})`);
   const b64 = (await res.text()).trim();
-  const bin = atob(b64);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  return loader.parseAsync(bytes.buffer, '');
+  // v4.2: 1文字ずつの変換ループをやめ、チャンク単位で atob + ネイティブ変換する
+  const bytes = new Uint8Array(Math.floor(b64.length * 3 / 4));
+  let off = 0;
+  const CH = 1 << 20;
+  for (let i = 0; i < b64.length; i += CH) {
+    const bin = atob(b64.slice(i, i + CH));
+    bytes.set(Uint8Array.from(bin, c => c.charCodeAt(0)), off);
+    off += bin.length;
+  }
+  return loader.parseAsync(bytes.buffer.slice(0, off), '');
 }
 const cache = new Map();
 async function loadModel(path) {
@@ -217,8 +242,10 @@ function place(model, x, z, rotY = 0, scale = TILE, shadow = true) {
 // ここに無いモデルは装飾（吸い込めない）。建物系は indiv:true で個別オブジェクト化する。
 const EDIBLE_DEFS = new Map(); // modelKey -> { size, kind, indiv? }
 function defEdibles(M) {
-  const P = (k, size, kind = 'prop') => EDIBLE_DEFS.set(M[k], { size, kind });
-  const B = (k, size, kind = 'building') => EDIBLE_DEFS.set(M[k], { size, kind, indiv: true });
+  // size = 幅（穴に収まるかの判定用）, len = 長辺（フットプリント重なり判定用）。
+  // どちらも scale=1 時の値で、実効値は配置 scale との積（監査 H2 で実寸に是正）
+  const P = (k, size, kind = 'prop', len) => EDIBLE_DEFS.set(M[k], { size, kind, len: len || size });
+  const B = (k, size, kind = 'building', len) => EDIBLE_DEFS.set(M[k], { size, kind, indiv: true, len: len || size });
   // street props / small items (metre scale)
   P('mailbox', 0.7); P('aoMailbox', 0.7); P('postBox', 0.6);
   P('parkBench', 1.8); P('pBench', 1.8); P('rBench', 1.8); P('aoBench', 1.8);
@@ -251,9 +278,11 @@ function defEdibles(M) {
   P('lightSq', 0.06); P('lightCv', 0.06); P('traffic', 0.08);
   // industrial yard items
   P('tank', 0.8, 'mid'); P('chimM', 0.7, 'mid'); P('chimL', 0.7, 'mid');
-  // parked vehicles (走行車は initTraffic 側で個別登録)
-  P('truckCargo', 1.1, 'car'); P('truckGreen', 1.1, 'car');
-  for (const k of ['sedan', 'taxi', 'suv', 'van', 'hatch', 'police', 'delivery']) P(k, 1.3, 'car');
+  // parked vehicles (走行車も同じ表を使う。幅・長さは GLB 実測値、scale=1 時)
+  P('truckCargo', 1.1, 'car', 1.17); P('truckGreen', 1.1, 'car', 1.64);
+  P('sedan', 1.5, 'car', 2.55); P('taxi', 1.5, 'car', 2.75); P('van', 1.5, 'car', 2.75);
+  P('police', 1.5, 'car', 2.9); P('delivery', 1.5, 'car', 3.25);
+  P('suv', 1.5, 'car', 2.6); P('hatch', 1.45, 'car', 2.5);
   // buildings: 1軒ずつ個別管理して吸い込めるようにする
   for (const k of ['bA', 'bB', 'bC', 'bD', 'bE', 'bF']) B(k, 1.6);
   B('skyA', 2.0); B('skyC', 2.0);
@@ -265,7 +294,7 @@ function defEdibles(M) {
 // 吸い込み対象レジストリ。state: idle | swallowing | gone
 const edibles = [];
 function regEdible(modelKey, size, kind, extra) {
-  const e = Object.assign({ key: modelKey, size, kind, state: 'idle', t: 0, dur: 0.6 }, extra);
+  const e = Object.assign({ key: modelKey, size, kind, len: size, height: 1, state: 'idle', t: 0, dur: 0.6 }, extra);
   edibles.push(e);
   return e;
 }
@@ -311,6 +340,8 @@ function flushInstanced() {
     }
     // 吸い込み対象はインスタンス単位で登録（吸い込み中はダミー姿勢で全 part を更新）
     if (def) {
+      const mbox = new THREE.Box3().setFromObject(model);
+      const mH = Math.max(0.1, (mbox.max.y - mbox.min.y));
       list.forEach((t, i) => {
         q.setFromEuler(e.set(0, t.rotY, 0));
         const dummy = new THREE.Object3D();
@@ -320,6 +351,8 @@ function flushInstanced() {
         dummy.updateMatrix();
         regEdible(modelKeyOf(model), def.size * t.scale, def.kind, {
           type: 'inst', parts, index: i, dummy, dummyBaseScale: t.scale,
+          len: (def.len || def.size) * t.scale, height: mH * t.scale,
+          baseQuat: q.clone(),
           pos: new THREE.Vector3(t.x, t.y, t.z),
         });
       });
@@ -338,9 +371,14 @@ function buildIndiv() {
     o.scale.setScalar(it.scale);
     o.traverse(n => { if (n.isMesh) { n.castShadow = true; n.receiveShadow = true; } });
     scene.add(o);
+    o.updateMatrixWorld(true);
+    const obox = new THREE.Box3().setFromObject(o);
     regEdible(modelKeyOf(it.model), it.def.size * it.scale, it.def.kind, {
       type: 'obj', obj: o, pos: new THREE.Vector3(it.x, it.y, it.z),
       baseScale: it.scale,
+      len: (it.def.len || it.def.size) * it.scale,
+      height: Math.max(0.1, obox.max.y - obox.min.y),
+      baseQuat: o.quaternion.clone(),
     });
   }
   indivQueue.length = 0;
@@ -463,7 +501,10 @@ async function buildCity() {
     newsStand: 'assets/town/news-stand.glb',
   };
   const entries = Object.entries(paths);
-  const loaded = await Promise.all(entries.map(([, p]) => loadModel(p)));
+  // v4.2: 1モデルの読み込み失敗で全体が黒画面にならないよう、失敗したモデルは
+  // 空オブジェクトにフォールバックして起動を継続する（監査 M1 の部分的対策）
+  const loaded = await Promise.all(entries.map(([, p]) =>
+    loadModel(p).catch(err => { console.error('model load failed:', p, err); return new THREE.Group(); })));
   entries.forEach(([k], i) => { M[k] = loaded[i]; });
 
   defEdibles(M);
@@ -892,8 +933,16 @@ function initTraffic(carModels) {
     makeCarSegToStop(car, from, dir);
     car.s = car.seg.len * (0.15 + 0.6 * hash2(k, 7));
     cars.push(car);
-    // 走行車も吸い込み対象（吸われるとマップ端から補充される）
-    regEdible('car' + k, 1.9, 'car', { type: 'car', car, pos: o.position });
+    // 走行車も吸い込み対象（吸われるとマップ端から補充される）。
+    // サイズは駐車車両と同じ実寸表（EDIBLE_DEFS）を車の配置 scale で換算する。
+    const cdef = EDIBLE_DEFS.get(model) || { size: 1.5, len: 2.6 };
+    o.updateMatrixWorld(true);
+    const cbox = new THREE.Box3().setFromObject(o);
+    car.edible = regEdible('car' + k, cdef.size * car.baseScale, 'car', {
+      type: 'car', car, pos: o.position,
+      len: (cdef.len || cdef.size) * car.baseScale,
+      height: Math.max(0.1, cbox.max.y - cbox.min.y),
+    });
   });
 }
 // 吸われた車の補充: ランダムな端の交差点から再登場させる
@@ -907,6 +956,9 @@ function respawnCar(car) {
   car.obj.scale.setScalar(car.baseScale);
   car.speed = 0;
   car.dead = false;
+  // v4.2: 補充時に edible の state を idle へ戻す（監査 H1: 戻し忘れで
+  // 補充された車が二度と吸えなくなっていた）
+  if (car.edible) { car.edible.state = 'idle'; car.edible.t = 0; }
   makeCarSegToStop(car, from, dir);
   car.s = 0;
 }
@@ -942,6 +994,7 @@ function updateTraffic(dt) {
 window.__carDebug = () => cars.map(c => ({
   x: +c.obj.position.x.toFixed(1), z: +c.obj.position.z.toFixed(1),
   dir: c.dir, state: c.state, speed: +c.speed.toFixed(1),
+  dead: c.dead, edible: c.edible ? c.edible.state : null,
 }));
 window.__signalDebug = () => ({ t: +simTime.toFixed(1), NS: signalFor('N'), EW: signalFor('E') });
 
@@ -1002,7 +1055,12 @@ async function buildWalkers() {
     const w = { obj: o, mixer, action, spec, segs, si, s: dist, speed, angle: 0, dead: false, swallowing: false, respawnT: 0, baseScale: spec.scale, total };
     walkers.push(w);
     // 歩行者も吸い込み対象（吸われると歩道ループ上のランダム位置に補充される）
-    regEdible('walker', 0.7, 'prop', { type: 'walker', walker: w, pos: o.position });
+    o.updateMatrixWorld(true);
+    const wbox = new THREE.Box3().setFromObject(o);
+    w.edible = regEdible('walker', 0.7, 'prop', {
+      type: 'walker', walker: w, pos: o.position,
+      height: Math.max(0.1, wbox.max.y - wbox.min.y),
+    });
   }
 }
 // 吸われた歩行者の補充: 同じ歩道ループのランダム位置に再登場させる
@@ -1014,6 +1072,9 @@ function respawnWalker(w) {
   w.obj.quaternion.identity();
   w.obj.scale.setScalar(w.baseScale);
   w.dead = false; w.swallowing = false;
+  if (w.action) w.action.paused = false; // 落下中に止めた歩行アニメを再開
+  // v4.2: 補充時に edible の state を idle へ戻す（監査 H1、車と同じバグ）
+  if (w.edible) { w.edible.state = 'idle'; w.edible.t = 0; }
 }
 function updateWalkers(dt) {
   for (const w of walkers) {
@@ -1067,45 +1128,32 @@ Object.defineProperty(holeState, 'diameter', {
 });
 window.__playerState = holeState; // 互換フック (pos / speed を参照する検証用)
 let holeGroup = null;
-// 放射グラデーションの CanvasTexture（影用 / 穴内側用）
-function radialTex(stops) {
-  const c = document.createElement('canvas'); c.width = c.height = 128;
-  const g = c.getContext('2d');
-  const grad = g.createRadialGradient(64, 64, 0, 64, 64, 64);
-  for (const [o, col] of stops) grad.addColorStop(o, col);
-  g.fillStyle = grad; g.fillRect(0, 0, 128, 128);
-  const t = new THREE.CanvasTexture(c);
-  t.colorSpace = THREE.SRGBColorSpace;
-  return t;
+// v4.2: 穴の高さは地面種別に追従させる（監査 H3/M6）。道路・ブロックタイルの
+// 上面は実測で y=0.16、公園ブロック内は小道・芝生で約 0.0。従来は層が道路上面と
+// 同一平面 (rim y=0.16) で z-fighting し、影/アウトライン層は上面より下に埋没
+// していた。層は地面 +0.03 / +0.045 に置き、場所による見た目の差をなくす。
+const PARK_AREA = { x0: -13, x1: 13, z0: -45, z1: -19 }; // 公園ブロック (bc=2, br=1)
+function groundYAt(x, z) {
+  return (x >= PARK_AREA.x0 && x <= PARK_AREA.x1 && z >= PARK_AREA.z0 && z <= PARK_AREA.z1) ? 0.0 : 0.16;
 }
+let holeGroundY = 0.16; // イージング後の穴グループの高さ
 function buildHole() {
   holeGroup = new THREE.Group();
-  // 層構成（外→内）: 柔らかい影 → 明るい縁取り → 暗い縁リング → 真っ黒な内側。
-  // 暗いアスファルトでも明るい歩道・芝生でも輪郭が立つよう、縁の外側に
-  // 薄い明色のアウトラインを入れ、内側は中心が完全な黒になるグラデーション
-  // （縁だけ僅かに持ち上げて「壁」の立体感を出す）。
-  // 注意: 層の高さは道路タイル上面（y≈0.1）より上にする。グループの拡縮で
-  // 高さが変わらないよう applyHoleScale は (s, 1, s) スケールにする。
-  const blob = new THREE.Mesh(new THREE.CircleGeometry(1.45, 40),
-    new THREE.MeshBasicMaterial({
-      map: radialTex([[0, 'rgba(0,0,0,0.40)'], [0.7, 'rgba(0,0,0,0.28)'], [1, 'rgba(0,0,0,0)']]),
-      transparent: true, depthWrite: false,
-    }));
-  blob.rotation.x = -Math.PI / 2; blob.position.y = 0.13; blob.renderOrder = 1;
-  const outline = new THREE.Mesh(new THREE.RingGeometry(1.07, 1.15, 48),
-    new THREE.MeshBasicMaterial({ color: 0xf2f5f8, transparent: true, opacity: 0.38, depthWrite: false }));
-  outline.rotation.x = -Math.PI / 2; outline.position.y = 0.145; outline.renderOrder = 2;
-  const rim = new THREE.Mesh(new THREE.RingGeometry(0.93, 1.08, 48),
-    new THREE.MeshStandardMaterial({ color: 0x2b2f36, roughness: 0.95, metalness: 0.0 }));
-  rim.rotation.x = -Math.PI / 2; rim.position.y = 0.16; rim.renderOrder = 3; rim.receiveShadow = true;
-  const inner = new THREE.Mesh(new THREE.CircleGeometry(0.96, 48),
-    new THREE.MeshBasicMaterial({
-      map: radialTex([[0, '#000000'], [0.72, '#000000'], [0.93, '#0a0c0f'], [1, '#16191f']]),
-    }));
-  inner.rotation.x = -Math.PI / 2; inner.position.y = 0.175; inner.renderOrder = 4;
-  holeGroup.add(blob, outline, rim, inner);
-  holeGroup.position.copy(holeState.pos);
+  // 本家式の2層のみ: 内側は完全な黒ベタ（グラデーション・底面なし）、色は
+  // 縁リングだけ（ベタ塗りの青、太さは直径の約7%）。影 blob や明色アウト
+  // ラインは「浮いたステッカー」に見えるため廃止した。深さは穴自体ではなく
+  // 物が地面の下へ沈むことで表現する（本家分析 §1）。
+  const inner = new THREE.Mesh(new THREE.CircleGeometry(0.93, 48),
+    new THREE.MeshBasicMaterial({ color: 0x000000 }));
+  inner.rotation.x = -Math.PI / 2; inner.position.y = 0.03;
+  const rim = new THREE.Mesh(new THREE.RingGeometry(0.925, 1.0, 48),
+    new THREE.MeshBasicMaterial({ color: 0x2e7cf6 }));
+  rim.rotation.x = -Math.PI / 2; rim.position.y = 0.045;
+  holeGroup.add(inner, rim);
+  holeGroundY = groundYAt(holeState.pos.x, holeState.pos.z);
+  holeGroup.position.set(holeState.pos.x, holeGroundY, holeState.pos.z);
   scene.add(holeGroup);
+  window.__holeGroup = holeGroup;
   applyHoleScale();
 }
 function applyHoleScale() {
@@ -1127,19 +1175,29 @@ window.__setHolePos = (x, z) => { holeState.pos.set(x, 0, z); holeState.vel.set(
 window.__holeDebug = () => ({
   x: +holeState.pos.x.toFixed(1), z: +holeState.pos.z.toFixed(1),
   diameter: +holeState.diameter.toFixed(2), eaten: holeState.eaten,
+  camDist: +camDistSmooth.toFixed(1),
   simTime: +simTime.toFixed(1),
   edibles: edibles.length,
   byState: edibles.reduce((a, e) => (a[e.state] = (a[e.state] || 0) + 1, a), {}),
 });
 window.__ediblesDebug = () => edibles
   .filter(e => e.state === 'idle')
-  .map(e => ({ key: e.key, size: +e.size.toFixed(1), x: +e.pos.x.toFixed(1), z: +e.pos.z.toFixed(1), kind: e.kind }));
+  .map(e => ({ key: e.key, size: +e.size.toFixed(1), len: +e.len.toFixed(1), height: +e.height.toFixed(1), x: +e.pos.x.toFixed(1), z: +e.pos.z.toFixed(1), kind: e.kind, type: e.type }));
 
 /* ---------- swallowing & growth ---------- */
-// 吸い込み所要時間 (s): 小物・歩行者は速く、車・建物は重くゆっくり
-const SWALLOW_DUR = { prop: 0.45, mid: 0.7, car: 0.85, house: 1.4, building: 2.2 };
+// v4.2: 落下モーションを本家式に作り替え（本家分析 §2 / 監査 M3）。
+// 従来の「自中心で倒れて縮小しながら中心へ吸い寄せ」は廃止。物は縮小せず:
+//   フェーズA 不安定化 — 縁に引っかかって小さく揺れる（比率が高いほど長い）
+//   フェーズB 傾倒+滑り込み+沈下 — 縁の接触点を支点に穴中心方向へ倒れ、
+//     重心が内側へ滑り込みながら、地面の下へ加速的に沈む（深さは物の高さ分）
+// 比率（物の幅 ÷ 穴直径）が 1 を超える物は落ちず、縁に重なると揺れるだけ。
+const SWALLOW_DUR = { prop: 0.4, mid: 0.65, car: 0.8, house: 1.15, building: 1.35 };
+const TILT_MAX = { prop: 1.3, mid: 1.1, car: 0.95, house: 0.6, building: 0.45 };
+const HANG_BASE = { prop: 0.15, mid: 0.2, car: 0.25, house: 0.3, building: 0.35 };
 const _swM4 = new THREE.Matrix4();
 const _tiltQ = new THREE.Quaternion();
+const _q2 = new THREE.Quaternion();
+const _pv = new THREE.Vector3();
 function edibleTransform(e) {
   // 現在の見た目変換を統一的に扱うためのアダプタ
   if (e.type === 'inst') return e.dummy;
@@ -1150,18 +1208,33 @@ function edibleTransform(e) {
 function startSwallow(e) {
   e.state = 'swallowing';
   e.t = 0;
-  e.dur = SWALLOW_DUR[e.kind] || 0.5;
+  const ratio = e.size / holeState.diameter;
+  let dur = SWALLOW_DUR[e.kind] || 0.5;
+  if (ratio > 0.7) dur *= 1 + (ratio - 0.7) / 0.3 * 0.3; // 縁に近いほど時間がかかる
+  const d0 = Math.hypot(e.pos.x - holeState.pos.x, e.pos.z - holeState.pos.z);
+  if (d0 < holeState.diameter * 0.125) dur *= 0.75; // 中心合わせで落下が速くなる
+  e.dur = dur;
+  e.hangFrac = Math.min(0.55, (HANG_BASE[e.kind] || 0.2) + Math.max(0, (ratio - 0.7) / 0.3) * 0.25);
   if (e.type === 'car') { e.car.dead = true; e.car.speed = 0; }
-  if (e.type === 'walker') { e.walker.swallowing = true; }
+  if (e.type === 'walker') { e.walker.swallowing = true; e.walker.action.paused = true; }
   // 倒れ方向: 穴中心へ向けて倒れるよう、回転軸を (穴方向と直交する水平軸) に取る
   const dx = holeState.pos.x - e.pos.x, dz = holeState.pos.z - e.pos.z;
   const l = Math.hypot(dx, dz) || 1;
   e.tiltAxis = new THREE.Vector3(dz / l, 0, -dx / l);
+  // 支点: 穴の縁の、対象に最も近い点（対象中心が円内なら中心＝対象の足元）
+  const hr = holeState.diameter / 2;
+  const pd = Math.min(l, hr * 0.95);
+  e.pivot = new THREE.Vector3(e.pos.x + dx / l * pd, 0, e.pos.z + dz / l * pd);
   e.fromPos = e.pos.clone();
   // 演出は「開始時の姿勢からの絶対補間」で行う（増分積算だと姿勢が漂うため）
   const o = edibleTransform(e);
   e.fromQuat = o.quaternion.clone();
   e.fromY = o.position.y;
+  // 滑り込み: 重心が内側へ寄る分だけ（中心まで全部は寄せない）
+  e.slide = Math.min(l, e.len * 0.35);
+  e.slideDir = new THREE.Vector3(dx / l, 0, dz / l);
+  // 沈下量: 物の高さ分＋余裕（上端が地面の下に隠れるまで）
+  e.sinkTotal = e.height + 0.4;
 }
 function finishSwallow(e) {
   e.state = 'gone';
@@ -1184,48 +1257,85 @@ function finishSwallow(e) {
     e.obj.visible = false;
   }
 }
+// 姿勢の一括適用（落下・揺れ共通）。inst はダミー行列を全 part へ伝播する。
+function applyEdiblePose(e, pos, quat) {
+  const o = edibleTransform(e);
+  o.position.copy(pos);
+  o.quaternion.copy(quat);
+  if (e.type === 'inst') {
+    o.updateMatrix();
+    for (const p of e.parts) {
+      _swM4.multiplyMatrices(o.matrix, p.world);
+      p.im.setMatrixAt(e.index, _swM4);
+      p.im.instanceMatrix.needsUpdate = true;
+    }
+    e.pos.copy(o.position);
+  }
+}
+// 落ちない物（幅が穴より大きい）が縁に重なっている間の揺れ（本家 wobble）
+function wobbleEdible(e) {
+  e.wobbling = true;
+  const dx = holeState.pos.x - e.pos.x, dz = holeState.pos.z - e.pos.z;
+  const l = Math.hypot(dx, dz) || 1;
+  const seed = e.pos.x * 12.9898 + e.pos.z * 78.233;
+  _tiltQ.setFromAxisAngle(_pv.set(dz / l, 0, -dx / l), Math.sin(simTime * 20 + seed) * 0.05);
+  _q2.copy(_tiltQ).multiply(e.baseQuat);
+  _pv.set(e.pos.x, edibleTransform(e).position.y, e.pos.z);
+  applyEdiblePose(e, _pv, _q2);
+}
+function resetWobble(e) {
+  e.wobbling = false;
+  const o = edibleTransform(e);
+  _pv.set(e.pos.x, o.position.y, e.pos.z);
+  applyEdiblePose(e, _pv, e.baseQuat);
+}
 function updateSwallow(dt) {
   const hr = holeState.diameter / 2;
-  // 開始判定: 対象の中心が穴の範囲内に入り、サイズが穴の直径以下
+  const D = holeState.diameter;
   for (const e of edibles) {
-    if (e.state !== 'idle') continue;
-    if (e.size > holeState.diameter) continue;
-    const dx = e.pos.x - holeState.pos.x, dz = e.pos.z - holeState.pos.z;
-    if (dx * dx + dz * dz <= hr * hr) startSwallow(e);
-  }
-  // 演出: 開始姿勢からの絶対補間（寄り=イーズアウト / 傾き=スムーズステップ /
-  // 沈み=加速 / 縮小=後半）。増分積算をやめ、毎フレーム同じ形に収束させる。
-  const TILT_MAX = { prop: 1.5, mid: 1.25, car: 1.1, house: 0.95, building: 0.8 };
-  const smooth = t => t * t * (3 - 2 * t);
-  for (const e of edibles) {
+    if (e.state === 'idle') {
+      const dx = e.pos.x - holeState.pos.x, dz = e.pos.z - holeState.pos.z;
+      const dist = Math.hypot(dx, dz);
+      if (e.size <= D) {
+        if (e.wobbling) resetWobble(e);
+        // フットプリント重なり判定（監査 H2）: 細長い物は中心が円外でも車体が
+        // 穴に十分掛かっていれば落ち、大物は重心が縁を越えた分で落ちる。
+        // 小物は従来どおり中心が円内に入った時点で落ちる（加算は僅か）。
+        const trig = hr + Math.max(0, e.len - e.size) * 0.35 + e.size * 0.15;
+        if (dist <= trig) startSwallow(e);
+      } else if (e.size <= D * 1.3 && (e.type === 'obj' || e.type === 'inst')) {
+        // 落ちないが縁に重なる物は揺れて「あと少し」を伝える
+        if (dist < hr + e.len * 0.5) wobbleEdible(e);
+        else if (e.wobbling) resetWobble(e);
+      } else if (e.wobbling) resetWobble(e);
+    }
     if (e.state !== 'swallowing') continue;
     e.t += dt;
     const k = Math.min(1, e.t / e.dur);
-    const o = edibleTransform(e);
-    // 中心への寄り: 最初は速く、中心で収まる（穴が動いても追従する）
-    const pullF = 1 - Math.pow(1 - k, 2);
-    o.position.x = e.fromPos.x + (holeState.pos.x - e.fromPos.x) * pullF;
-    o.position.z = e.fromPos.z + (holeState.pos.z - e.fromPos.z) * pullF;
-    // 傾き: 穴側へ倒れ込む（開始時の姿勢にワールド軸回転を合成）
-    _tiltQ.setFromAxisAngle(e.tiltAxis, (TILT_MAX[e.kind] || 1.2) * smooth(k));
-    o.quaternion.copy(_tiltQ).multiply(e.fromQuat);
-    // 沈み: 後半ほど速く沈む。深さはサイズ連動（大物ほど深く）
-    const sinkDepth = THREE.MathUtils.clamp(e.size * 0.5, 0.4, 8);
-    o.position.y = e.fromY - sinkDepth * Math.pow(k, 1.6);
-    // 縮小: k=0.3 から始めて最後に 18% まで（倒れ込みながら吸い込まれる見え方に）
-    const s = k < 0.3 ? 1 : 1 - 0.82 * smooth((k - 0.3) / 0.7);
-    if (e.type === 'inst') o.scale.setScalar(e.dummyBaseScale * s);
-    else if (e.type === 'obj') o.scale.setScalar(e.baseScale * s);
-    else if (e.type === 'car') o.scale.setScalar(e.car.baseScale * s);
-    else if (e.type === 'walker') o.scale.setScalar(e.walker.baseScale * s);
-    if (e.type === 'inst') {
-      o.updateMatrix();
-      for (const p of e.parts) {
-        _swM4.multiplyMatrices(o.matrix, p.world);
-        p.im.setMatrixAt(e.index, _swM4);
-        p.im.instanceMatrix.needsUpdate = true;
-      }
-      e.pos.copy(o.position);
+    if (k < e.hangFrac) {
+      // フェーズA 不安定化: 縁で引っかかって小さく揺れる
+      const u = k / e.hangFrac;
+      _tiltQ.setFromAxisAngle(e.tiltAxis, Math.sin(e.t * 34) * 0.055 * (1 - u * 0.5));
+      _q2.copy(_tiltQ).multiply(e.fromQuat);
+      _pv.copy(e.fromPos); _pv.y = e.fromY;
+      applyEdiblePose(e, _pv, _q2);
+    } else {
+      // フェーズB 傾倒+滑り込み+沈下
+      const u = (k - e.hangFrac) / (1 - e.hangFrac);
+      // 傾倒: 最初はゆっくり、重心が支点を越えたら加速する
+      _tiltQ.setFromAxisAngle(e.tiltAxis, (TILT_MAX[e.kind] || 1.0) * Math.pow(u, 1.35));
+      _q2.copy(_tiltQ).multiply(e.fromQuat);
+      // 支点まわりの回転で位置を決める
+      _pv.copy(e.fromPos); _pv.y = e.fromY;
+      _pv.sub(e.pivot).applyQuaternion(_tiltQ).add(e.pivot);
+      // 滑り込み: 重心が穴の内側へ寄る（全距離は寄せない）
+      const sf = u * u * (3 - 2 * u);
+      _pv.x += e.slideDir.x * e.slide * sf;
+      _pv.z += e.slideDir.z * e.slide * sf;
+      // 沈下: 傾倒が進んでから、加速しながら地面の下へ
+      const su = THREE.MathUtils.clamp((u - 0.2) / 0.8, 0, 1);
+      _pv.y = e.fromY - e.sinkTotal * su * su;
+      applyEdiblePose(e, _pv, _q2);
     }
     if (k >= 1) finishSwallow(e);
   }
@@ -1354,13 +1464,22 @@ function stepFrame(dt) {
     holeState.speed = Math.hypot(holeState.vel.x, holeState.vel.z);
     holeState.pos.x = THREE.MathUtils.clamp(holeState.pos.x + holeState.vel.x * dt, -WORLD.x, WORLD.x);
     holeState.pos.z = THREE.MathUtils.clamp(holeState.pos.z + holeState.vel.z * dt, -WORLD.z, WORLD.z);
-    holeGroup.position.copy(holeState.pos);
+    // 穴の高さは地面種別へ滑らかに追従（道路 0.16 / 公園 約0.0、監査 M6）
+    holeGroundY += (groundYAt(holeState.pos.x, holeState.pos.z) - holeGroundY) * (1 - Math.exp(-8 * dt));
+    holeGroup.position.set(holeState.pos.x, holeGroundY, holeState.pos.z);
+    // 影カメラは穴に追従（範囲 ±62m に絞った分、解像度が上がる）
+    sun.position.set(holeState.pos.x - 50, 80, holeState.pos.z - 35);
+    sun.target.position.set(holeState.pos.x, 0, holeState.pos.z);
+    sun.target.updateMatrixWorld();
 
     updateSwallow(dt);
 
-    // カメラ: 成長度は穴の直径から自動算出し、B→C を補間
+    // カメラ: 距離は穴の直径の関数（v4.2）。成長度は速度・FOV 用に維持する
     growthT = THREE.MathUtils.clamp((holeState.diameter - HOLE_D0) / (HOLE_DMAX - HOLE_D0), 0, 1);
     growthSmooth += (growthT - growthSmooth) * (1 - Math.exp(-3 * dt));
+    camDistSmooth += (camDistFor(holeState.diameter) - camDistSmooth) * (1 - Math.exp(-2.2 * dt));
+    const fov = 50 + 6 * growthSmooth;
+    if (Math.abs(camera.fov - fov) > 0.01) { camera.fov = fov; camera.updateProjectionMatrix(); }
     const co = camOffset();
     camTarget.set(holeState.pos.x, 0, holeState.pos.z);
     const desired = new THREE.Vector3(camTarget.x, co.height, camTarget.z + co.back);
@@ -1385,6 +1504,7 @@ addEventListener('resize', () => {
     // ?growth= フック: 初期の穴サイズを指定（カメラ検証用に維持）
     if (Number.isFinite(GROWTH_PARAM)) window.__setGrowthT(GROWTH_PARAM);
     growthSmooth = growthT = THREE.MathUtils.clamp((holeState.diameter - HOLE_D0) / (HOLE_DMAX - HOLE_D0), 0, 1);
+    camDistSmooth = camDistFor(holeState.diameter);
     const co0 = camOffset();
     camera.position.set(holeState.pos.x, co0.height, holeState.pos.z + co0.back);
     DOM.loading.style.opacity = '0';
