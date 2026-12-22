@@ -1,6 +1,16 @@
-// City Prototype v3 — CC0アセットで作る街並み試作（Hole.io 風ゲームの土台）
+// City Prototype v4 — CC0アセットで作る街並み試作（Hole.io 風ゲームの土台）
 // Assets: Kenney (CC0), KayKit (CC0), Kayque (CC0), 3dassets.dev (CC0),
 //         agentonair (CC0), Left It Running (CC0), Vinish.Dev (CC BY 4.0) — see CREDITS.md
+//
+// v4 (フェーズ2): プレイヤーを人物から「成長する穴」に作り替え。
+//   - 操作はフローティングジョイスティック（画面のどこを触ってもそこが起点）＋
+//     全方向アナログ（方向補正なし、倒し量で速度可変）
+//   - 配置物にサイズを持たせ、中心が穴の範囲内＆サイズ≦穴直径で吸い込み。
+//     吸うほど穴の面積が増えて成長し、最終的にビルも吸える（直径 1.6m → 26m）
+//   - 建物は InstancedMesh から個別オブジェクト化（ジオメトリ/マテリアル共有）
+//   - 走行車・歩行者は吸われるとマップ端から補充される（テスト版仕様）
+//   - 本体が必要な DOM は main.js 自身が生成する（gravity_loader.html 経由の
+//     dynamic import でも index.html 単体でも起動可能に）
 //
 // v3.1: カメラを成長度 growthT で補間する方式に変更 (B: 高さ20m/後方10m ⇔
 //   C: 高さ28m/後方8m)。旧カメラ (11.5m/13.5m) は建物に自キャラが隠れたため。
@@ -22,6 +32,75 @@ const GROWTH_PARAM = parseFloat(params.get('growth')); // camera test hook: ?gro
 
 const hash2 = (a, b) => { const v = Math.sin(a * 127.1 + b * 311.7) * 43758.5453; return v - Math.floor(v); };
 
+/* ---------- DOM self-generation (ローダー対応) ---------- */
+// gravity_loader.html 経由の dynamic import では index.html 側の DOM が存在しない
+// ため、必要な要素は main.js 自身が生成する（既にあれば再利用する）。
+function ensureDom() {
+  if (!document.getElementById('city-proto-style')) {
+    const st = document.createElement('style');
+    st.id = 'city-proto-style';
+    st.textContent = `
+      html, body { margin:0; padding:0; height:100%; overflow:hidden; background:#0b1020;
+        font-family:-apple-system,"Hiragino Sans","Noto Sans JP",sans-serif;
+        -webkit-user-select:none; user-select:none; -webkit-tap-highlight-color:transparent; }
+      #app { position:fixed; inset:0; }
+      #app canvas { display:block; }
+      #hud { position:fixed; top:10px; left:12px; color:#fff; z-index:10; pointer-events:none;
+        text-shadow:0 1px 3px rgba(0,0,0,.6); }
+      #hud .title { font-size:15px; font-weight:700; letter-spacing:.04em; }
+      #hud .sub { font-size:11px; opacity:.85; margin-top:2px; }
+      #pos { font-size:11px; opacity:.7; margin-top:2px; font-variant-numeric:tabular-nums; }
+      #loading { position:fixed; inset:0; display:flex; align-items:center; justify-content:center;
+        color:#dfe8ff; background:#0b1020; z-index:20; font-size:14px; transition:opacity .5s; }
+      #hint { position:fixed; right:12px; bottom:12px; color:#fff; font-size:11px; opacity:.75;
+        text-shadow:0 1px 3px rgba(0,0,0,.6); z-index:10; pointer-events:none; text-align:right; }`;
+    document.head.appendChild(st);
+  }
+  const mk = (id, parent, html) => {
+    let el = document.getElementById(id);
+    if (!el) {
+      el = document.createElement('div');
+      el.id = id;
+      if (html) el.innerHTML = html;
+      (parent || document.body).appendChild(el);
+    }
+    return el;
+  };
+  const app = mk('app');
+  const hud = mk('hud', null,
+    '<div class="title">City Prototype</div>' +
+    '<div class="sub">Hole.io 風テスト版：穴で街を吸い込んで大きくなる（車・建物も吸える）</div>' +
+    '<div id="pos">pos: -</div>');
+  if (!hud.querySelector('#pos')) {
+    const p = document.createElement('div'); p.id = 'pos'; p.textContent = 'pos: -'; hud.appendChild(p);
+  }
+  const sub = hud.querySelector('.sub');
+  if (sub) sub.textContent = 'Hole.io 風テスト版：穴で街を吸い込んで大きくなる（車・建物も吸える）';
+  const hint = mk('hint');
+  hint.textContent = '画面のどこをドラッグしても移動（フローティングスティック）／ WASD・矢印キーでも可';
+  // フローティングジョイスティック: 受付は全画面、ベース/ノブはタッチ位置に出現する
+  const zone = mk('joy-zone');
+  Object.assign(zone.style, { position: 'fixed', inset: '0', zIndex: '15', touchAction: 'none' });
+  const base = mk('joy-base', zone);
+  Object.assign(base.style, {
+    position: 'fixed', width: '120px', height: '120px', borderRadius: '50%',
+    background: 'rgba(255,255,255,.10)', border: '2px solid rgba(255,255,255,.35)',
+    boxShadow: '0 2px 10px rgba(0,0,0,.35) inset', pointerEvents: 'none',
+    transform: 'translate(-50%,-50%)', display: 'none', zIndex: '16',
+  });
+  const knob = mk('joy-knob', zone);
+  Object.assign(knob.style, {
+    position: 'fixed', width: '52px', height: '52px', borderRadius: '50%',
+    background: 'rgba(255,255,255,.55)', border: '2px solid rgba(255,255,255,.8)',
+    boxShadow: '0 2px 8px rgba(0,0,0,.4)', pointerEvents: 'none',
+    transform: 'translate(-50%,-50%)', display: 'none', zIndex: '17',
+  });
+  const loading = mk('loading');
+  if (!loading.textContent) loading.textContent = '街を読み込み中…';
+  return { app, loading };
+}
+const DOM = ensureDom();
+
 /* ---------- renderer / scene / camera ---------- */
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
@@ -31,7 +110,7 @@ renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.05;
-document.getElementById('app').appendChild(renderer.domElement);
+DOM.app.appendChild(renderer.domElement);
 window.__renderer = renderer;
 
 const scene = new THREE.Scene();
@@ -52,15 +131,14 @@ window.__camera = camera;
 
 /* ---------- camera growth presets ---------- */
 // 成長度 growthT (0 = B 小さいとき, 1 = C 大きいとき) でカメラを補間する。
-// 将来の Hole.io 化では穴のサイズから growthT を書き換える前提で、値はここに集約。
-// 現状は人物プレイヤーのため既定 0 (B)。テスト用フック:
-//   URL ?growth=0..1 で初期値 / window.__setGrowthT(t) で実行時変更
+// フェーズ2以降、growthT は穴の直径から自動算出される（下記 hole セクション）。
+// テスト用フック:
+//   URL ?growth=0..1 で初期の穴サイズを指定 / window.__setGrowthT(t) で穴サイズ経由で変更
 //   window.__growthDebug() で { target, smooth } を取得
 const CAM_PRESET_B = { height: 20, back: 10 };
 const CAM_PRESET_C = { height: 28, back: 8 };
-let growthT = Number.isFinite(GROWTH_PARAM) ? THREE.MathUtils.clamp(GROWTH_PARAM, 0, 1) : 0;
-let growthSmooth = growthT; // 補間後の値 (t の変化にイージングで追従)
-window.__setGrowthT = (t) => { growthT = THREE.MathUtils.clamp(+t || 0, 0, 1); };
+let growthT = 0;        // 穴の直径から毎フレーム算出される目標値
+let growthSmooth = 0;   // 補間後の値 (t の変化にイージングで追従)
 window.__growthDebug = () => ({ target: growthT, smooth: +growthSmooth.toFixed(3) });
 function camOffset() {
   return {
@@ -121,12 +199,79 @@ function place(model, x, z, rotY = 0, scale = TILE, shadow = true) {
   return o;
 }
 
+/* ---------- swallowables (吸い込み対象) ---------- */
+// モデルごとの「おおよその幅 (scale=1 時, m)」と種別。実効サイズ = base × 配置 scale。
+// kind: prop=小物(速い) / mid=中物 / car=車両 / house=家 / building=ビル(重くゆっくり)
+// ここに無いモデルは装飾（吸い込めない）。建物系は indiv:true で個別オブジェクト化する。
+const EDIBLE_DEFS = new Map(); // modelKey -> { size, kind, indiv? }
+function defEdibles(M) {
+  const P = (k, size, kind = 'prop') => EDIBLE_DEFS.set(M[k], { size, kind });
+  const B = (k, size, kind = 'building') => EDIBLE_DEFS.set(M[k], { size, kind, indiv: true });
+  // street props / small items (metre scale)
+  P('mailbox', 0.7); P('aoMailbox', 0.7); P('postBox', 0.6);
+  P('parkBench', 1.8); P('pBench', 1.8); P('rBench', 1.8); P('aoBench', 1.8);
+  P('hydrant', 0.5); P('trashBin', 0.6); P('pLitter', 0.5); P('dogBin', 0.5);
+  P('vLitter', 0.55); P('wheelie', 0.7); P('wheelBin', 0.9); P('vDumpster', 1.6, 'mid');
+  P('phoneBooth', 1.1); P('aoPhone', 1.1); P('busShelter', 3.6, 'mid');
+  P('cone', 0.4); P('coneS', 0.3); P('parkMeter', 0.35); P('vParkMeter', 0.35);
+  P('shopCart', 0.9); P('bikeRack', 1.6); P('pBikeRack', 1.6);
+  P('bollard', 0.35); P('pBollard', 0.35); P('vBollard', 0.35);
+  P('stopSign', 0.5); P('planter', 1.4); P('potPlant', 0.5); P('ceramicPot', 0.45);
+  P('hedgeLong', 2.4, 'mid'); P('bush', 1.1); P('flowerBush', 1.0); P('clump', 1.2);
+  P('shrub', 1.0); P('hedge', 2.0, 'mid'); P('flowerBed', 2.2, 'mid');
+  P('magStand', 2.2, 'mid'); P('popcorn', 1.6); P('foodCart', 2.2, 'mid');
+  P('noodleCart', 2.0, 'mid'); P('pole', 0.4); P('totem', 0.8); P('crate', 1.0);
+  P('warnSign', 0.7); P('aoNews', 1.6); P('aoBusSign', 0.5); P('aoJersey', 2.0, 'mid');
+  P('aoSandbags', 1.4); P('aoPsign', 0.5); P('vending', 1.0); P('scooter', 0.9);
+  P('moped', 1.6); P('bicycle', 1.4); P('cat', 0.5); P('cafeTables', 2.2, 'mid');
+  P('newsStand', 2.4, 'mid'); P('dumpC', 0.9, 'mid'); P('dumpO', 0.9, 'mid');
+  // park equipment
+  P('swing', 3.0, 'mid'); P('swing2', 3.0, 'mid'); P('slide', 3.2, 'mid');
+  P('seesaw', 2.4, 'mid'); P('roundabout', 2.0, 'mid'); P('monkey', 3.0, 'mid');
+  P('climb', 2.6, 'mid'); P('rope', 2.6, 'mid'); P('rocker', 1.0); P('springDuck', 0.9);
+  P('sandpit', 2.6, 'mid'); P('picnic', 2.0, 'mid'); P('pLamp', 0.4); P('notice', 1.2);
+  P('pergola', 4.0, 'mid'); P('fountain', 3.0, 'mid'); P('pondEdge', 1.2);
+  P('picket', 1.5); P('sapling', 0.3); P('palm', 1.6); P('fern', 1.2);
+  // trees (base はモデル単位。配置 scale との積が実効サイズ)
+  P('treeL', 0.28); P('treeS', 0.28); P('treeDef', 0.7); P('treeDet', 0.7);
+  P('streetTree', 1.1); P('pTreeB', 2.2); P('pTreeC', 2.2); P('rTree', 2.4);
+  // street / traffic lights (scale 8 の細ポール)
+  P('lightSq', 0.06); P('lightCv', 0.06); P('traffic', 0.08);
+  // industrial yard items
+  P('tank', 0.8, 'mid'); P('chimM', 0.7, 'mid'); P('chimL', 0.7, 'mid');
+  // parked vehicles (走行車は initTraffic 側で個別登録)
+  P('truckCargo', 1.1, 'car'); P('truckGreen', 1.1, 'car');
+  for (const k of ['sedan', 'taxi', 'suv', 'van', 'hatch', 'police', 'delivery']) P(k, 1.3, 'car');
+  // buildings: 1軒ずつ個別管理して吸い込めるようにする
+  for (const k of ['bA', 'bB', 'bC', 'bD', 'bE', 'bF']) B(k, 1.6);
+  B('skyA', 2.0); B('skyC', 2.0);
+  B('cafe', 4.6, 'house'); B('bookshop', 4.2, 'house'); B('townhouse', 3.6, 'house');
+  for (const k of ['hA', 'hB', 'hC', 'hD', 'hE', 'hF']) B(k, 1.1, 'house');
+  for (const k of ['indA', 'indB', 'indC', 'indD', 'indE', 'indF', 'indG', 'indH', 'indI', 'indJ']) B(k, 2.0);
+  B('kiosk', 3.2, 'house'); B('bandstand', 5.5, 'house'); B('tower', 2.8, 'mid');
+}
+// 吸い込み対象レジストリ。state: idle | swallowing | gone
+const edibles = [];
+function regEdible(modelKey, size, kind, extra) {
+  const e = Object.assign({ key: modelKey, size, kind, state: 'idle', t: 0, dur: 0.6 }, extra);
+  edibles.push(e);
+  return e;
+}
+
 /* ---------- instanced placement for static models ---------- */
 const instLists = new Map(); // model -> { list: [{x,y,z,rotY,scale}], cast }
+const indivQueue = [];       // buildings etc: placed as individual objects after load
 function placeI(model, x, z, rotY = 0, scale = 1, opts = {}) {
+  const def = EDIBLE_DEFS.get(model);
+  if (def && def.indiv) { indivQueue.push({ model, x, y: opts.y || 0, z, rotY, scale, def }); return; }
   let e = instLists.get(model);
   if (!e) { e = { list: [], cast: opts.cast !== false }; instLists.set(model, e); }
   e.list.push({ x, y: opts.y || 0, z, rotY, scale });
+}
+const _zeroM4 = new THREE.Matrix4().makeScale(0, 0, 0);
+function modelKeyOf(model) {
+  for (const [k, v] of Object.entries(M)) if (v === model) return k;
+  return '?';
 }
 function flushInstanced() {
   const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler();
@@ -136,6 +281,8 @@ function flushInstanced() {
     model.updateMatrixWorld(true);
     const meshes = [];
     model.traverse(n => { if (n.isMesh && !n.isSkinnedMesh) meshes.push(n); });
+    const def = EDIBLE_DEFS.get(model);
+    const parts = []; // [{ im, world }] — サブメッシュごとの InstancedMesh と局所行列
     for (const mesh of meshes) {
       const im = new THREE.InstancedMesh(mesh.geometry, mesh.material, list.length);
       list.forEach((t, i) => {
@@ -148,9 +295,43 @@ function flushInstanced() {
       im.receiveShadow = true;
       im.frustumCulled = false;
       scene.add(im);
+      parts.push({ im, world: mesh.matrixWorld.clone() });
+    }
+    // 吸い込み対象はインスタンス単位で登録（吸い込み中はダミー姿勢で全 part を更新）
+    if (def) {
+      list.forEach((t, i) => {
+        q.setFromEuler(e.set(0, t.rotY, 0));
+        const dummy = new THREE.Object3D();
+        dummy.position.set(t.x, t.y, t.z);
+        dummy.quaternion.copy(q);
+        dummy.scale.setScalar(t.scale);
+        dummy.updateMatrix();
+        regEdible(modelKeyOf(model), def.size * t.scale, def.kind, {
+          type: 'inst', parts, index: i, dummy, dummyBaseScale: t.scale,
+          pos: new THREE.Vector3(t.x, t.y, t.z),
+        });
+      });
     }
   }
   instLists.clear();
+  buildIndiv();
+}
+// 建物など: ジオメトリ/マテリアルを共有する個別オブジェクトとして配置する。
+// (clone はジオメトリ・マテリアル参照を共有するため描画コール増は棟数のみ)
+function buildIndiv() {
+  for (const it of indivQueue) {
+    const o = it.model.clone(true);
+    o.position.set(it.x, it.y, it.z);
+    o.rotation.y = it.rotY;
+    o.scale.setScalar(it.scale);
+    o.traverse(n => { if (n.isMesh) { n.castShadow = true; n.receiveShadow = true; } });
+    scene.add(o);
+    regEdible(modelKeyOf(it.model), it.def.size * it.scale, it.def.kind, {
+      type: 'obj', obj: o, pos: new THREE.Vector3(it.x, it.y, it.z),
+      baseScale: it.scale,
+    });
+  }
+  indivQueue.length = 0;
 }
 
 /* ---------- road network & blocks ---------- */
@@ -273,6 +454,7 @@ async function buildCity() {
   const loaded = await Promise.all(entries.map(([, p]) => loadModel(p)));
   entries.forEach(([k], i) => { M[k] = loaded[i]; });
 
+  defEdibles(M);
   buildTiles();
   buildBlocks();
   buildPark();
@@ -694,14 +876,34 @@ function initTraffic(carModels) {
     o.scale.setScalar(model === carModels[6] ? 1.3 : 1.45);
     o.traverse(n => { if (n.isMesh) { n.castShadow = true; n.receiveShadow = true; } });
     scene.add(o);
-    const car = { obj: o, speed: 0, cruise: 6.4 + (k % 4) * 0.5, seg: null, s: 0, state: 'toStop', dir, endNode: null };
+    const car = { obj: o, speed: 0, cruise: 6.4 + (k % 4) * 0.5, seg: null, s: 0, state: 'toStop', dir, endNode: null, dead: false, respawnT: 0, baseScale: o.scale.x };
     makeCarSegToStop(car, from, dir);
     car.s = car.seg.len * (0.15 + 0.6 * hash2(k, 7));
     cars.push(car);
+    // 走行車も吸い込み対象（吸われるとマップ端から補充される）
+    regEdible('car' + k, 1.9, 'car', { type: 'car', car, pos: o.position });
   });
+}
+// 吸われた車の補充: ランダムな端の交差点から再登場させる
+function respawnCar(car) {
+  const edgeNodes = NODES.filter(n => n.i === 0 || n.j === 0 || n.i === NX - 1 || n.j === NZ - 1);
+  const from = edgeNodes[Math.floor(Math.random() * edgeNodes.length)];
+  const dirs = Object.keys(DIRS).filter(d => neighborNode(from, d));
+  const dir = dirs[Math.floor(Math.random() * dirs.length)];
+  car.obj.visible = true;
+  car.obj.quaternion.identity();
+  car.obj.scale.setScalar(car.baseScale);
+  car.speed = 0;
+  car.dead = false;
+  makeCarSegToStop(car, from, dir);
+  car.s = 0;
 }
 function updateTraffic(dt) {
   for (const car of cars) {
+    if (car.dead) { // 吸い込み中/補充待ちの車は走行更新しない
+      if (car.respawnT > 0) { car.respawnT -= dt; if (car.respawnT <= 0) respawnCar(car); }
+      continue;
+    }
     let target = car.state === 'turn' ? 3.4 : car.cruise;
     let mustStop = false, remain = Infinity;
     if (car.state === 'toStop') {
@@ -785,11 +987,29 @@ async function buildWalkers() {
     }
     let dist = phase * total, si = 0;
     while (dist > segs[si].len) { dist -= segs[si].len; si++; }
-    walkers.push({ obj: o, mixer, action, spec, segs, si, s: dist, speed, angle: 0 });
+    const w = { obj: o, mixer, action, spec, segs, si, s: dist, speed, angle: 0, dead: false, swallowing: false, respawnT: 0, baseScale: spec.scale, total };
+    walkers.push(w);
+    // 歩行者も吸い込み対象（吸われると歩道ループ上のランダム位置に補充される）
+    regEdible('walker', 0.7, 'prop', { type: 'walker', walker: w, pos: o.position });
   }
+}
+// 吸われた歩行者の補充: 同じ歩道ループのランダム位置に再登場させる
+function respawnWalker(w) {
+  let dist = Math.random() * w.total, si = 0;
+  while (dist > w.segs[si].len) { dist -= w.segs[si].len; si++; }
+  w.si = si; w.s = dist;
+  w.obj.visible = true;
+  w.obj.quaternion.identity();
+  w.obj.scale.setScalar(w.baseScale);
+  w.dead = false; w.swallowing = false;
 }
 function updateWalkers(dt) {
   for (const w of walkers) {
+    if (w.dead) { // 補充待ち
+      if (w.respawnT > 0) { w.respawnT -= dt; if (w.respawnT <= 0) respawnWalker(w); }
+      continue;
+    }
+    if (w.swallowing) { w.mixer.update(dt); continue; } // 姿勢は吸い込み側が制御
     w.s += w.speed * dt;
     let seg = w.segs[w.si];
     while (w.s > seg.len) { w.s -= seg.len; w.si = (w.si + 1) % w.segs.length; seg = w.segs[w.si]; }
@@ -812,67 +1032,196 @@ window.__walkerDebug = () => walkers.map(w => ({
   x: +w.obj.position.x.toFixed(1), z: +w.obj.position.z.toFixed(1), rotY: +w.obj.rotation.y.toFixed(2),
 }));
 
-/* ---------- player character ---------- */
-let player = null, mixer = null, actions = {}, currentAction = null;
-const playerState = { pos: new THREE.Vector3(4, 0, 19.6), angle: Math.PI, speed: 0 };
-window.__playerState = playerState; // verification hook (teleport / inspect)
+/* ---------- player: the hole ---------- */
+// 穴の直径: 初期 1.6m → 最大 26m（ビルが吸える大きさ）。
+// 成長は「面積」ベース: 吸った物の (サイズ/2)^2.75 × EAT_C を穴の面積に加算する。
+// 指数の根拠（実測で2回調整）: 線形 (K=0.5) では車サイズ約10個で目標内だったが
+// ビルサイズ到達が187個と遅く、指数 2.25 でも貪欲に食べ続ける実測で195個。
+// 原因は「食性が小物中心で平均増分が伸びない」こと。そこで小物の増分は
+// 据え置き (≒+0.06 → 車サイズまで約10〜14個) のまま、中物以上の増分が
+// 大きく伸びる指数 2.75 にした。目安: 中物・車(2m)≒+1.65 / 家(6.8m)≒+48 /
+// ビル(12.8m)≒+271（終盤は加速するが、届く範囲が広がる分と相殺される想定）。
+const HOLE_D0 = 1.6, HOLE_DMAX = 26, EAT_C = 1.65;
+const holeState = {
+  pos: new THREE.Vector3(4, 0, 19.6),
+  vel: new THREE.Vector3(),
+  speed: 0,
+  area: Math.PI * (HOLE_D0 / 2) * (HOLE_D0 / 2),
+  eaten: 0,
+};
+Object.defineProperty(holeState, 'diameter', {
+  get() { return 2 * Math.sqrt(this.area / Math.PI); },
+});
+window.__playerState = holeState; // 互換フック (pos / speed を参照する検証用)
+let holeGroup = null;
+function buildHole() {
+  holeGroup = new THREE.Group();
+  const mat = (color, basic) => basic
+    ? new THREE.MeshBasicMaterial({ color })
+    : new THREE.MeshStandardMaterial({ color, roughness: 0.9, metalness: 0.05 });
+  // 外側の柔らかい影 → 縁リング → 真っ黒な内側、の3層で穴らしく見せる
+  const blob = new THREE.Mesh(new THREE.CircleGeometry(1.18, 40),
+    new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.22, depthWrite: false }));
+  blob.rotation.x = -Math.PI / 2; blob.position.y = 0.045; blob.renderOrder = 1;
+  const rim = new THREE.Mesh(new THREE.RingGeometry(0.86, 1.03, 48), mat(0x33383f));
+  rim.rotation.x = -Math.PI / 2; rim.position.y = 0.06; rim.renderOrder = 2; rim.receiveShadow = true;
+  const inner = new THREE.Mesh(new THREE.CircleGeometry(0.88, 48), mat(0x020304, true));
+  inner.rotation.x = -Math.PI / 2; inner.position.y = 0.075; inner.renderOrder = 3;
+  holeGroup.add(blob, rim, inner);
+  holeGroup.position.copy(holeState.pos);
+  scene.add(holeGroup);
+  applyHoleScale();
+}
+function applyHoleScale() {
+  if (holeGroup) holeGroup.scale.setScalar(holeState.diameter / 2);
+}
+// テスト用フック: 直径を直接設定 / growth 経由 (?growth= / __setGrowthT) の初期反映
+window.__setHoleDiameter = (d) => {
+  const dd = THREE.MathUtils.clamp(+d || HOLE_D0, HOLE_D0, HOLE_DMAX);
+  holeState.area = Math.PI * (dd / 2) * (dd / 2);
+  applyHoleScale();
+};
+window.__setGrowthT = (t) => {
+  const tt = THREE.MathUtils.clamp(+t || 0, 0, 1);
+  window.__setHoleDiameter(HOLE_D0 + tt * (HOLE_DMAX - HOLE_D0));
+};
+window.__setHolePos = (x, z) => { holeState.pos.set(x, 0, z); holeState.vel.set(0, 0, 0); };
+window.__holeDebug = () => ({
+  x: +holeState.pos.x.toFixed(1), z: +holeState.pos.z.toFixed(1),
+  diameter: +holeState.diameter.toFixed(2), eaten: holeState.eaten,
+  simTime: +simTime.toFixed(1),
+  edibles: edibles.length,
+  byState: edibles.reduce((a, e) => (a[e.state] = (a[e.state] || 0) + 1, a), {}),
+});
+window.__ediblesDebug = () => edibles
+  .filter(e => e.state === 'idle')
+  .map(e => ({ key: e.key, size: +e.size.toFixed(1), x: +e.pos.x.toFixed(1), z: +e.pos.z.toFixed(1), kind: e.kind }));
 
-async function buildPlayer() {
-  const gltf = await loadGltf('assets/character/person.glb');
-  player = gltf.scene;
-  player.traverse(n => { if (/knife|crossbow|throwable/i.test(n.name)) n.visible = false; });
-  const targetHeight = 1.75;
-  const box = new THREE.Box3().setFromObject(player);
-  player.scale.setScalar(targetHeight / (box.max.y - box.min.y));
-  player.position.copy(playerState.pos);
-  player.traverse(n => { if (n.isMesh) { n.castShadow = true; } });
-  scene.add(player);
-  mixer = new THREE.AnimationMixer(player);
-  for (const clip of gltf.animations) {
-    actions[clip.name] = mixer.clipAction(clip);
+/* ---------- swallowing & growth ---------- */
+// 吸い込み所要時間 (s): 小物・歩行者は速く、車・建物は重くゆっくり
+const SWALLOW_DUR = { prop: 0.45, mid: 0.7, car: 0.85, house: 1.4, building: 2.2 };
+const _swM4 = new THREE.Matrix4();
+const _tiltQ = new THREE.Quaternion();
+function edibleTransform(e) {
+  // 現在の見た目変換を統一的に扱うためのアダプタ
+  if (e.type === 'inst') return e.dummy;
+  if (e.type === 'car') return e.car.obj;
+  if (e.type === 'walker') return e.walker.obj;
+  return e.obj; // 'obj' (建物など)
+}
+function startSwallow(e) {
+  e.state = 'swallowing';
+  e.t = 0;
+  e.dur = SWALLOW_DUR[e.kind] || 0.5;
+  if (e.type === 'car') { e.car.dead = true; e.car.speed = 0; }
+  if (e.type === 'walker') { e.walker.swallowing = true; }
+  // 倒れ方向: 穴中心へ向けて倒れるよう、回転軸を (穴方向と直交する水平軸) に取る
+  const dx = holeState.pos.x - e.pos.x, dz = holeState.pos.z - e.pos.z;
+  const l = Math.hypot(dx, dz) || 1;
+  e.tiltAxis = new THREE.Vector3(dz / l, 0, -dx / l);
+  e.fromPos = e.pos.clone();
+}
+function finishSwallow(e) {
+  e.state = 'gone';
+  // 成長: 面積に (size/2)^2.75 × EAT_C を加算（最大径でクランプ）
+  const add = Math.pow(e.size / 2, 2.75) * EAT_C;
+  const maxArea = Math.PI * (HOLE_DMAX / 2) * (HOLE_DMAX / 2);
+  holeState.area = Math.min(maxArea, holeState.area + add);
+  holeState.eaten++;
+  applyHoleScale();
+  if (e.type === 'inst') {
+    for (const p of e.parts) { p.im.setMatrixAt(e.index, _zeroM4); p.im.instanceMatrix.needsUpdate = true; }
+  } else if (e.type === 'car') {
+    e.car.obj.visible = false;
+    e.car.respawnT = 6; // テスト版仕様: 6秒後にマップ端から補充
+  } else if (e.type === 'walker') {
+    e.walker.obj.visible = false;
+    e.walker.dead = true; e.walker.swallowing = false;
+    e.walker.respawnT = 5; // テスト版仕様: 5秒後に歩道ループへ補充
+  } else {
+    e.obj.visible = false;
   }
-  playAction('Idle');
 }
-function playAction(name) {
-  const a = actions[name];
-  if (!a || a === currentAction) return;
-  a.reset().fadeIn(0.15).play();
-  if (currentAction) currentAction.fadeOut(0.15);
-  currentAction = a;
+function updateSwallow(dt) {
+  const hr = holeState.diameter / 2;
+  // 開始判定: 対象の中心が穴の範囲内に入り、サイズが穴の直径以下
+  for (const e of edibles) {
+    if (e.state !== 'idle') continue;
+    if (e.size > holeState.diameter) continue;
+    const dx = e.pos.x - holeState.pos.x, dz = e.pos.z - holeState.pos.z;
+    if (dx * dx + dz * dz <= hr * hr) startSwallow(e);
+  }
+  // 演出: 穴中心へ寄りながら傾き、沈んで縮む
+  for (const e of edibles) {
+    if (e.state !== 'swallowing') continue;
+    e.t += dt;
+    const k = Math.min(1, e.t / e.dur);
+    const o = edibleTransform(e);
+    // 中心への寄り (重い物ほど遅れてついてくる)
+    const pull = 1 - Math.exp(-dt * (e.kind === 'building' || e.kind === 'house' ? 2.2 : 5.5));
+    o.position.x += (holeState.pos.x - o.position.x) * pull;
+    o.position.z += (holeState.pos.z - o.position.z) * pull;
+    // 傾き: 穴側へ倒れ込む
+    const tiltRate = (e.kind === 'building' ? 0.55 : e.kind === 'house' ? 0.8 : 1.6) * dt;
+    _tiltQ.setFromAxisAngle(e.tiltAxis, tiltRate * (0.4 + k));
+    o.quaternion.premultiply(_tiltQ);
+    // 沈み + 終盤で縮小
+    o.position.y -= dt * (0.5 + k * 1.6) * Math.min(2.5, Math.max(0.6, e.size * 0.35));
+    if (k > 0.55) {
+      const s = Math.max(0.001, 1 - (k - 0.55) / 0.45 * 0.85);
+      if (e.type === 'inst') o.scale.setScalar(e.dummyBaseScale * s);
+      else if (e.type === 'obj') o.scale.setScalar(e.baseScale * s);
+      else if (e.type === 'car') o.scale.setScalar(e.car.baseScale * s);
+      else if (e.type === 'walker') o.scale.setScalar(e.walker.baseScale * s);
+    }
+    if (e.type === 'inst') {
+      o.updateMatrix();
+      for (const p of e.parts) {
+        _swM4.multiplyMatrices(o.matrix, p.world);
+        p.im.setMatrixAt(e.index, _swM4);
+        p.im.instanceMatrix.needsUpdate = true;
+      }
+      e.pos.copy(o.position);
+    }
+    if (k >= 1) finishSwallow(e);
+  }
 }
 
-/* ---------- input: virtual joystick + keyboard ---------- */
+/* ---------- input: floating joystick + keyboard ---------- */
+// 確定仕様: 画面のどこを触ってもそこが起点になるフローティングジョイスティック、
+// 全方向アナログ（斜め含む・方向補正なし）、倒し量で速度が変わる。
 const joy = { x: 0, y: 0, mag: 0 };
 {
   const zone = document.getElementById('joy-zone');
   const knob = document.getElementById('joy-knob');
   const base = document.getElementById('joy-base');
   let pid = null, cx = 0, cy = 0;
-  const R = 48;
-  function center() {
-    const r = base.getBoundingClientRect();
-    return [r.left + r.width / 2, r.top + r.height / 2];
-  }
+  const R = 52; // この距離で最大倒し (mag=1)
   zone.addEventListener('pointerdown', e => {
     if (pid !== null) return;
-    pid = e.pointerId; zone.setPointerCapture(pid);
-    [cx, cy] = center(); move(e);
+    pid = e.pointerId;
+    try { zone.setPointerCapture(pid); } catch (_) { /* 合成イベント等では失敗しうる */ }
+    cx = e.clientX; cy = e.clientY; // 触れた場所が起点
+    base.style.left = cx + 'px'; base.style.top = cy + 'px'; base.style.display = 'block';
+    knob.style.left = cx + 'px'; knob.style.top = cy + 'px'; knob.style.display = 'block';
+    move(e);
   });
   function move(e) {
     if (e.pointerId !== pid) return;
-    let dx = e.clientX - cx, dy = e.clientY - cy;
-    const d = Math.hypot(dx, dy);
-    if (d > R) { dx *= R / d; dy *= R / d; }
-    knob.style.transform = `translate(${dx}px, ${dy}px)`;
+    const dx0 = e.clientX - cx, dy0 = e.clientY - cy;
+    const d = Math.hypot(dx0, dy0);
+    const cl = d > R ? R / d : 1;
+    knob.style.left = (cx + dx0 * cl) + 'px';
+    knob.style.top = (cy + dy0 * cl) + 'px';
     const m = Math.min(d, R) / R;
-    if (m < 0.12) { joy.x = joy.y = 0; joy.mag = 0; }
-    else { joy.x = dx / R; joy.y = dy / R; joy.mag = m; }
+    if (m < 0.10) { joy.x = joy.y = 0; joy.mag = 0; }
+    else { joy.x = (dx0 / (d || 1)) * m; joy.y = (dy0 / (d || 1)) * m; joy.mag = m; }
   }
   zone.addEventListener('pointermove', move);
   const end = e => {
     if (e.pointerId !== pid) return;
     pid = null; joy.x = joy.y = 0; joy.mag = 0;
-    knob.style.transform = 'translate(0px, 0px)';
+    base.style.display = 'none'; knob.style.display = 'none';
   };
   zone.addEventListener('pointerup', end);
   zone.addEventListener('pointercancel', end);
@@ -889,12 +1238,7 @@ function inputVector() {
   if (keys.KeyW || keys.ArrowUp) ky -= 1;
   if (keys.KeyS || keys.ArrowDown) ky += 1;
   if (kx || ky) { const l = Math.hypot(kx, ky); x = kx / l; y = ky / l; mag = 1; }
-  if (AUTOTEST) {
-    const t = performance.now() / 1000 % 12;
-    if (t < 4) { x = 0; y = -1; mag = 0.8; }
-    else if (t < 8) { x = 1; y = 0; mag = 1; }
-    else { x = -0.7; y = 0.7; mag = 0.6; }
-  }
+  // AUTOTEST 時は自動運転しない（検証は __setHolePos 等のフックで直接操作する）
   return { x, y, mag };
 }
 
@@ -912,8 +1256,8 @@ function tick() {
   const steps = Math.max(1, Math.ceil(frameDt / (1 / 30)));
   const dt = frameDt / steps;
   for (let i = 0; i < steps; i++) stepFrame(dt);
-  if (player && (frames & 15) === 0)
-    posEl.textContent = `pos: x=${playerState.pos.x.toFixed(1)} z=${playerState.pos.z.toFixed(1)} speed=${playerState.speed.toFixed(1)}`;
+  if (holeGroup && (frames & 15) === 0)
+    posEl.textContent = `pos: x=${holeState.pos.x.toFixed(1)} z=${holeState.pos.z.toFixed(1)} hole: ⌀${holeState.diameter.toFixed(1)}m eaten: ${holeState.eaten}`;
   renderer.render(scene, camera);
   window.__perf.calls = renderer.info.render.calls;
   window.__perf.tris = renderer.info.render.triangles;
@@ -921,6 +1265,11 @@ function tick() {
   if (frames === 30) window.__protoReady = true;
 }
 
+// 検証用: レンダリングを介さずシミュレーションだけを高速に進める
+window.__stepSim = (sec) => {
+  const n = Math.max(0, Math.round(sec / (1 / 30)));
+  for (let i = 0; i < n; i++) stepFrame(1 / 30);
+};
 function stepFrame(dt) {
   simTime += dt;
   const { x, y, mag } = inputVector();
@@ -928,32 +1277,28 @@ function stepFrame(dt) {
   updateTraffic(dt);
   updateWalkers(dt);
 
-  if (player) {
-    const maxSpeed = 5.2;
-    const speed = mag * maxSpeed;
-    playerState.speed = speed;
-    if (mag > 0.01) {
-      const vx = x * speed, vz = y * speed;
-      playerState.pos.x = THREE.MathUtils.clamp(playerState.pos.x + vx * dt, -WORLD.x, WORLD.x);
-      playerState.pos.z = THREE.MathUtils.clamp(playerState.pos.z + vz * dt, -WORLD.z, WORLD.z);
-      const targetAngle = Math.atan2(vx, vz);
-      let diff = targetAngle - playerState.angle;
-      while (diff > Math.PI) diff -= Math.PI * 2;
-      while (diff < -Math.PI) diff += Math.PI * 2;
-      playerState.angle += diff * Math.min(1, dt * 12);
-    }
-    player.position.copy(playerState.pos);
-    player.rotation.y = playerState.angle;
-    if (speed < 0.15) playAction('Idle');
-    else if (speed < 3.1) { playAction('Walking_A'); currentAction.timeScale = 0.7 + speed * 0.25; }
-    else { playAction('Running_A'); currentAction.timeScale = 0.6 + speed * 0.14; }
-    mixer.update(dt);
+  if (holeGroup) {
+    // 穴の移動: 加減速つき。最大速度は大きい穴ほど少し遅くなる
+    const maxSpeed = 6.2 * (1 - 0.28 * growthSmooth);
+    const tvx = x * mag * maxSpeed, tvz = y * mag * maxSpeed;
+    const blend = 1 - Math.exp(-dt * (mag > 0.01 ? 5.5 : 8)); // 離したときは速めに止まる
+    holeState.vel.x += (tvx - holeState.vel.x) * blend;
+    holeState.vel.z += (tvz - holeState.vel.z) * blend;
+    holeState.speed = Math.hypot(holeState.vel.x, holeState.vel.z);
+    holeState.pos.x = THREE.MathUtils.clamp(holeState.pos.x + holeState.vel.x * dt, -WORLD.x, WORLD.x);
+    holeState.pos.z = THREE.MathUtils.clamp(holeState.pos.z + holeState.vel.z * dt, -WORLD.z, WORLD.z);
+    holeGroup.position.copy(holeState.pos);
+
+    updateSwallow(dt);
+
+    // カメラ: 成長度は穴の直径から自動算出し、B→C を補間
+    growthT = THREE.MathUtils.clamp((holeState.diameter - HOLE_D0) / (HOLE_DMAX - HOLE_D0), 0, 1);
     growthSmooth += (growthT - growthSmooth) * (1 - Math.exp(-3 * dt));
     const co = camOffset();
-    camTarget.set(playerState.pos.x, 0, playerState.pos.z);
+    camTarget.set(holeState.pos.x, 0, holeState.pos.z);
     const desired = new THREE.Vector3(camTarget.x, co.height, camTarget.z + co.back);
     camera.position.lerp(desired, 1 - Math.exp(-4 * dt));
-    camera.lookAt(camTarget.x, 1.2, camTarget.z);
+    camera.lookAt(camTarget.x, 0.6, camTarget.z);
     if (TOPVIEW) { camera.position.set(0, 185, 0.01); camera.lookAt(0, 0, 0); }
   }
 }
@@ -968,16 +1313,21 @@ addEventListener('resize', () => {
 (async () => {
   try {
     await buildCity();
-    await buildPlayer();
+    buildHole();
     await buildWalkers();
+    // ?growth= フック: 初期の穴サイズを指定（カメラ検証用に維持）
+    if (Number.isFinite(GROWTH_PARAM)) window.__setGrowthT(GROWTH_PARAM);
+    growthSmooth = growthT = THREE.MathUtils.clamp((holeState.diameter - HOLE_D0) / (HOLE_DMAX - HOLE_D0), 0, 1);
     const co0 = camOffset();
-    camera.position.set(playerState.pos.x, co0.height, playerState.pos.z + co0.back);
-    const el = document.getElementById('loading');
-    el.style.opacity = '0';
-    setTimeout(() => el.remove(), 600);
+    camera.position.set(holeState.pos.x, co0.height, holeState.pos.z + co0.back);
+    DOM.loading.style.opacity = '0';
+    setTimeout(() => DOM.loading.remove(), 600);
+    // ローダー経由の場合はスプラッシュを外す
+    const splash = document.getElementById('gravity-loader-splash');
+    if (splash) splash.remove();
     tick();
   } catch (err) {
-    document.getElementById('loading').textContent = '読み込みエラー: ' + err.message;
+    DOM.loading.textContent = '読み込みエラー: ' + err.message;
     console.error(err);
     window.__protoError = String(err && err.stack || err);
   }
