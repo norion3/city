@@ -32,6 +32,9 @@
 // ピット内壁の非貫通 (S28)。
 // v15.2 追加: 沈降の穴支持ゲート (S29) — 落下開始後に穴が離れたら
 // 沈降が止まって物が地面に残り、穴が戻れば続きから沈む。
+// v15.3 追加: 高速通過→離脱→再接近 (S30) — v15.2 のゲート+静置
+// リフトが保持した隠れ進行 (vertSink/vertVel) が再接近で一気に
+// 完走し「吸い込まれずに勝手に消える」回帰の防止。
 // 各シナリオは数値計測 + 機械判定。
 // 結果は window.__harness.results に入り、画面にも表示される。
 // ============================================================
@@ -968,6 +971,98 @@ let s7target = null;
     detail = `(a)縦落ち[${propA.key}] ${fmt(a)} / (b)vertTip[${houseB.key}] ${fmt(b)} 傾き残=${b.tiltAway.toFixed(2)}rad / (c)B2[${houseC.key}] ${fmt(c)}`;
   } catch (err) { detail = '例外: ' + err.message; }
   record('S29', '穴が離れたら沈降が止まって地面に残り、戻れば続きから沈む (3経路)', ok ? 'PASS' : 'FAIL', detail);
+}
+
+// ---- S30 (v15.3): 高速通過 → 離脱 → 再接近で勝手に消えない ----
+// ユーザーの実機手順そのまま: (i) 穴が高速 (9.3m/s) で物の中心を
+// 通り過ぎる — 物は落ち切らない。(ii) 穴が離れている間、物は残る。
+// (iii) 後で穴が同じ場所へ戻る — このとき「見える沈降を通常の
+// 時間かけて」落ちること。v15.2 では支持ゲートの到達範囲内で
+// 進行した vertSink/vertVel が静置リフトに隠れて保持され、再接近
+// の瞬間に残りが完走した (実測: 小物で保持 vertSink 1.73m・
+// vertVel 11.9m/s、穴が 3.8m 手前に来た時点で残り 5.7m が
+// 0.27 秒で沈んで消滅)。v15.3 では支持喪失が続いた時点で隠れ
+// 進行を精算するため、離脱後の速度は開始速度へ戻り、再接近時は
+// 縁が届いてから通常の重力で沈む
+{
+  let ok = false, detail = '';
+  try {
+    const fpNear = (key, x, z) => (G().__fallProbe() || [])
+      .find(p => p.key === key && Math.abs(p.x - x) < 0.6 && Math.abs(p.z - z) < 0.6);
+    // (a) 帯1縦落ちの小物 (木): ユーザー手順どおり穴を動かして通す
+    const tg = findEdible(e => e.kind === 'prop' && e.height >= 3 && Math.abs(e.x) <= 100 && Math.abs(e.z) <= 100
+      && (() => { const f = fpOf(e.key, e.x, e.z); return f && f.fpW >= 2.3 && f.fpW <= 2.6; })(), 'S30 prop');
+    reset();
+    const D = 4, step = 1 / 30;
+    G().__setHoleDiameter(D);
+    let hx = tg.x - 20;
+    G().__setHolePos(hx, tg.z);
+    while (hx < tg.x + 20) { // (i) 高速通過
+      hx = Math.min(tg.x + 20, hx + 9.3 * step);
+      G().__setHolePos(hx, tg.z); G().__stepSim(step);
+    }
+    const stPass = stateNear(tg.key, tg.x, tg.z);
+    const notGonePass = !!stPass && stPass.state !== 'gone';
+    G().__setHolePos(120, 120); // (ii) 離脱 4 秒
+    for (let t = 0; t < 4; t += step) G().__stepSim(step);
+    const stAway = stateNear(tg.key, tg.x, tg.z);
+    const fpAway = fpNear(tg.key, tg.x, tg.z);
+    const velAway = fpAway && fpAway.vertPhase === 'drop' ? fpAway.vertVel : 0;
+    // (iii) 再接近 (4.5m/s)。支持が戻ってからの所要時間と、
+    // 穴中心が 3m まで来た時点の沈下率を測る
+    hx = tg.x - 20;
+    G().__setHolePos(hx, tg.z);
+    let t = 0, supT = null, goneT = null, sinkAt3m = null, sinkTotalA = 0;
+    while (t < 12) {
+      hx = Math.min(tg.x, hx + 4.5 * step);
+      G().__setHolePos(hx, tg.z); G().__stepSim(step); t += step;
+      const st = stateNear(tg.key, tg.x, tg.z);
+      if (st && st.state === 'gone') { goneT = t; break; }
+      const fp = fpNear(tg.key, tg.x, tg.z);
+      if (fp) {
+        if (supT === null && fp.sup) { supT = t; sinkTotalA = fp.sinkTotal; }
+        if (sinkAt3m === null && Math.abs(hx - tg.x) <= 3.0) sinkAt3m = fp.vertSink;
+      }
+      if (hx >= tg.x && t > 6) break;
+    }
+    const durA = (goneT !== null && supT !== null) ? goneT - supT : null;
+    const ratio3m = (sinkAt3m !== null && sinkTotalA > 0) ? sinkAt3m / sinkTotalA : null;
+    const okA = notGonePass && !!stAway && stAway.state !== 'gone'
+      && velAway <= 2.0 // 離脱後に速度が保持されていない (v15.2: 11.9)
+      && durA !== null && durA >= 0.35 // 支持復帰→消滅 (v15.2: 0.27)
+      && ratio3m !== null && ratio3m <= 0.45; // 穴が 3m 手前で沈み切っていない (v15.2: 0.65)
+    // (b) 家の vertTip: 傾き半ばまで進めてから離し、戻す。傾きは
+    // 残り、沈降時計だけが精算されるため、再開後は通常の時間を
+    // かけて倒れて落ちる (S29b の生存確認に所要時間を加えたもの)
+    const houseB = findEdible(e => e.kind === 'house', 'S30 house');
+    reset();
+    const DB = +(houseB.fpL * 1.1).toFixed(2);
+    G().__setHoleDiameter(DB); G().__setHolePos(houseB.x, houseB.z);
+    let metB = false;
+    for (let tt = 0; tt < 15 && !metB; tt += step) {
+      G().__stepSim(step);
+      const fp = fpNear(houseB.key, houseB.x, houseB.z);
+      if (fp && fp.vertPhase === 'tip' && fp.phaseT >= 0.6) metB = true;
+    }
+    G().__setHolePos(120, 120);
+    for (let tt = 0; tt < 4; tt += step) G().__stepSim(step);
+    const fpAwayB = fpNear(houseB.key, houseB.x, houseB.z);
+    const stAwayB = stateNear(houseB.key, houseB.x, houseB.z);
+    const hiddenB = fpAwayB ? fpAwayB.vertSink - fpAwayB.restLift : 99;
+    G().__setHoleDiameter(DB); G().__setHolePos(houseB.x, houseB.z);
+    let durB = null;
+    for (let tt = 0; tt < 10; tt += step) {
+      G().__stepSim(step);
+      const st = stateNear(houseB.key, houseB.x, houseB.z);
+      if (st && st.state === 'gone') { durB = tt; break; }
+    }
+    const okB = metB && !!stAwayB && stAwayB.state !== 'gone' && hiddenB <= 0.6
+      && stAwayB.tilt > 0.1 // 傾き (見えている姿勢) は残る
+      && durB !== null && durB >= 1.0; // 沈降時計が巻き戻り通常時間で落ちる
+    ok = okA && okB;
+    detail = `(a)縦落ち[${tg.key}] 通過後=${stPass ? stPass.state : '?'} 離脱後=${stAway ? stAway.state : '?'} 保持速度=${velAway.toFixed(2)}m/s 再接近: 支持復帰→消滅=${durA !== null ? durA.toFixed(2) : '-'}秒 3m手前の沈下率=${ratio3m !== null ? (ratio3m * 100).toFixed(0) : '-'}% / (b)vertTip[${houseB.key}] 到達=${metB} 離脱後の隠れ沈下=${hiddenB.toFixed(2)}m 傾き残=${stAwayB ? stAwayB.tilt.toFixed(2) : '-'}rad 復帰後消滅まで=${durB !== null ? durB.toFixed(2) : '-'}秒`;
+  } catch (err) { detail = '例外: ' + err.message; }
+  record('S30', '高速通過→離脱→再接近で勝手に消えず、通常の時間で沈む (縦落ち/vertTip)', ok ? 'PASS' : 'FAIL', detail);
 }
 
 const fails = results.filter(r => r.status === 'FAIL').length;
