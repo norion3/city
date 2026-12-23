@@ -79,7 +79,15 @@ const hash2 = (a, b) => { const v = Math.sin(a * 127.1 + b * 311.7) * 43758.5453
 /* ---------- DOM self-generation (ローダー対応) ---------- */
 // v11: 手動ズーム (くねくね式の二層構造: 成長連動の自動距離 × 手動倍率)。
 // 状態は ensureDom (ボタン生成) より前に宣言する (TDZ 回避)
-const ZOOM_MIN = 0.4, ZOOM_MAX = 1.6, ZOOM_STEP = 0.12;
+// v12: ズームアウト側を拡張 (実機要望「全体が見えるように、綺麗な
+// 街並みを見せたい」)。ただし全町が見える距離までは行かない (ユーザー
+// 指示: 処理負荷的にやりすぎない、程よいところで止める)。下限 0.30 は
+// 実測で選定 (D=8・市場側視点。ドローコール/三角形数): 0.40→763calls/
+// 1.24M tris、0.34→968/1.32M、0.30→1064/1.37M、0.26→1132/1.39M。
+// 0.30 で視界は約190mに広がり街並みとして成立し、負荷増も +39%/+10%
+// に収まる。0.26 以先は構図の伸びが鈍る割にコール増が続くため止めた。
+// 距離の絶対上限は 300m にクランプ。刻みは 0.12→0.14 (タップ数抑制)
+const ZOOM_MIN = 0.30, ZOOM_MAX = 1.6, ZOOM_STEP = 0.14;
 let zoomTarget = 1, zoomSmooth = 1, camSnapPending = false;
 
 // gravity_loader.html 経由の dynamic import では index.html 側の DOM が存在しない
@@ -165,7 +173,16 @@ function ensureDom() {
   mkBtn('btn-zoom-out', '<path d="M5 12h14"/>', {
     right: 'calc(16px + env(safe-area-inset-right))', bottom: 'calc(18px + env(safe-area-inset-bottom))',
   });
+  // v12: 左下にボタン群を集約 (くねくねの配置の考え方: 左下に機能ボタン、
+  // 右側はズーム)。下から メニュー / 音量 / リセット の縦並び。
+  // メニューは今回ボタンだけ (シートの中身は後段フェーズ)
   mkBtn('btn-reset', '<polyline points="2.5 4.5 2.5 10 8 10"/><path d="M4.6 15.5a8.5 8.5 0 1 0 2-8.9L2.5 10"/>', {
+    left: 'calc(16px + env(safe-area-inset-left))', bottom: 'calc(138px + env(safe-area-inset-bottom))',
+  });
+  mkBtn('btn-volume', '<path d="M11 5 6.5 9H3v6h3.5L11 19z"/><path d="M15 9.5a4 4 0 0 1 0 5"/><path d="M17.5 7a7.5 7.5 0 0 1 0 10"/>', {
+    left: 'calc(16px + env(safe-area-inset-left))', bottom: 'calc(78px + env(safe-area-inset-bottom))',
+  });
+  mkBtn('btn-menu', '<path d="M4 7h16M4 12h16M4 17h16"/>', {
     left: 'calc(16px + env(safe-area-inset-left))', bottom: 'calc(18px + env(safe-area-inset-bottom))',
   });
   // ローディングは文字なし（スピナーのみ）
@@ -234,7 +251,7 @@ function camOffset() {
   const bFrac = Math.sqrt(Math.max(0.05, 1 - hFrac * hFrac));
   // v11: 手動ズームは自動距離 (camDistSmooth) へ割算で重ねる二層構造。
   // 倍率 1.6 でかなり寄り、0.4 で広く見渡せる。距離は 13〜150m に制限
-  const dist = THREE.MathUtils.clamp(camDistSmooth / zoomSmooth, 13, 150);
+  const dist = THREE.MathUtils.clamp(camDistSmooth / zoomSmooth, 13, 300); // v12: ズームアウト拡張に合わせ上限を拡大
   return { height: dist * hFrac, back: dist * bFrac };
 }
 
@@ -2093,22 +2110,29 @@ function buildHole() {
   // なり、沈み始めた物が「暗闇へ吸われて消える」見え方の一因だった。
   // 内壁の上部がグラデーションとして見えることで、物が「穴の中へ沈んで
   // いく」奥行きを知覚できるようにする (底は真っ黒のまま)
-  const wallGeo = new THREE.CylinderGeometry(0.96, 0.70, 1, 48, 1, true);
+  // v12: 深さ表現の作り直し。実機で「すぐ黒くなって深さが感じられない」
+  // と再指摘。本家の実プレイ録画では、物は穴の中でも元の明るさを保った
+  // まま実距離を沈んでいき、深くなるにつれて小さく・暗くなって消える。
+  // 浅いピット+底面での遮蔽+高さ比フェードではその過程が潰れていた。
+  // 対策: ピットを深くし (applyHoleScale)、内壁は複数段の頂点色で
+  // 「縁の明るい帯→緩やかな減衰→深部の黒」の長いグラデーションにする。
+  // 下端半径も 0.70→0.78 に広げ、カメラから見える内壁の面積を増やす
+  const wallGeo = new THREE.CylinderGeometry(0.96, 0.78, 1, 48, 6, true);
   wallGeo.translate(0, -0.5, 0);
   {
     const posA = wallGeo.attributes.position;
     const colors = [];
-    const topC = new THREE.Color(0x46506a), botC = new THREE.Color(0x000000), tmpC = new THREE.Color();
+    const topC = new THREE.Color(0x5b6a8c), botC = new THREE.Color(0x000000), tmpC = new THREE.Color();
     for (let i = 0; i < posA.count; i++) {
       const t = THREE.MathUtils.clamp(-posA.getY(i), 0, 1); // 0=上端, 1=下端
-      tmpC.copy(topC).lerp(botC, Math.pow(t, 1.15)); // v10: 上部は緩やかに、深部で黒へ
+      tmpC.copy(topC).lerp(botC, Math.pow(t, 1.6)); // v12: 上部は明るく保ち、深部で黒へ
       colors.push(tmpC.r, tmpC.g, tmpC.b);
     }
     wallGeo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
   }
   pitWall = new THREE.Mesh(wallGeo,
     new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide }));
-  pitBottom = new THREE.Mesh(new THREE.CircleGeometry(0.70, 48),
+  pitBottom = new THREE.Mesh(new THREE.CircleGeometry(0.78, 48),
     new THREE.MeshBasicMaterial({ color: 0x000000 }));
   pitBottom.rotation.x = -Math.PI / 2; pitBottom.position.y = -1;
   // コンタクトシャドウ: 穴の周囲の地面へ柔らかい落ち影を敷き、明るい芝生や
@@ -2147,12 +2171,16 @@ function buildHole() {
   window.__holeGroup = holeGroup;
   applyHoleScale();
 }
+// v12: ピットの深さ。v11 までは D×0.55 (最大 8.5m) で、物が底面に
+// 遮られて消えるのが早く「深さ」が読めなかった。係数を上げて深い縦穴に
+// し、物の沈下距離と暗転もこの深さに連動させる (startSwallow/fadeBySink)
+function pitDepthFor(d) { return THREE.MathUtils.clamp(d * 0.85, 2.2, 13); }
 function applyHoleScale() {
   // Y は拡縮しない（層の高さが直径で変わると、小さい穴が道路上面の下に
   // 埋もれて見えなくなるため）。拡縮には表示直径 (displayD) を使う
   if (holeGroup) holeGroup.scale.set(holeState.displayD / 2, 1, holeState.displayD / 2);
   // ピットの深さは穴の大きさに比例 (本家式)。開口カット半径も連動させる
-  const depth = THREE.MathUtils.clamp(holeState.displayD * 0.55, 1.4, 8.5);
+  const depth = pitDepthFor(holeState.displayD);
   if (pitWall) { pitWall.scale.y = depth; pitBottom.position.y = -depth; }
   HOLE_CUT.radius.value = holeState.displayD / 2 * 0.97;
 }
@@ -2197,6 +2225,7 @@ window.__ediblesDebug = () => edibles
 // 音量 UI は作らない (画面に文字を出さない方針)。例外は全て握り潰し、
 // 音が出ない環境でもゲームは止めない
 let AC = null, sfxMaster = null, sfxSamples = null;
+let sfxMuted = false; // v12: 音量ボタンで切り替えるミュート状態
 function sfxUnlock() {
   try {
     if (AC) { if (AC.state === 'suspended') AC.resume(); return; }
@@ -2206,40 +2235,68 @@ function sfxUnlock() {
     const comp = AC.createDynamicsCompressor();
     comp.threshold.value = -20; comp.knee.value = 18; comp.ratio.value = 10;
     comp.attack.value = 0.002; comp.release.value = 0.18;
-    sfxMaster = AC.createGain(); sfxMaster.gain.value = 0.5; // 全体は控えめ
+    sfxMaster = AC.createGain(); sfxMaster.gain.value = sfxMuted ? 0 : 0.5; // 全体は控えめ
     sfxMaster.connect(comp); comp.connect(AC.destination);
     sfxLoadSamples(); // 非同期読込。失敗してもフォールバックで鳴る
   } catch (_) { AC = null; }
 }
 // 落下サンプル (.b64 テキストで同梱し、モデルと同じ方式で復元する)
-const SFX_FILES = ['assets/audio/drop-soft-0.ogg', 'assets/audio/drop-soft-1.ogg'];
+const SFX_POP_FILES = ['assets/audio/drop-pop-0.ogg', 'assets/audio/drop-pop-1.ogg'];
+const SFX_SUB_FILES = ['assets/audio/drop-soft-0.ogg', 'assets/audio/drop-soft-1.ogg'];
+async function sfxLoadGroup(files) {
+  const bufs = [];
+  for (const p of files) {
+    const res = await fetch(p + '.b64');
+    if (!res.ok) return bufs;
+    const b64 = (await res.text()).trim();
+    const bytes = new Uint8Array(Math.floor(b64.length * 3 / 4));
+    let off = 0; const CH = 1 << 20;
+    for (let i = 0; i < b64.length; i += CH) {
+      const bin = atob(b64.slice(i, i + CH));
+      bytes.set(Uint8Array.from(bin, c => c.charCodeAt(0)), off);
+      off += bin.length;
+    }
+    bufs.push(await AC.decodeAudioData(bytes.buffer.slice(0, off)));
+  }
+  return bufs;
+}
 async function sfxLoadSamples() {
   try {
-    const bufs = [];
-    for (const p of SFX_FILES) {
-      const res = await fetch(p + '.b64');
-      if (!res.ok) return;
-      const b64 = (await res.text()).trim();
-      const bytes = new Uint8Array(Math.floor(b64.length * 3 / 4));
-      let off = 0; const CH = 1 << 20;
-      for (let i = 0; i < b64.length; i += CH) {
-        const bin = atob(b64.slice(i, i + CH));
-        bytes.set(Uint8Array.from(bin, c => c.charCodeAt(0)), off);
-        off += bin.length;
-      }
-      bufs.push(await AC.decodeAudioData(bytes.buffer.slice(0, off)));
-    }
-    if (bufs.length) sfxSamples = bufs;
+    const [pop, sub] = await Promise.all([sfxLoadGroup(SFX_POP_FILES), sfxLoadGroup(SFX_SUB_FILES)]);
+    if (pop.length || sub.length) sfxSamples = { pop, sub };
   } catch (_) { /* 読めなければフォールバックのまま */ }
 }
-// v11: kind ごとの [playbackRate, 音量]。サンプル自体が重心 ~100Hz の
-// 柔らかい重低音 (0.53/0.57s) なので、rate で「重さ」だけを変える:
-// 小物は速く (=短く軽く)、建物は遅く (=低く重く)。音量も全体に控えめ
-const DROP_PARAM = {
-  prop: [1.5, 0.16], mid: [1.3, 0.20], car: [1.1, 0.26],
-  house: [0.95, 0.32], building: [0.8, 0.38],
+window.__sfxDebug = () => ({
+  ac: AC ? AC.state : null,
+  pop: sfxSamples ? sfxSamples.pop.map(b => +b.duration.toFixed(2)) : null,
+  sub: sfxSamples ? sfxSamples.sub.map(b => +b.duration.toFixed(2)) : null,
+});
+// v12: 音の作り直し。v11 の重低音単体 (スペクトル重心 ~95Hz) は実機で
+// 「低すぎて違和感、爽快感が足りない」と指摘。候補を複数ダウンロード
+// して重心を実測比較した (Kenney Impact Sounds の soft medium も
+// ~100Hz で同水準、OGA の bubble/slime 系は 1750〜4400Hz で甲高い側)。
+// 採用は Kenney Interface Sounds の drop_002/drop_003 (重心 780/715Hz、
+// 0.19s の短い丸い音) を本体 (pop) にし、大きさは playbackRate でだけ
+// 変える (小物は速く軽く、建物は遅く低く)。v11 の重低音は「重さ」の層
+// (sub) として車以上に薄く重ねる。ピッチラダーは付けない (v10 の反省)。
+// 判断軸はユーザー原則: 落ちる爽快感と「もっと吸い込みたい」を後押し
+// する音。音量は控えめを維持
+const POP_PARAM = {
+  prop: [1.22, 0.20], mid: [1.08, 0.24], car: [0.95, 0.27],
+  house: [0.85, 0.30], building: [0.72, 0.33],
+};
+const SUB_PARAM = { // [rate, 音量]。prop/mid には重ねない
+  car: [0.9, 0.10], house: [0.85, 0.16], building: [0.75, 0.22],
 };
 let sfxLastDropT = 0, sfxActiveDrops = 0, sfxVariant = 0;
+function sfxPlay(buf, rate, vol, now) {
+  const src = AC.createBufferSource();
+  src.buffer = buf;
+  src.playbackRate.value = rate;
+  const g = AC.createGain(); g.gain.value = vol;
+  src.connect(g); g.connect(sfxMaster);
+  src.start(now);
+}
 function sfxDrop(e) {
   try {
     if (!AC || AC.state !== 'running') return;
@@ -2247,33 +2304,48 @@ function sfxDrop(e) {
     if (now - sfxLastDropT < 0.06) return; // 間引き: 連続落下で煩くしない
     if (sfxActiveDrops >= 4) return;       // 同時発音数の上限
     sfxLastDropT = now; sfxActiveDrops++;
-    const [rate, vol] = DROP_PARAM[e.kind] || DROP_PARAM.mid;
+    const [rate, vol] = POP_PARAM[e.kind] || POP_PARAM.mid;
     // 同種内でも大きい物ほど低く (控えめな範囲で)。連続しても上がらない
     const sizeMul = THREE.MathUtils.clamp(Math.pow(5 / Math.max(e.size, 1.2), 0.25), 0.85, 1.12);
     const detune = 1 + (Math.random() * 0.04 - 0.02); // ±2% のばらつきのみ
-    if (sfxSamples && sfxSamples.length) {
-      const src = AC.createBufferSource();
-      src.buffer = sfxSamples[sfxVariant++ % sfxSamples.length]; // 2種を交互に
-      src.playbackRate.value = rate * sizeMul * detune;
-      const g = AC.createGain(); g.gain.value = vol;
-      src.connect(g); g.connect(sfxMaster);
-      src.start(now);
+    if (sfxSamples && sfxSamples.pop.length) {
+      sfxPlay(sfxSamples.pop[sfxVariant++ % sfxSamples.pop.length],
+        rate * sizeMul * detune, vol, now);
+      const sub = SUB_PARAM[e.kind];
+      if (sub && sfxSamples.sub.length) {
+        sfxPlay(sfxSamples.sub[sfxVariant % sfxSamples.sub.length],
+          sub[0] * sizeMul, sub[1], now);
+      }
       setTimeout(() => { sfxActiveDrops = Math.max(0, sfxActiveDrops - 1); }, 500);
     } else {
-      // フォールバック: 低域サインの短い減衰 (130Hz 帯→半分へ)
-      const f0 = 130 * rate * sizeMul;
+      // フォールバック: 中音域の柔らかいブリップ (320Hz 帯→半分弱へ)
+      const f0 = 320 * rate * sizeMul;
       const osc = AC.createOscillator(); osc.type = 'sine';
       osc.frequency.setValueAtTime(f0, now);
-      osc.frequency.exponentialRampToValueAtTime(f0 * 0.5, now + 0.16);
+      osc.frequency.exponentialRampToValueAtTime(f0 * 0.45, now + 0.13);
       const g = AC.createGain();
       g.gain.setValueAtTime(0, now);
       g.gain.linearRampToValueAtTime(vol * 0.8, now + 0.01);
-      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.19);
       osc.connect(g); g.connect(sfxMaster);
-      osc.start(now); osc.stop(now + 0.25);
+      osc.start(now); osc.stop(now + 0.22);
       setTimeout(() => { sfxActiveDrops = Math.max(0, sfxActiveDrops - 1); }, 300);
     }
   } catch (_) { /* 音が出なくてもゲームは続行 */ }
+}
+// v12: 倒れた物が着地する音。pop を低く＋sub の層で「ドサッ」とさせる
+let sfxLastToppleT = 0;
+function sfxTopple(e) {
+  try {
+    if (!AC || AC.state !== 'running') return;
+    const now = AC.currentTime;
+    if (now - sfxLastToppleT < 0.1) return;
+    sfxLastToppleT = now;
+    if (sfxSamples && sfxSamples.pop.length) {
+      sfxPlay(sfxSamples.pop[sfxVariant++ % sfxSamples.pop.length], 0.62, 0.20, now);
+      if (sfxSamples.sub.length) sfxPlay(sfxSamples.sub[0], 0.8, 0.16, now);
+    }
+  } catch (_) { /* 同上 */ }
 }
 // 成長の小さな確認音: 直径が 2m 刻みの節目を越えたときだけ、控えめに
 let sfxGrowthStage = 0, sfxLastBlipT = 0;
@@ -2287,11 +2359,11 @@ function sfxGrowthCheck() {
     if (now - sfxLastBlipT < 0.15) return;
     sfxLastBlipT = now;
     const osc = AC.createOscillator(); osc.type = 'sine';
-    osc.frequency.setValueAtTime(170, now); // v11: 甲高さを避け低めに
-    osc.frequency.exponentialRampToValueAtTime(230, now + 0.09);
+    osc.frequency.setValueAtTime(260, now); // v12: 本体の pop と帯域を揃え少し持ち上げる
+    osc.frequency.exponentialRampToValueAtTime(340, now + 0.09);
     const g = AC.createGain();
     g.gain.setValueAtTime(0, now);
-    g.gain.linearRampToValueAtTime(0.03, now + 0.015);
+    g.gain.linearRampToValueAtTime(0.04, now + 0.015);
     g.gain.exponentialRampToValueAtTime(0.0001, now + 0.14);
     osc.connect(g); g.connect(sfxMaster);
     osc.start(now); osc.stop(now + 0.16);
@@ -2396,6 +2468,9 @@ function aimSwallow(e) {
     // 持ち上がり、頭側は弧を描いて開口内へ落ち込む
     const u = _bpV.set(1, 0, 0).applyQuaternion(e.fromQuat); u.y = 0;
     if (u.lengthSq() < 1e-6) u.set(dx / l, 0, dz / l); else u.normalize();
+    // v12: 倒れた物は、横たわった長軸 (倒れた向き) がそのまま長軸になる。
+    // ローカル X 軸ではなく「穴→物」の向きを尾側として使う
+    if (e.toppled) u.set(e.fromPos.x - holeState.pos.x, 0, e.fromPos.z - holeState.pos.z).normalize();
     // u を「穴中心→対象中心」(尾側) の向きに揃える
     if (u.x * -dx + u.z * -dz < 0) u.negate();
     e.pivot.set(holeState.pos.x + u.x * hr, e.fromY, holeState.pos.z + u.z * hr);
@@ -2470,8 +2545,15 @@ function startSwallow(e, catchMode = false) {
   computeBasePts(e); // v11: 静止姿勢のうちに接地輪郭を実測する
   if (!e.tiltAxis) { e.tiltAxis = new THREE.Vector3(); e.pivot = new THREE.Vector3(); e.slideDir = new THREE.Vector3(); }
   aimSwallow(e);
-  // 沈下量: 物の高さ分＋余裕（上端が地面の下に隠れるまで）
-  e.sinkTotal = e.height + (SINK_MARGIN[e.kind] ?? 0.4);
+  // v12: 沈下量は「物の高さ分＋余裕」だけでは足りない。本家の録画では物は
+  // 地面の下へ実距離を落ち続け、深さに応じて暗く・小さく見えて消える。
+  // ピットの深さに連動した追加の落下距離を付け、上端が fadeDepth まで
+  // 沈んだ時点で暗転がほぼ完了し、その直後に消去する。倒れた物は横倒しの
+  // 垂直寸法 (toppleVert) を高さとして使う
+  e.vertH = e.toppled ? (e.toppleVert || e.size) : e.height;
+  const margin = SINK_MARGIN[e.kind] ?? 0.4;
+  e.fadeDepth = THREE.MathUtils.clamp(pitDepthFor(holeState.displayD) * 0.8, 1.2, 10);
+  e.sinkTotal = e.vertH + margin + Math.max(0, e.fadeDepth + 0.35 - margin);
   // v10: B2 落下時間の見込み (穴追従ドラッグの正規化に使う。実際の落下
   // パラメータは B2 開始時に確定した支点で再計算する)
   {
@@ -2572,12 +2654,16 @@ function applyDepthFade(e, bright) {
     }
   });
 }
-// 沈下量 sink (m) からフェード率を求める: 物の高さの 55% が沈むまでは
-// 明るさ 1 を保ち、消去時点 (sink = 高さ + 余裕) で 0.15 まで落とす
+// 沈下量 sink (m) からフェード率を求める。
+// v12: 高さ比ベースをやめ、「上端が地面から何 m 下か」という絶対深さで
+// 暗くする。本家の録画でも、物は穴の中に入っても しばらく元の明るさを
+// 保ち、深くなるにつれて暗くなる。上端が 0.3m 沈むまでは明るさ 1、
+// fadeDepth (ピット深さ連動) でほぼ真っ暗 (0.04) になる
 function fadeBySink(e, sink) {
+  const topDepth = sink - (e.vertH ?? e.height);
   const f = THREE.MathUtils.clamp(
-    (sink - e.height * 0.55) / (e.height * 0.45 + (SINK_MARGIN[e.kind] ?? 0.4)), 0, 1);
-  applyDepthFade(e, 1 - 0.85 * f);
+    (topDepth - 0.3) / Math.max(0.6, (e.fadeDepth ?? 2) - 0.3), 0, 1);
+  applyDepthFade(e, 1 - 0.96 * f);
 }
 /* ---------- v11: 縁すり抜け対策 (支持率ゲート + 引っかかり帯) ---------- */
 // 実機指摘: 穴より少し大きい物や縁にまたがった物が、穴の縁をすり抜けて
@@ -2711,6 +2797,9 @@ window.__penProbe = () => edibles
     held: !!e.held, catch: !!e.catchMode,
     tiltMax: +(e.tiltMax || 0).toFixed(2), pivotDist: +(e.pivotDist || 0).toFixed(2),
     extraTilt: +(e.dropExtraTilt || 0).toFixed(2), phase: e.dropStarted ? 'B2' : (e.t > (e.hangDur || 0) ? 'B1' : 'A'),
+    dropV0: +(e.dropV0 || 0).toFixed(2), dropDur: +(e.dropDur || 0).toFixed(2),
+    peakSink: e.dropStarted ? +((e.dropV0 || 0) + 60 * (e.dropDur || 0)).toFixed(1) : 0,
+    sinkTotal: +(e.sinkTotal || 0).toFixed(2), toppled: !!e.toppled,
   }));
 // 検証用: 接地輪郭点 (現在姿勢でのワールド座標) と静止時食い込み量
 window.__basePtsDebug = (key) => {
@@ -2728,6 +2817,148 @@ window.__basePtsDebug = (key) => {
     }),
   };
 };
+
+/* ---------- v12: フットプリント実測と「倒れて残る」挙動 ---------- */
+// 実機指摘: 屋台・テーブルセット・信号機のように「見た目は穴より大きい
+// のに吸われる」ケースがある。原因は EDIBLE_DEFS の size が代表寸法で、
+// 日よけや張り出し部を含む実際の見た目の広がりより小さく見積もられて
+// v12: 見た目のフットプリント実測。computeBasePts のハルは「全頂点の
+// XZ 投影の外形」なので、高さのある部分 (屋台の庇、信号機のアーム、
+// タンクの胴体) の広がりも含む。その外形の軸ごとの広がりを測る:
+// fpW = 狭い方の軸 (穴を通れるかの判定)、fpL = 広い方の軸。
+// EDIBLE_DEFS の size は代表値で、見た目の広がりを過小評価していた
+// (実測: 信号機 size 0.64 に対しアーム込みの広がりは約2m超)
+function measureFootprint(e) {
+  if (e.fpStandW !== undefined) {
+    if (!e.toppled) { e.fpW = e.fpStandW; e.fpL = e.fpStandL; }
+    return;
+  }
+  const pts = computeBasePts(e);
+  let mnx = 1e9, mxx = -1e9, mnz = 1e9, mxz = -1e9;
+  for (const p of pts) {
+    if (p.x < mnx) mnx = p.x; if (p.x > mxx) mxx = p.x;
+    if (p.z < mnz) mnz = p.z; if (p.z > mxz) mxz = p.z;
+  }
+  // ハルはモデルローカル座標。モデルごとにルートのスケールが違う
+  // (実測: 家 6.8m がローカル 1.03、ホテル 15.2m がローカル 1.9) ため、
+  // 変換行列の列ベクトル長でワールド寸法へ直してから使う
+  const o = edibleTransform(e);
+  if (e.type === 'inst') o.updateMatrix(); else o.updateMatrixWorld(true);
+  const m = (e.type === 'inst' ? o.matrix : o.matrixWorld).elements;
+  const sx = Math.hypot(m[0], m[1], m[2]) || 1;
+  const sz = Math.hypot(m[8], m[9], m[10]) || 1;
+  const ex = (mxx - mnx) * sx, ez = (mxz - mnz) * sz;
+  if (!(ex > 0.01) || !(ez > 0.01)) { e.fpStandW = e.size; e.fpStandL = e.len || e.size; }
+  else { e.fpStandW = Math.min(ex, ez); e.fpStandL = Math.max(ex, ez); }
+  e.fpW = e.fpStandW; e.fpL = e.fpStandL;
+}
+window.__edibleProbe = (key) => edibles
+  .filter(e => !key || e.key === key)
+  .map(e => ({
+    key: e.key, state: e.state, wobbleT: +(e.wobbleT || 0).toFixed(2),
+    wobbling: !!e.wobbling, toppled: !!e.toppled, held: !!e.held,
+    fpW: e.fpW ? +e.fpW.toFixed(2) : null, x: +e.pos.x.toFixed(1), z: +e.pos.z.toFixed(1),
+  }));
+window.__footprintDebug = (key) => edibles
+  .filter(e => e.state === 'idle' && (!key || e.key === key))
+  .slice(0, 12)
+  .map(e => {
+    measureFootprint(e);
+    return {
+      key: e.key, defSize: +e.size.toFixed(2), defLen: +e.len.toFixed(2),
+      fpW: +e.fpW.toFixed(2), fpL: +e.fpL.toFixed(2),
+      height: +e.height.toFixed(2), kind: e.kind, toppled: !!e.toppled,
+      x: +e.pos.x.toFixed(1), z: +e.pos.z.toFixed(1),
+    };
+  });
+// 穴方向へのフットプリントの広がり (接地輪郭の射影幅)。倒れ可否
+// (重心が支点を越えられるか) と、倒れた後の垂直寸法の算定に使う
+function tipExtentTowardHole(e) {
+  if (!e.basePts || !e.basePts.length) return Math.max(e.fpW || e.size, e.fpL || e.len);
+  const o = edibleTransform(e);
+  if (e.type === 'inst') o.updateMatrix(); else o.updateMatrixWorld(true);
+  const dx = holeState.pos.x - e.pos.x, dz = holeState.pos.z - e.pos.z;
+  const l = Math.hypot(dx, dz) || 1, ux = dx / l, uz = dz / l;
+  let mn = 1e9, mx = -1e9;
+  for (const p of e.basePts) {
+    if (e.type === 'inst') _bpV.copy(p).applyMatrix4(o.matrix);
+    else _bpV.copy(p).applyMatrix4(o.matrixWorld);
+    const s = _bpV.x * ux + _bpV.z * uz;
+    if (s < mn) mn = s; if (s > mx) mx = s;
+  }
+  return mx > mn ? mx - mn : (e.fpL || e.len);
+}
+// 倒れるアニメーションの開始。可否は updateSwallow の揺れ接触側で判定し、
+// ここでは開始時の姿勢・支点・軸を固定する。支点は穴側の接地端、
+// 回転は穴方向へ倒れる向き (落下の tiltAxis と同符号)
+const TOPPLE_TIME = 1.5; // 揺れ接触がこの秒数続いたら倒れる
+function startTopple(e, standPos, standQuat) {
+  const o = edibleTransform(e);
+  e.state = 'toppling';
+  e.t = 0;
+  e.toppleDur = THREE.MathUtils.clamp(0.45 + e.height * 0.05, 0.5, 0.85);
+  e.toppleSounded = false;
+  // 静止姿勢を保存 (リセットでここへ戻す)。引数は呼び出し側が渡す
+  // 「倒れる前の静止姿勢」 (落下中から倒れる場合は落下開始時の姿勢)
+  e.standPos = standPos;
+  e.standQuat = standQuat;
+  e.fromPos = o.position.clone(); // 現在の描画位置から開始 (obj は e.pos が据え置きのため)
+  e.fromQuat = o.quaternion.clone();
+  e.fromY = o.position.y;
+  const dx = holeState.pos.x - e.fromPos.x, dz = holeState.pos.z - e.fromPos.z;
+  const l = Math.hypot(dx, dz) || 1;
+  e.toppleDir = new THREE.Vector3(dx / l, 0, dz / l); // 物→穴 の向き
+  if (!e.tiltAxis) { e.tiltAxis = new THREE.Vector3(); e.pivot = new THREE.Vector3(); e.slideDir = new THREE.Vector3(); }
+  e.tiltAxis.set(dz / l, 0, -dx / l);
+  // 支点: 穴方向の接地輪郭の最遠点 (その場で測る)。倒れの可否判定で
+  // 使った tipExtent (穴方向の広がり) の半分を支点距離とする
+  const sup = e.toppleTipExtent || Math.max(e.fpW, e.fpL) * 0.5;
+  e.pivot.set(e.fromPos.x + (dx / l) * sup * 0.5, e.fromY, e.fromPos.z + (dz / l) * sup * 0.5);
+  e.topplePivotDist = sup * 0.5;
+  // 静止角: 横倒し近くまで。背が高い物ほど深く倒れる
+  e.toppleAngle = e.height > sup * 1.4 ? 1.45 : 1.32;
+  if (e.wobbling) e.wobbling = false;
+}
+function finishTopple(e) {
+  e.state = 'idle';
+  e.toppled = true;
+  e.t = 0;
+  // 横倒し姿勢を新しい静止姿勢にする (揺れ・キャンセルの復帰先もこれ)
+  e.baseQuat.copy(edibleTransform(e).quaternion);
+  // 倒れた後のフットプリント: 穴方向の広がりだった高さが長軸側へ回り、
+  // 垂直寸法は元の穴方向の広がり (tipExtent) になる
+  e.fpW = Math.min(e.height, e.fpStandL || e.fpL);
+  e.fpL = Math.max(e.height, e.fpStandL || e.fpL);
+  e.toppleVert = e.toppleTipExtent || e.fpW;
+  e.basePts = null; // 次の落下開始時に倒れた姿勢で測り直す
+  e.wobbleT = 0;
+}
+function updateTopple(e, dt) {
+  e.t += dt;
+  const u = Math.min(1, e.t / e.toppleDur);
+  // 支点を越えるまでは遅く、越えたら加速する倒れ込み (落下の B1 と同じ型)
+  let ang = e.toppleAngle * Math.pow(u, 1.6);
+  if (u >= 1) {
+    // 着地の小さな収まり (減衰振動)。終わったら静止姿勢として確定する
+    const s = e.t - e.toppleDur;
+    if (!e.toppleSounded) { e.toppleSounded = true; sfxTopple(e); }
+    if (s > 0.45) { finishTopple(e); return; }
+    ang = e.toppleAngle + Math.sin(s * 20) * 0.03 * Math.exp(-s * 7);
+  }
+  _tiltQ.setFromAxisAngle(e.tiltAxis, ang);
+  _q2.copy(_tiltQ).multiply(e.fromQuat);
+  _pv.copy(e.fromPos); _pv.y = e.fromY;
+  _pv.sub(e.pivot).applyQuaternion(_tiltQ).add(e.pivot);
+  applyEdiblePose(e, _pv, _q2);
+}
+// 検証用: 倒れている/倒れ中の物
+window.__toppleDebug = () => edibles
+  .filter(e => e.toppled || e.state === 'toppling')
+  .map(e => ({
+    key: e.key, state: e.state, toppled: !!e.toppled,
+    fpW: +(e.fpW || 0).toFixed(2), fpL: +(e.fpL || 0).toFixed(2),
+    x: +e.pos.x.toFixed(1), z: +e.pos.z.toFixed(1),
+  }));
 
 // 落ちない物（幅が穴より大きい）が縁に重なっている間の揺れ（本家 wobble）
 function wobbleEdible(e) {
@@ -2753,11 +2984,27 @@ function updateSwallow(dt) {
   const hr = holeState.diameter / 2;
   const D = holeState.diameter;
   for (const e of edibles) {
+    if (e.state === 'toppling') { updateTopple(e, dt); continue; }
     if (e.state === 'idle') {
       const dx = e.pos.x - holeState.pos.x, dz = e.pos.z - holeState.pos.z;
       const dist = Math.hypot(dx, dz);
-      if (e.size <= D) {
+      // v12: 可否判定は def の代表寸法でなく実測フットプリント (fpW) で
+      // 行う。近づいた物だけ実測する (コストは対象が近いときだけ)
+      if (dist < hr + e.len + 3) measureFootprint(e);
+      const fitW = e.fpW ?? e.size;
+      const fitL = e.fpL ?? e.len;
+      const isStatic = (e.type === 'obj' || e.type === 'inst');
+      // v12: 帯分け (静止物)。1=そのまま落ちる / 2=縁キャッチ (長軸を
+      // 向けて滑り込ませる。本家の「端から寄せて倒し込む」挙動) /
+      // 3=入らない (揺れ・倒れのみ)。移動体 (車・歩行者・動物) は従来の
+      // size 判定のまま (帯 1 相当) にして v11 の挙動を壊さない
+      let band = 0;
+      if (fitW <= D) band = (isStatic && e.kind !== 'car' && fitL > D && fitL <= D * 2.0) ? 2 : 1; // 車は長軸帯の対象外 (v11 の size 判定の挙動を維持)
+      else if (isStatic && fitW <= D * 1.3) band = 2;
+      else if (isStatic) band = 3;
+      if (band === 1) {
         if (e.wobbling) resetWobble(e);
+        e.wobbleT = Math.max(0, (e.wobbleT || 0) - dt * 2);
         // フットプリント重なり判定（監査 H2）: 細長い物は中心が円外でも車体が
         // 穴に十分掛かっていれば落ち、大物は重心が縁を越えた分で落ちる。
         // 小物は従来どおり中心が円内に入った時点で落ちる（加算は僅か）。
@@ -2772,21 +3019,37 @@ function updateSwallow(dt) {
             startSwallow(e);
           }
         }
-      } else if (e.size <= D * 1.3 && (e.type === 'obj' || e.type === 'inst')) {
-        // 落ちないが縁に重なる物は揺れて「あと少し」を伝える。
-        // v6: 発動は実際のフットプリント重なり (hr + size/2) までに限定。
-        // 従来は len/2 基準で、長いタワーが遠くから揺れ始めていた
+      } else if (band === 2 || band === 3) {
         // v11: 引っかかり帯 — 中心 (重心) が開口内へ十分入ったときだけ、
-        // 遠側のリム接点を支点とする落下を開始する (catch)。落ち切れるかは
-        // めり込みガードが決め、無理な物は縁に乗ったままになる
-        if (!window.__guardOff && dist < hr * 0.55) {
+        // 遠側のリム接点を支点とする落下を開始する (catch)。帯 3 は
+        // 落下を開始せず、揺れと倒れだけが起きる
+        // v12: 揺れ接触が続く物は、その場に倒れて残る (topple) ことが
+        // ある — 本家でも大きい物は倒れて横たわり、後から飲める
+        if (band === 2 && !window.__guardOff && dist < hr * 0.55 && simTime > (e.catchCooldown || 0)) {
           if (!((e.kind === 'house' || e.kind === 'building') && simTime - lastLargeSwallowT < 0.15)) {
             if (e.wobbling) resetWobble(e);
             startSwallow(e, true);
           }
         }
-        else if (dist < hr + e.size * 0.5) wobbleEdible(e);
-        else if (e.wobbling) resetWobble(e);
+        else if (dist < hr + fitW * 0.5) {
+          wobbleEdible(e);
+          // 倒れ判定: 接触が TOPPLE_TIME 続いた近接帯の物だけ。背が低く
+          // 支点を越えられない物 (広くて平たい物) は倒れず揺れ続ける
+          e.wobbleT = (e.wobbleT || 0) + dt;
+          if (!e.toppled && e.wobbleT >= TOPPLE_TIME && fitW <= D * 1.22 &&
+            e.height >= 0.9 && e.kind !== 'building') {
+            const tipExt = tipExtentTowardHole(e);
+            if (e.height > tipExt * 0.7) {
+              e.toppleTipExtent = tipExt;
+              const sp = e.pos.clone(); sp.y = edibleTransform(e).position.y;
+              startTopple(e, sp, e.baseQuat.clone());
+            }
+          }
+        }
+        else {
+          if (e.wobbling) resetWobble(e);
+          e.wobbleT = Math.max(0, (e.wobbleT || 0) - dt * 2);
+        }
       } else if (e.wobbling) resetWobble(e);
     }
     if (e.state !== 'swallowing') continue;
@@ -2907,10 +3170,32 @@ function updateSwallow(dt) {
         // 間は沈めず、倒し込み (extraTip) だけを進める。支持率ゲートは
         // 倒れ始めた時点で支持が 0 になり早期に外れてしまうため、catch 帯
         // では幾何学的な収まりを直接見る (実測: タンクで貫通 1.25m の主因)
+        // v12: 判定の寸法は def でなく実測フットプリント (fpL) を使う。
+        // また extraTip が上限に達しても収まらない物は沈めない (v11 は
+        // 上限到達でゲートが外れ、収まらないまま沈む経路が残っていた)
         const thNow = e.tiltMax + (e.dropExtraTilt || 0) * (1 - (1 - du) * (1 - du)) + (e.extraTip || 0);
-        const ext = Math.abs(Math.cos(thNow)) * Math.max(e.len, e.size)
-          + Math.abs(Math.sin(thNow)) * e.height;
-        if (ext > D * 1.05 && (e.extraTip || 0) < 1.0) e.held = true;
+        const ext = Math.abs(Math.cos(thNow)) * (e.fpL || Math.max(e.len, e.size))
+          + Math.abs(Math.sin(thNow)) * (e.vertH ?? e.height);
+        if (ext > D * 1.05) e.held = true;
+      }
+      // v12: 引っかかって沈めない状態が長く続くのは「イライラする停滞」
+      // になる。キャッチ帯で 2.2s 支え続けたら、倒せる物はその場に
+      // 倒して残し (後から飲める)、倒せない物は姿勢を戻して解放する。
+      // 「あと少し…」の押し合いの末に決着がつく形にする
+      if (e.held && e.holdT > 2.2 && !window.__guardOff) {
+        if (e.catchMode && !e.toppled && e.kind !== 'building' && e.height >= 0.9) {
+          const tipExt = tipExtentTowardHole(e);
+          if (e.height > tipExt * 0.7) {
+            e.toppleTipExtent = tipExt;
+            startTopple(e, e.fromPos.clone(), e.fromQuat.clone());
+            continue;
+          }
+        }
+        if (e.catchMode || e.holdT > 5) {
+          e.catchCooldown = simTime + 1.2;
+          cancelSwallow(e);
+          continue;
+        }
       }
       if (du >= 1 && !e.held) dropFinished = true;
     }
@@ -2924,6 +3209,21 @@ function updateSwallow(dt) {
 // (Phase 3 のタイマー/スコアはまだ無いので対象は町の状態と穴のみ)
 function resetTown() {
   for (const e of edibles) {
+    // v12: 倒れた物は立った姿勢へ戻す (倒れは対局内の出来事として扱い、
+    // リセットでは町の初期状態に揃える)
+    if (e.toppled || e.state === 'toppling') {
+      if (e.standPos && e.standQuat) {
+        if (e.type === 'obj') { e.obj.visible = true; applyDepthFade(e, 1); }
+        applyEdiblePose(e, e.standPos, e.standQuat);
+        e.baseQuat.copy(e.standQuat);
+      }
+      e.toppled = false; e.toppleVert = 0; e.wobbleT = 0;
+      e.t = 0; e.held = false; e.catchMode = false; e.dropStarted = false; e.extraTip = 0;
+      if (e.fpStandW) { e.fpW = e.fpStandW; e.fpL = e.fpStandL; }
+      e.basePts = null;
+      e.state = 'idle';
+      continue;
+    }
     if (e.state === 'idle') { if (e.wobbling) resetWobble(e); continue; }
     const wasGone = e.state === 'gone';
     e.t = 0; e.held = false; e.catchMode = false; e.dropStarted = false; e.extraTip = 0;
@@ -2976,12 +3276,26 @@ function resetTown() {
 }
 window.__resetTown = resetTown; // 検証用
 window.__zoomDebug = () => ({ target: +zoomTarget.toFixed(2), smooth: +zoomSmooth.toFixed(3) });
+window.__setZoom = (v) => { // 検証用: 倍率を即時設定
+  zoomTarget = THREE.MathUtils.clamp(+v || 1, 0.05, ZOOM_MAX);
+  zoomSmooth = zoomTarget;
+  syncZoomButtons();
+};
 function syncZoomButtons() {
   const bi = document.getElementById('btn-zoom-in');
   const bo = document.getElementById('btn-zoom-out');
   if (bi) bi.style.opacity = zoomTarget >= ZOOM_MAX - 1e-6 ? '0.35' : '1';
   if (bo) bo.style.opacity = zoomTarget <= ZOOM_MIN + 1e-6 ? '0.35' : '1';
 }
+const VOL_SVG_ON = '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6.5 9H3v6h3.5L11 19z"/><path d="M15 9.5a4 4 0 0 1 0 5"/><path d="M17.5 7a7.5 7.5 0 0 1 0 10"/></svg>';
+const VOL_SVG_OFF = '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6.5 9H3v6h3.5L11 19z"/><path d="M16 9.5l6 5M22 9.5l-6 5"/></svg>';
+function syncVolumeButton() {
+  const b = document.getElementById('btn-volume');
+  if (!b) return;
+  b.innerHTML = sfxMuted ? VOL_SVG_OFF : VOL_SVG_ON;
+  b.style.opacity = sfxMuted ? '0.55' : '1';
+}
+window.__muteDebug = () => ({ muted: sfxMuted, gain: sfxMaster ? +sfxMaster.gain.value.toFixed(2) : null });
 function bindControlButtons() {
   const bind = (id, fn) => {
     const el = document.getElementById(id);
@@ -2998,7 +3312,17 @@ function bindControlButtons() {
   bind('btn-zoom-in', () => { zoomTarget = Math.min(ZOOM_MAX, +(zoomTarget + ZOOM_STEP).toFixed(2)); syncZoomButtons(); });
   bind('btn-zoom-out', () => { zoomTarget = Math.max(ZOOM_MIN, +(zoomTarget - ZOOM_STEP).toFixed(2)); syncZoomButtons(); });
   bind('btn-reset', () => resetTown());
+  // v12: 音量オン/オフ (マスターゲインの切替。アイコンも状態に追随)
+  bind('btn-volume', () => {
+    sfxMuted = !sfxMuted;
+    if (sfxMaster) sfxMaster.gain.value = sfxMuted ? 0 : 0.5;
+    syncVolumeButton();
+  });
+  // v12: メニューは今回ボタンだけ (中身は後段フェーズ)。押しても何も
+  // 起きないが、ジョイスティックへは伝播しない (bind の共通処理)
+  bind('btn-menu', () => { });
   syncZoomButtons();
+  syncVolumeButton();
 }
 bindControlButtons();
 

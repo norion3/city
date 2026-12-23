@@ -25,11 +25,20 @@ Kenney のモデルは共有テクスチャ `Textures/colormap.png` を参照す
 | パック | 出所 | 使用ファイル |
 |---|---|---|
 | Impact Sounds | https://kenney.nl/assets/impact-sounds | impactSoft_heavy_000.ogg → `assets/audio/drop-soft-0.ogg`、impactSoft_heavy_001.ogg → `assets/audio/drop-soft-1.ogg`（落下音。Base64 テキスト `.b64` として同梱し実行時に復元） |
+| Interface Sounds | https://kenney.nl/assets/interface-sounds | drop_002.ogg → `assets/audio/drop-pop-0.ogg`、drop_003.ogg → `assets/audio/drop-pop-1.ogg`（v12 で落下音の本体に採用） |
 
 - v11 で落下音に採用。入手経路: kenney.nl の直接ダウンロードがこの環境から
   取得できなかったため、同 CC0 パックを再配布している GitHub ミラー
   (Barty-Bart/motion-graphics) から取得し、パックのライセンス (CC0) を
   アセットページで確認済み。
+- v12: Interface Sounds を追加。重低音単体 (重心 ~95Hz) が「低すぎる」
+  との実機指摘を受け、候補 (Impact Sounds soft medium ~100Hz、OGA の
+  bubble/slime 系 1750〜4400Hz 等) を実測比較し、中音域の drop_002/
+  drop_003 (重心 780/715Hz) を本体に、Impact Sounds の heavy は重さの
+  層として併用する2層構成にした。入手経路: Kenney 全パックの CC0 を
+  検証して再配布する GitHub インデックス (Mcamento8/open-game-sfx-index)
+  経由で取得し、パックのライセンス (CC0) は kenney.nl のアセット
+  ページで確認済み。
 
 ## 人物（KayKit — Kay Lousberg）
 
