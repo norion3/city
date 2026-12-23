@@ -18,10 +18,14 @@
 <div id="out">booting...</div>
 <script type="module">
 // ============================================================
-// 落下挙動の総点検ハーネス (v13 で新設)
-// シナリオ: 縦落ちの比率グラデーション / 移動中の追従 / 倒れの接地 /
+// 落下挙動の総点検ハーネス (v13 で新設、v14 で拡張)
+// シナリオ: 縦落ちの比率グラデーション / 移動中の落下 / 倒れの接地 /
 // リング帯めり込み / クラス別落下速度 / 同時落下 / 車・歩行者 /
-// リセット復帰 / ランドマーク可食性。各シナリオは数値計測 + 機械判定。
+// リセット復帰 / ランドマーク可食性。
+// v14 追加: 黒化回帰 (S13) / 方式c の傾き残りと落ち切り (S14) /
+// 観覧車の実フットプリント (S15) / 飲めない物の無揺れ (S16) /
+// 遮蔽時の X 線リング (S17) / 音声復旧 (S18) / 倒れ込みの単調性 (S19)。
+// 各シナリオは数値計測 + 機械判定。
 // 結果は window.__harness.results に入り、画面にも表示される。
 // ============================================================
 const frame = document.getElementById('game');
@@ -173,27 +177,25 @@ async function ratioCase(id, ratioWanted) {
   record('S3b', `細長い物 (信号機/ポール類) の縦落ち [${pole.key} 高さ=${pole.height.toFixed(1)} D=${D.toFixed(1)}]`,
     ok ? 'PASS' : 'FAIL', `gone=${r.gone} 最大傾き=${tilt.toFixed(2)}rad (旧挙動は大きく横倒し) 所要=${r.dur.toFixed(2)}s`);
 }
-// ---- S4: 移動しながらの落下 (縦落ちの追従) ----
+// ---- S4: 移動しながらの落下 (縦落ちはその場で沈む) ----
+// v14 (方式c): アンカー追従は廃止。物は穴を追わず、立っていた場所で
+// 沈む。沈降フェーズの弱い寄せ (最大 0.35R) だけが水平移動の上限
 {
   reset();
   const prop = findEdible(e => e.kind === 'prop' && e.size >= 0.9 && e.size <= 1.6, 'prop follow');
   const f = fpOf(prop.key, prop.x, prop.z); prop.fpW = f.fpW;
   const D = Math.max(2.2, prop.fpW / (0.86 * 0.6));
-  const x0 = prop.x, z0 = prop.z, v = 6; // 穴は +X へ 6m/s
+  const x0 = prop.x, z0 = prop.z, v = 6; // 穴は +X へ 6m/s で離れていく
   const r = runFall(prop, {
     D, pos: { x: x0, z: z0 }, maxSec: 8,
     move: t => ({ x: x0 + v * t, z: z0 }),
   });
-  // 落下中、物の中心が開口 (中心+fpR) からどれだけ外れたか
-  let maxOff = 0;
-  for (const s of r.series) {
-    if (s.vPhase !== 'drop' && s.phase !== 'B2') continue;
-    const hx = x0 + v * s.t;
-    maxOff = Math.max(maxOff, Math.hypot(s.wx - hx, s.wz - z0) - prop.fpW / 2);
-  }
-  const ok = r.gone && maxOff <= 0.43 * D + 0.35;
-  record('S4', `移動中の落下追従 (縦落ち, 穴 6m/s) [${prop.key} D=${D.toFixed(1)}]`,
-    ok ? 'PASS' : 'FAIL', `gone=${r.gone} 落下中の開口はみ出し最大=${maxOff.toFixed(2)}m (許容 ${(0.43 * D + 0.35).toFixed(2)}m)`);
+  let maxDrift = 0;
+  for (const s of r.series) maxDrift = Math.max(maxDrift, Math.hypot(s.wx - x0, s.wz - z0));
+  const allow = 0.35 * (D / 2) + prop.fpW * 0.5 + 0.3;
+  const ok = r.gone && maxDrift <= allow;
+  record('S4', `移動中の落下 (縦落ち・その場沈降, 穴 6m/s) [${prop.key} D=${D.toFixed(1)}]`,
+    ok ? 'PASS' : 'FAIL', `gone=${r.gone} 落下中の水平移動最大=${maxDrift.toFixed(2)}m (許容 ${allow.toFixed(2)}m = 弱い寄せ上限+物幅)`);
 }
 // ---- S5: 移動しながらの落下 (家のキャッチ帯・倒し込み) ----
 {
@@ -203,15 +205,19 @@ async function ratioCase(id, ratioWanted) {
   const D = Math.min(24, Math.max(house.fpW * 1.12, house.fpW / 0.86 * 0.99));
   const startX = house.x - D * 0.22, startZ = house.z; // 中心が開口内へ入り始める位置
   const r = runFall(house, {
-    D, pos: { x: startX, z: startZ }, maxSec: 14,
+    D, pos: { x: startX, z: startZ }, maxSec: 10,
     move: t => ({ x: startX + 3.2 * t, z: startZ }),
     shotAt: { t: 1.1, id: 'S5' },
   });
   const rim = maxOf(r.series, 'rimPen');
-  const resolved = r.gone || r.endState === 'idle' || r.endState === 'toppling';
-  const ok = resolved && rim <= 0.35;
-  record('S5', `移動中の落下追従 (家・キャッチ帯, 穴 3.2m/s) [${house.key} fpW=${house.fpW.toFixed(1)} D=${D.toFixed(1)}]`,
-    ok ? 'PASS' : 'FAIL', `結果=${r.endState} リングめり込み最大=${rim.toFixed(3)}m 所要=${r.dur.toFixed(2)}s`);
+  // v14 (方式c): 穴が通過しきった場合、家は「落ち切る」か「傾いて
+  // 残る (leaning)」が正しい決着。直立の idle へ戻るのは不可
+  const stEnd = stateNear(house.key, house.x, house.z);
+  const resolved = r.gone || r.endState === 'toppling' || r.endState === 'leaning';
+  const notUpright = r.endState !== 'leaning' || (stEnd && stEnd.leanAngle > 0.02);
+  const ok = resolved && rim <= 0.35 && notUpright;
+  record('S5', `移動中の落下 (家・帯2, 穴 3.2m/s で通過) [${house.key} fpW=${house.fpW.toFixed(1)} D=${D.toFixed(1)}]`,
+    ok ? 'PASS' : 'FAIL', `結果=${r.endState} 傾き=${stEnd ? stEnd.leanAngle.toFixed(2) : '-'}rad リングめり込み最大=${rim.toFixed(3)}m 所要=${r.dur.toFixed(2)}s`);
 }
 // ---- S6: 倒れた物が地面に接地して静止する ----
 // 倒れ (topple) が起きるのは帯2 (fpW が穴の 0.86〜1.22 倍) でキャッチ
@@ -229,8 +235,10 @@ async function ratioCase(id, ratioWanted) {
     const D = cand.fpW / 1.05; // 帯2 かつ倒れ可否 (fpW <= 1.22D) を満たす
     const hr = D / 2;
     G().__setHoleDiameter(D);
-    // キャッチ開始 (dist < hr*0.55) より遠く、揺れ範囲 (dist < hr + fpW*0.5) の中
-    G().__setHolePos(cand.x + hr * 0.85, cand.z);
+    // v14: 縁に触れるだけの位置 (支持率は高く、傾き状態へは入らない)。
+    // 揺れ範囲 (dist < hr + fpW*0.5) の中で、開口がフットプリント端に
+    // 浅く掛かるだけの距離に置く
+    G().__setHolePos(cand.x + hr + cand.fpW * 0.3, cand.z);
     let t = 0, toppled = false;
     while (t < 10) {
       G().__stepSim(1 / 30); t += 1 / 30;
@@ -385,6 +393,159 @@ let s7target = null;
     if (G().__holeDebug().eaten > eaten0) { ok12 = true; break; }
   }
   record('S12', '歩行者の落下 (追いかけて飲む)', ok12 ? 'PASS' : 'SKIP', `eaten増加=${ok12} (${t.toFixed(1)}s)`);
+}
+
+// ---- S13 (v14 項目1): 黒化回帰 — 落下後も立っている inst 個体の色 ----
+{
+  reset();
+  G().__setHoleDiameter(6);
+  const targets = edibles().filter(e => e.x > 85 && e.x < 105 && e.z > -12 && e.z < 4 && e.kind === 'prop').slice(0, 6);
+  let eaten = 0;
+  for (const tg of targets) {
+    G().__setHolePos(tg.x, tg.z);
+    let t = 0;
+    const e0 = G().__holeDebug().eaten;
+    while (t < 4) { G().__stepSim(1 / 30); t += 1 / 30; if (G().__holeDebug().eaten > e0) { eaten++; break; } }
+  }
+  const dbg = G().__instColorDebug();
+  const ok = eaten >= 3 && dbg.nonWhiteStanding === 0;
+  record('S13', '黒化回帰 (落下後も立っている inst 個体の色が白のまま)', ok ? 'PASS' : 'FAIL',
+    `落下=${eaten}件 instanceColorバッファ=${dbg.buffers} 立っている個体の非白=${dbg.nonWhiteStanding} (全バッファの黒セル総数=${dbg.zeroTotal}: 落ちた個体のフェード分のみのはず)`);
+}
+// ---- S14 (v14 項目2/方式c): 走り抜け=傾いて残る / 覆い直し=落ち切る ----
+{
+  const house = findEdible(e => e.kind === 'house' && fpOf(e.key, e.x, e.z).fpW >= 6.0 && fpOf(e.key, e.x, e.z).fpW <= 6.8, 'small house lean');
+  const fh = fpOf(house.key, house.x, house.z); house.fpW = fh.fpW; house.fpL = fh.fpL;
+  const D = Math.min(8.5, Math.max(6.5, house.fpW / 0.87)); // 帯2 の D
+  // (a) 家の端をかすめるように 6m/s で走り抜ける (覆われは一瞬):
+  // 家は消えず、傾いたまま残る。中心を長く覆う通過は方式c では
+  // 「十分な覆われ」として落ち切ってよい (S5 がその実証)
+  reset();
+  G().__setHoleDiameter(D);
+  const x0 = house.x - (house.fpL + D), z0 = house.z + house.fpW * 0.55;
+  let t = 0;
+  G().__setHolePos(x0, z0);
+  const passT = (2 * (house.fpL + D)) / 6 + 0.3;
+  while (t < passT) {
+    G().__setHolePos(x0 + 6 * t, z0);
+    G().__stepSim(1 / 30); t += 1 / 30;
+  }
+  G().__setHolePos(150, 150); G().__stepSim(0.5);
+  const stA = stateNear(house.key, house.x, house.z);
+  const aOk = !!stA && stA.state === 'leaning' && stA.leanAngle > 0.03 && stA.leanProg < 1;
+  // (b) 戻って覆い続ける: 続きから進行して落ち切る
+  let tB = 0, goneB = false;
+  G().__setHolePos(house.x, house.z);
+  while (tB < 8) {
+    G().__stepSim(1 / 30); tB += 1 / 30;
+    const st = stateNear(house.key, house.x, house.z);
+    if (st && st.state === 'gone') { goneB = true; break; }
+  }
+  // (c) 完了した落下は全て 5s 以内 (穴に乗ったまま完了しない落下がない)
+  const logEv = (G().__swallowLog || []).filter(ev => ev.ev === 'gone' || ev.ev === 'cancel');
+  const maxTIn = logEv.reduce((m, ev) => Math.max(m, ev.tIn || 0), 0);
+  const ok = aOk && goneB && maxTIn <= 5.0;
+  record('S14', '方式c (走り抜け=傾いて残る / 覆い直し=落ち切る / 乗り続けない)', ok ? 'PASS' : 'FAIL',
+    `(a) 横断後: state=${stA ? stA.state : '-'} 傾き=${stA ? stA.leanAngle.toFixed(2) : '-'}rad 進行=${stA ? stA.leanProg.toFixed(2) : '-'} / (b) 落ち切り=${goneB} (${tB.toFixed(1)}s) / (c) 完了落下の最大所要=${maxTIn.toFixed(2)}s (n=${logEv.length})`);
+}
+// ---- S15 (v14 項目6): 観覧車 — 小さい穴では無反応、大きい穴では倒れて落ちる ----
+{
+  const wheel = findEdible(e => e.key === 'pqWheel', 'wheel');
+  reset();
+  G().__setHoleDiameter(5.5);
+  G().__setHolePos(wheel.x, wheel.z);
+  G().__stepSim(3);
+  const stA = stateNear('pqWheel', wheel.x, wheel.z);
+  const aOk = !!stA && stA.state === 'idle' && stA.leanProg === 0 && Math.abs(stA.tilt) < 0.001;
+  reset();
+  const r = runFall(wheel, { D: 10, pos: { x: wheel.x, z: wheel.z }, maxSec: 16, shotAt: { t: 1.6, id: 'S15' } });
+  const tiltMaxW = maxOf(r.series, 'tiltNow');
+  const bOk = r.gone && r.dur >= 1.2 && tiltMaxW >= 0.5;
+  record('S15', '観覧車 (小さい穴=無反応 / 大きい穴=見える形で倒れて落ちる)', (aOk && bOk) ? 'PASS' : 'FAIL',
+    `(a) D=5.5: state=${stA ? stA.state : '-'} 傾き=${stA ? stA.tilt : '-'} / (b) D=10: gone=${r.gone} 所要=${r.dur.toFixed(2)}s 最大傾き=${tiltMaxW.toFixed(2)}rad`);
+}
+// ---- S16 (v14 項目8): 飲めない建物は穴が真下でも一切揺れない ----
+{
+  reset();
+  const b = findEdible(e => e.kind === 'building' && e.height >= 10, 'no-wobble building');
+  const fb = fpOf(b.key, b.x, b.z); b.fpW = fb.fpW;
+  G().__setHoleDiameter(Math.max(2, b.fpW * 0.45)); // 帯3 (飲めない) になる穴
+  G().__setHolePos(b.x, b.z);
+  let maxTilt = 0, wob = false, t = 0;
+  while (t < 3) {
+    G().__stepSim(1 / 30); t += 1 / 30;
+    const st = stateNear(b.key, b.x, b.z);
+    if (st) { maxTilt = Math.max(maxTilt, Math.abs(st.tilt)); if (st.wobbling) wob = true; }
+  }
+  const ok = maxTilt < 0.001 && !wob;
+  record('S16', '飲めない建物は揺れない (穴が真下でも角度変化ゼロ)', ok ? 'PASS' : 'FAIL',
+    `最大傾き=${maxTilt.toFixed(4)}rad 揺れフラグ=${wob} [${b.key} fpW=${b.fpW.toFixed(1)}]`);
+}
+// ---- S17 (v14 項目7): 穴が建物に隠れたときだけ X 線リングが出る ----
+{
+  reset();
+  let big = null;
+  for (const e of edibles()) {
+    if (e.kind !== 'building' || e.height < 10) continue;
+    const f = fpOf(e.key, e.x, e.z);
+    if (f && f.fpW >= 8) { big = { ...e, fpW: f.fpW }; break; }
+  }
+  if (!big) { record('S17', '遮蔽時の X 線リング', 'SKIP', '対象の建物が見つからない'); }
+  else {
+    G().__setHoleDiameter(5);
+    G().__setHolePos(big.x, big.z); // 建物の真下へ潜らせる
+    G().__stepSim(1.2);
+    const xr1 = G().__xrayDebug();
+    shot('S17');
+    G().__setHolePos(80, 16); // 開けた場所 (初期スポーンの交差点)
+    G().__stepSim(1.2);
+    const xr2 = G().__xrayDebug();
+    const ok = xr1.occluded && xr1.opacity > 0.3 && !xr2.occluded && xr2.opacity < 0.05;
+    record('S17', '遮蔽時のみ X 線リングで穴が見える', ok ? 'PASS' : 'FAIL',
+      `建物下: occluded=${xr1.occluded} opacity=${xr1.opacity} / 開地: occluded=${xr2.occluded} opacity=${xr2.opacity} [${big.key}]`);
+  }
+}
+// ---- S18 (v14 項目5): 音声復旧 (離脱→フラグ→最初の操作で再初期化) ----
+{
+  let sfxOk = false, detail = '';
+  try {
+    const W = G();
+    const zone = W.document.getElementById('joy-zone');
+    zone.dispatchEvent(new W.PointerEvent('pointerdown', { bubbles: true, pointerId: 1, clientX: 100, clientY: 100 }));
+    await sleep(300);
+    const d0 = W.__sfxDebug();
+    W.dispatchEvent(new W.Event('blur')); // 別画面へ離脱した想定
+    const d1 = W.__sfxDebug();
+    W.dispatchEvent(new W.PointerEvent('pointerdown', { bubbles: true, pointerId: 2, clientX: 100, clientY: 100 }));
+    await sleep(700);
+    const d2 = W.__sfxDebug();
+    // 復旧後フラグは、ヘッドレス環境で currentTime が進まない場合に
+    // ゾンビ監視が正しく再セットしうるため、参考値として記録のみ。
+    // 本判定は「新しい動作中のコンテキストが作られたこと」で行う
+    sfxOk = !!d0.ac && d1.recovery.flag === true && d2.recovery.hardInits >= 1 && d2.ac === 'running';
+    detail = `AC生成=${d0.ac} 離脱後フラグ=${d1.recovery.flag} ハード再初期化=${d2.recovery.hardInits}回 復旧後フラグ=${d2.recovery.flag}(参考) 現在の状態=${d2.ac} currentTime=${d0.ct}→${d2.ct}`;
+  } catch (err) { detail = '例外: ' + err.message; }
+  record('S18', '音声復旧 (離脱→フラグ→最初の操作でハード再初期化)', sfxOk ? 'PASS' : 'FAIL', detail);
+}
+// ---- S19 (v14 項目4): 高いビルの倒れ込みは単調 (直立へ戻らない) ----
+{
+  reset();
+  const b = findEdible(e => e.kind === 'building' && e.height >= 18, 'tall building tilt');
+  const fb = fpOf(b.key, b.x, b.z); b.fpW = fb.fpW; b.fpL = fb.fpL;
+  const D = Math.min(24, Math.max(6, b.fpW / 1.1)); // 帯2 (倒し込み) の D
+  const r = runFall(b, { D, pos: { x: b.x, z: b.z }, maxSec: 18, shotAt: { t: 2.0, id: 'S19' } });
+  let mono = true, worstDrop = 0, crossed = false, fellBack = false;
+  for (let i = 1; i < r.series.length; i++) {
+    const d = r.series[i].tiltNow - r.series[i - 1].tiltNow;
+    if (d < worstDrop) worstDrop = d;
+    if (d < -0.03) mono = false;
+    if (r.series[i].tiltNow > 0.3) crossed = true;
+    if (crossed && r.series[i].tiltNow < 0.25) fellBack = true;
+  }
+  const ok = r.gone && mono && crossed && !fellBack;
+  record('S19', `高いビルの倒れ込み軌道 (単調増加・直立復帰なし) [${b.key} fpW=${b.fpW.toFixed(1)} D=${D.toFixed(1)}]`,
+    ok ? 'PASS' : 'FAIL',
+    `gone=${r.gone} 所要=${r.dur.toFixed(2)}s 最大傾き=${maxOf(r.series, 'tiltNow').toFixed(2)}rad 最大の戻り=${worstDrop.toFixed(3)}rad 直立復帰=${fellBack}`);
 }
 
 const fails = results.filter(r => r.status === 'FAIL').length;
