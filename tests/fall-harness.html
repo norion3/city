@@ -30,6 +30,8 @@
 // v15.1 追加: 縁ギリギリ非捕捉 (S24) / 音声 3 フロー (S25) /
 // 車両の交差点連続性 (S26) / すり抜け監査と細部品の可食性 (S27) /
 // ピット内壁の非貫通 (S28)。
+// v15.2 追加: 沈降の穴支持ゲート (S29) — 落下開始後に穴が離れたら
+// 沈降が止まって物が地面に残り、穴が戻れば続きから沈む。
 // 各シナリオは数値計測 + 機械判定。
 // 結果は window.__harness.results に入り、画面にも表示される。
 // ============================================================
@@ -906,6 +908,66 @@ let s7target = null;
     detail = `総数=${audit.totalEdibles} (3018+147) 敷石落下=${rt.gone} マット落下=${rm.gone} / 歩行者vs静止 最大=${wMax.toFixed(2)}m (残量はkc建物の重なり内部のみ) 動物vs静止 最大=${aMax.toFixed(2)}m 動物同士 最大=${aaMax.toFixed(2)}m 車同士=${ccN}件 最大=${ccMax.toFixed(2)}m ※車同士は全シナリオ後の交通が荒れた状態での値 (初期状態では 630件/900サンプル。修正前の初期状態は 5,042件/1,200サンプル・最大1.66m)`;
   } catch (err) { detail = '例外: ' + err.message; }
   record('S27', '移動体のすり抜け解消 (斥力+分離+車間保持) と細かな部品の可食化', ok ? 'PASS' : 'FAIL', detail);
+}
+
+// ---- S29 (v15.2): 落下開始後に穴が離れたら沈まずに残り、戻れば沈む ----
+// 対象は3経路: (a) 帯1縦落ち drop / (b) 家の vertTip / (c) 帯2
+// commit 後の倒れ込み B2。いずれも「穴が無い場所で沈んで消える」
+// のが旧挙動で、実機で指摘された
+{
+  let ok = false, detail = '';
+  try {
+    // 汎用ドライバ: waitCond を満たすまで穴を物に置いて進め、穴を
+    // 遠方へ離して awaySec 観察し、穴を戻して gone を待つ
+    const drive = (tg, D, waitCond, awaySec = 3, backSec = 8) => {
+      reset();
+      G().__setHoleDiameter(D); G().__setHolePos(tg.x, tg.z);
+      let met = false;
+      for (let t = 0; t < 15 && !met; t += 1 / 30) {
+        G().__stepSim(1 / 30);
+        const pr = probeNear(tg.x, tg.z, tg.key);
+        if (pr && waitCond(pr)) met = true;
+      }
+      const prL = probeNear(tg.x, tg.z, tg.key);
+      const wyLeave = prL ? prL.wy : 0;
+      G().__setHolePos(150, 150); // 穴を遠くへ離す
+      let minWy = wyLeave;
+      for (let t = 0; t < awaySec; t += 1 / 30) {
+        G().__stepSim(1 / 30);
+        const pr = probeNear(tg.x, tg.z, tg.key);
+        if (pr) minWy = Math.min(minWy, pr.wy);
+      }
+      const stAway = stateNear(tg.key, tg.x, tg.z);
+      const prAway = probeNear(tg.x, tg.z, tg.key);
+      G().__setHoleDiameter(D); G().__setHolePos(tg.x, tg.z); // 穴を戻す
+      let gone = false;
+      for (let t = 0; t < backSec; t += 1 / 30) {
+        G().__stepSim(1 / 30);
+        const st = stateNear(tg.key, tg.x, tg.z);
+        if (st && st.state === 'gone') { gone = true; break; }
+      }
+      return { met, wyLeave, minWy, stAway, wyAway: prAway ? prAway.wy : null, tiltAway: stAway ? stAway.tilt : 0, gone };
+    };
+    // (a) 帯1縦落ちの小物 (drop フェーズで離脱)
+    const propA = findEdible(e => e.kind === 'prop' && e.size >= 0.9 && e.size <= 1.6 && e.height <= 2.2, 'S29 prop');
+    const a = drive(propA, Math.max(2.2, propA.fpW / (0.86 * 0.55)), pr => pr.vPhase === 'drop');
+    // (b) 家の vertTip (tip フェーズで離脱)。傾いたまま残ること
+    const houseB = findEdible(e => e.kind === 'house', 'S29 house');
+    const b = drive(houseB, +(houseB.fpL * 1.1).toFixed(2), pr => pr.vPhase === 'tip');
+    // (c) 帯2 commit 後の B2 (倒れ込みの沈降で離脱)
+    const houseC = findEdible(e => e.kind === 'house' && fpOf(e.key, e.x, e.z).fpW >= 6.0 && fpOf(e.key, e.x, e.z).fpW <= 6.8, 'S29 lean house');
+    const c = drive(houseC, Math.min(8.5, Math.max(6.5, houseC.fpW / 0.87)), pr => pr.mode === 'T' && pr.phase === 'B2');
+    // 判定: 離脱中に消えず (state は swallowing のまま)、沈下が進まず
+    // (minWy は離脱時点 -0.1m 以内)、最終的に地面へ静置され (wy が
+    // ほぼ 0 以上)、穴が戻れば全て落ち切る
+    const caseOk = r => r.met && !!r.stAway && r.stAway.state === 'swallowing'
+      && r.minWy >= r.wyLeave - 0.1 && r.wyAway !== null && r.wyAway >= -0.08 && r.gone;
+    const okA = caseOk(a), okB = caseOk(b) && b.tiltAway > 0.08, okC = caseOk(c);
+    ok = okA && okB && okC;
+    const fmt = r => `met=${r.met} 離脱時wy=${r.wyLeave.toFixed(2)} 離脱中min=${r.minWy.toFixed(2)} 静置wy=${r.wyAway} 状態=${r.stAway ? r.stAway.state : '?'} 復帰後gone=${r.gone}`;
+    detail = `(a)縦落ち[${propA.key}] ${fmt(a)} / (b)vertTip[${houseB.key}] ${fmt(b)} 傾き残=${b.tiltAway.toFixed(2)}rad / (c)B2[${houseC.key}] ${fmt(c)}`;
+  } catch (err) { detail = '例外: ' + err.message; }
+  record('S29', '穴が離れたら沈降が止まって地面に残り、戻れば続きから沈む (3経路)', ok ? 'PASS' : 'FAIL', detail);
 }
 
 const fails = results.filter(r => r.status === 'FAIL').length;

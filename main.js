@@ -3175,6 +3175,7 @@ function startSwallow(e, catchMode = false, vertical = false) {
   e.catchMode = catchMode; // v11: 引っかかり帯 (比率 1.0〜1.3) の落下か
   e.vertical = !!vertical; // v13: 帯1は縦落ちパス (updateSwallowVertical)
   e.held = false; e.holdT = 0; e.extraTip = 0; e.penNow = 0;
+  e.restLift = 0; // v15.2: 静置リフト (穴が離れた間に地面へ残す補正量)
   e.committed = false; e.startTilt = undefined; // v14 (方式c): commitLean が立てる
   e.t = 0;
   e.holeStartX = holeState.pos.x; // v6: フェーズBの穴追従ドラッグの基準
@@ -3300,6 +3301,7 @@ function cancelSwallow(e) {
   logSwallow(e, 'cancel', { tIn: +(simTime - (e.__t0 || simTime)).toFixed(2) });
   e.state = 'idle';
   e.t = 0;
+  e.restLift = 0; // v15.2
   e.vertical = false;
   applyDepthFade(e, 1); // v13 総点検: 沈下途中で取りやめた場合、深度フェードが
   // かかったまま姿勢だけ戻り「暗いまま立つ」不具合があったため明示的に解除
@@ -4326,6 +4328,45 @@ function coverageOf(e) {
   }
   return inside / 49;
 }
+/* ---------- v15.2: 沈降の穴支持ゲート ----------
+ * 実機指摘: 物が落ち始めた後に穴がその場を離れても、物が元の場所で
+ * 沈んで消えてしまう (穴がもう無い場所へ吸い込まれる)。沈降・消滅の
+ * 進行は「現在の穴がその物の下にある」ことを条件にする。倒れ込み
+ * 自体 (バランス点超え) は従来どおりその場で完走してよいが、沈む
+ * ためには穴が実際に下に要る。穴が離れたら沈降は止まり、物は
+ * 倒れた/傾いた姿勢のまま地面に残る。穴が戻ってくれば、残った
+ * 状態から沈降が再開する */
+// 現在の穴がその物をまだ支えているか: 落下開始位置 (fromPos) から
+// 現在の穴中心までの距離が「穴半径 + フットプリントの半対角」を
+// 超えたら、穴円はフットプリント矩形に一切触れていない = 確実に
+// 物の下にいない。通常プレイの追従 (穴が少し動く程度) では
+// ゲートは開いたままになり、従来の落下は止まらない
+function holeSupports(e) {
+  const jp = e.fromPos || judgePos(e);
+  const dx = jp.x - holeState.pos.x, dz = jp.z - holeState.pos.z;
+  const hr = holeState.displayD / 2;
+  const reach = 0.5 * Math.hypot(e.fpEx || e.fpL || e.len || e.size, e.fpEz || e.fpW || e.size);
+  return Math.hypot(dx, dz) <= hr + reach;
+}
+const REST_LIFT_RATE = 6; // m/s: 静置リフトの追従速度 (一瞬で跳ね上げない)
+// 穴が離れている間、沈みかけの姿勢を現在の表面 (穴が無い場所では
+// 地面) に静置させるための持ち上げ量を、速度制限付きで追従させる。
+// 姿勢関数が毎フレーム決める基準姿勢に対して「表面へ残す」補正だけを
+// 担い、穴が戻れば (supported) 目標 0 へ戻って沈降が再開する。
+// 地面へのめり込み (沈んだまま地面に埋まる) を作らないための処理
+function applyRestLift(e, dt, supported) {
+  const o = edibleTransform(e);
+  if (!o) { e.restLift = 0; return; }
+  const need = supported ? 0 : hullLift(e, o.position, o.quaternion, false, 30);
+  const cur = e.restLift || 0;
+  const step = REST_LIFT_RATE * dt;
+  const next = cur + THREE.MathUtils.clamp(need - cur, -step, step);
+  e.restLift = next;
+  if (Math.abs(next) > 0.002) {
+    _pv.copy(o.position); _pv.y += next;
+    applyEdiblePose(e, _pv, o.quaternion);
+  }
+}
 function aimLean(e, first) {
   const o = edibleTransform(e);
   e.leanFromPos = o.position.clone();
@@ -4579,7 +4620,9 @@ function updateSwallowVertical(e, dt) {
     // (vertAnchor の弱い寄せは使わない)。支点は開始時のリム点で固定。
     // 沈下は tipDurV ちょうどで sinkTotal に達する重力カーブにし、
     // 傾きと沈みが同時に完了する (自由加速度だと傾く前に沈み切る)
-    e.phaseT += dt;
+    // v15.2: 穴が物の下にいない間は進行を止める (沈降の穴支持ゲート)
+    const supTip = holeSupports(e);
+    if (supTip) e.phaseT += dt;
     const u = Math.min(1, e.phaseT / e.tipDurV);
     const hT = prof.hangTilt || 0.2, fT = prof.tipFinal || 0.6;
     const tilt = hT + (fT - hT) * Math.pow(u, 1.7);
@@ -4588,11 +4631,14 @@ function updateSwallowVertical(e, dt) {
     e.vertSink = Math.min(e.sinkTotal, (v0 * tt + 0.5 * g * tt * tt) / Math.max(1e-6, denom) * e.sinkTotal);
     poseVerticalContact(e, tilt, e.vertSink);
     fadeBySink(e, e.vertSink);
-    if (u >= 1) finishSwallow(e);
+    applyRestLift(e, dt, supTip); // v15.2: 離れている間は地面に静置
+    if (supTip && u >= 1) finishSwallow(e);
     return;
   }
   if (e.vertPhase === 'contact') {
-    e.phaseT += dt;
+    // v15.2: 穴が物の下にいない間は進行を止める (沈降の穴支持ゲート)
+    const supCon = holeSupports(e);
+    if (supCon) e.phaseT += dt;
     const u = Math.min(1, e.phaseT / e.contactDur);
     // 傾きは盛り上がって戻る (縁に当たる→こすれて入る→直立へ戻る)。
     // 細かな震えを重ねて「引っかかっている」手触りを出す
@@ -4601,7 +4647,8 @@ function updateSwallowVertical(e, dt) {
     const sink = e.contactSink * (u * u * (3 - 2 * u));
     poseVerticalContact(e, tilt, sink);
     fadeBySink(e, sink);
-    if (u >= 1) {
+    applyRestLift(e, dt, supCon); // v15.2: 離れている間は地面に静置
+    if (supCon && u >= 1) {
       e.vertPhase = 'drop';
       // 落下の開始位置を現在姿勢に合わせる (フェーズ切替のポップ防止)
       const o = edibleTransform(e);
@@ -4614,7 +4661,11 @@ function updateSwallowVertical(e, dt) {
   // drop: クラス別の重力倍率で縦に落ちる。傾きは lean の一部だけ残す
   // v14 (方式c): 沈降フェーズにだけ、中心方向への弱い寄せを残す
   // (開始位置から最大 0.35R まで。縁での引っかかり取りこぼし防止用)
-  {
+  // v15.2: 穴が物の下にいない間は寄せ・速度・沈下の全てを止める
+  // (沈降の穴支持ゲート)。速度も積算しないため、戻ってきたときに
+  // 勢いが付いて叩き込まれることはない
+  const supDrop = holeSupports(e);
+  if (supDrop) {
     const maxDrift = hr * 0.35;
     let dxw = holeState.pos.x - e.fromPos.x, dzw = holeState.pos.z - e.fromPos.z;
     const dw = Math.hypot(dxw, dzw);
@@ -4622,9 +4673,9 @@ function updateSwallowVertical(e, dt) {
     const kk = Math.min(1, dt * 1.1);
     e.vertAnchor.x += (e.fromPos.x + dxw - e.vertAnchor.x) * kk;
     e.vertAnchor.z += (e.fromPos.z + dzw - e.vertAnchor.z) * kk;
+    e.vertVel = Math.min(60, (e.vertVel || 0) + DROP_G * (prof.gScale || 1) * dt);
+    e.vertSink += e.vertVel * dt;
   }
-  e.vertVel = Math.min(60, (e.vertVel || 0) + DROP_G * (prof.gScale || 1) * dt);
-  e.vertSink += e.vertVel * dt;
   // v15 (項目2): 接触フェーズで得た傾きを落下中も大半残し、沈むにつれて
   // 僅かに増やす。従来は lean×dropTilt (家で 0.056rad) まで戻ってしまい、
   // 傾きかけた物が直立に戻って真っ直ぐ沈む見た目になっていた
@@ -4632,7 +4683,8 @@ function updateSwallowVertical(e, dt) {
   const tiltGrow = 1 + 0.3 * Math.min(1, e.vertSink / Math.max(0.5, e.sinkTotal));
   poseVertical(e, e.vertSink, dropTiltAbs * tiltGrow);
   fadeBySink(e, e.vertSink);
-  if (e.vertSink >= e.sinkTotal) finishSwallow(e);
+  applyRestLift(e, dt, supDrop); // v15.2: 離れている間は地面に静置
+  if (supDrop && e.vertSink >= e.sinkTotal) finishSwallow(e);
 }
 function updateSwallow(dt) {
   // v13 総点検: 判定は論理直径でなく見た目の直径 (displayD) で行う。
@@ -4858,6 +4910,28 @@ function updateSwallow(dt) {
         e.held = false; e.holdT = 0; e.extraTip = 0;
         sfxDrop(e);
       }
+      // v15.2: 穴が物の下にいない間は沈降を進めない (沈降の穴支持
+      // ゲート)。倒れ込み (B1) は従来どおりその場で完走するが、
+      // 沈むためには穴が実際に下に要る。姿勢は現在の進行度のまま
+      // 固定し、静置リフトで倒れた/傾いた姿勢のまま地面に残す。
+      // 穴が戻れば次のフレームから続きが沈む。沈み切る直前
+      // (dropT >= dropDur) は従来どおり完了させる
+      if (e.dropT < e.dropDur && !holeSupports(e)) {
+        const duF = Math.min(1, e.dropT / e.dropDur);
+        const ttF = e.dropDur * duF;
+        const distF = e.dropV0 * ttF + 0.5 * (e.dropG || DROP_G) * ttF * ttF;
+        const tiltF = e.tiltMax + e.dropExtraTilt * (1 - (1 - duF) * (1 - duF)) + (e.extraTip || 0);
+        _tiltQ.setFromAxisAngle(e.tiltAxis, tiltF);
+        _q2.copy(_tiltQ).multiply(e.fromQuat);
+        _pv.copy(e.fromPos); _pv.y = e.fromY;
+        _pv.sub(e.pivot).applyQuaternion(_tiltQ).add(e.pivot);
+        _pv.y = e.fromY - e.settle - distF;
+        fadeBySink(e, e.settle + distF);
+        applyEdiblePose(e, _pv, _q2);
+        applyRestLift(e, dt, false);
+        measureFall(e);
+        continue;
+      }
       // v11: ガードに支えられている間 (held) は落下時計を止め、支点まわりの
       // 倒れ込みだけを少しずつ進める。縁に乗った物は「傾きながら少しずつ
       // 入っていく」か、入らなければ縁に乗ったままになる。時間切れで
@@ -4894,6 +4968,7 @@ function updateSwallow(dt) {
         const lift = hullLift(e, o.position, o.quaternion, true, 0.9);
         if (lift > 0.002) { _pv.copy(o.position); _pv.y += lift; applyEdiblePose(e, _pv, o.quaternion); }
       }
+      applyRestLift(e, dt, true); // v15.2: 穴が戻っていれば静置リフトを解きながら沈める
       measureFall(e); // v11: 支持率・めり込み計測
       // 支持率が高い間は縁に乗っている (held)。沈下は支持が外れてから。
       // window.__guardOff=true で v10 挙動 (ゲート無効・計測のみ) になる
