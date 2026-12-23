@@ -104,11 +104,18 @@ function ensureDom() {
       #app canvas { display:block; }
       #joy-zone { position:fixed; left:0; top:0; right:0; bottom:0; width:auto; height:auto;
         z-index:15; touch-action:none; }
-      #loading { position:fixed; inset:0; display:flex; align-items:center; justify-content:center;
-        background:#0b1020; z-index:20; transition:opacity .5s; }
+      #loading { position:fixed; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center;
+        gap:14px; background:#0b1020; z-index:20; transition:opacity .5s; }
       #loading .spin { width:34px; height:34px; border-radius:50%;
         border:3px solid rgba(255,255,255,.18); border-top-color:rgba(255,255,255,.75);
         animation:citySpin .8s linear infinite; }
+      #loading .bar { width:min(240px, 62vw); height:6px; border-radius:3px;
+        background:rgba(255,255,255,.14); overflow:hidden; }
+      #loading .bar > i { display:block; height:100%; width:0%; border-radius:3px;
+        background:#38bdf8; transition:width .18s ease-out; }
+      #loading .pct { font-size:14px; font-weight:700; color:#cbd5e1;
+        letter-spacing:.04em; min-height:18px; }
+      #loading .eta { font-size:11.5px; color:#94a3b8; min-height:15px; }
       @keyframes citySpin { to { transform:rotate(360deg); } }`;
     document.head.appendChild(st);
   }
@@ -185,12 +192,14 @@ function ensureDom() {
   mkBtn('btn-menu', '<path d="M4 7h16M4 12h16M4 17h16"/>', {
     left: 'calc(16px + env(safe-area-inset-left))', bottom: 'calc(18px + env(safe-area-inset-bottom))',
   });
-  // ローディングは文字なし（スピナーのみ）
-  const loading = mk('loading', null, '<div class="spin"></div>');
-  loading.textContent = '';
-  const spin = document.createElement('div');
-  spin.className = 'spin';
-  loading.appendChild(spin);
+  // ローディング表示。v12 まではスピナーのみ (画面に文字を出さない方針)
+  // だったが、v13 でユーザー明示依頼により進捗バー＋%＋残り時間の目安を
+  // 出す (ロード画面への表示は可。プレイ画面には文字を出さない)
+  const loading = mk('loading');
+  loading.innerHTML = '<div class="spin"></div>'
+    + '<div class="bar"><i id="load-fill"></i></div>'
+    + '<div class="pct" id="load-pct"></div>'
+    + '<div class="eta" id="load-eta"></div>';
   return { app, loading };
 }
 const DOM = ensureDom();
@@ -596,12 +605,17 @@ const BLOCKS = [[-16, -15], [-13, -11], [-9, -7], [-5, -3], [-1, 1], [3, 5], [7,
 //   T=ダウンタウン（高層タワー。中心ほど高いスカイラインのグラデーション）
 //   C=商業（中層オフィス・店舗） S=ショッピング（商店・スーパー）
 //   M=マーケット（小物密集の広場） R=住宅 P=公園 I=工業（南東ベルト）
+//   v13: 落下の見やすさを配置の軸に追加 (ユーザー依頼)。カメラは常に
+//   穴の南 (+Z) から北を見るため、南側に高い塔が連なると奥の落下が
+//   隠れる。ダウンタウンを北寄りに寄せ (南端列 br=4 は中層 C へ)、
+//   T の高さにも北ほど高い勾配を付けた。塔は町の北〜外周側の背景に
+//   なり、中心〜南のプレイ域は見通しが開ける。影も南側が軽くなる
 const ZONES = [
   ['R', 'R', 'C', 'C', 'S', 'S', 'C', 'R', 'R'],
   ['R', 'R', 'C', 'T', 'T', 'C', 'S', 'R', 'R'],
   ['C', 'C', 'T', 'T', 'T', 'T', 'C', 'C', 'R'],
   ['R', 'C', 'T', 'T', 'T', 'T', 'S', 'M', 'R'],
-  ['R', 'P', 'C', 'T', 'T', 'C', 'S', 'M', 'I'],
+  ['R', 'P', 'C', 'C', 'C', 'C', 'S', 'M', 'I'], // v13: 南端のタワー列を中層へ (下記)
   ['R', 'R', 'C', 'C', 'S', 'C', 'M', 'I', 'I'],
   ['R', 'R', 'R', 'P', 'R', 'C', 'I', 'I', 'I'],
   ['R', 'R', 'R', 'R', 'C', 'C', 'I', 'I', 'I'],
@@ -775,6 +789,55 @@ function prepareRoofVariants() {
 
 /* ---------- city layout ---------- */
 let M = {}; // loaded models
+/* ---------- v13: ロード進捗 (ユーザー依頼: バー + % + 残り時間の目安) ----------
+ * 実進捗の配分: モデルの読み込み 0〜78% / 歩行者 78〜88% / 動物 88〜97% /
+ * 仕上げで 100%。単調増加を保証し、完了までは 99.5% で止める (100% は
+ * 実際に終わったときだけ)。残り時間は経過実績からの推定を平滑化し、
+ * 5秒単位の「目安」として表示する (精度を偽らない)。
+ * 表示先は main.js 自前の #loading と、GRAVITY 側スプラッシュ
+ * (gravity_loader.html の #loader-status 等) の両方 */
+const LOAD_T0 = performance.now();
+let loadFrac = 0, loadEtaSmooth = -1;
+function setLoadProgress(f) {
+  f = Math.min(0.995, Math.max(loadFrac, f));
+  loadFrac = f;
+  const pct = Math.floor(f * 100);
+  const fill = document.getElementById('load-fill');
+  if (fill) fill.style.width = (f * 100).toFixed(1) + '%';
+  const pe = document.getElementById('load-pct');
+  if (pe) pe.textContent = '読み込み中 ' + pct + '%';
+  const sp = document.getElementById('loader-status');
+  if (sp) sp.textContent = 'データ読み込み中... ' + pct + '%';
+  const sf = document.getElementById('loader-progress-fill');
+  if (sf) sf.style.width = (f * 100).toFixed(1) + '%';
+  let etaTxt = '';
+  if (f > 0.04 && f < 0.995) {
+    const elapsed = (performance.now() - LOAD_T0) / 1000;
+    const raw = elapsed * (1 - f) / Math.max(0.01, f);
+    loadEtaSmooth = loadEtaSmooth < 0 ? raw : loadEtaSmooth * 0.7 + raw * 0.3;
+    etaTxt = 'あと約' + Math.max(5, Math.round(loadEtaSmooth / 5) * 5) + '秒 (目安)';
+  }
+  const ee = document.getElementById('load-eta');
+  if (ee) ee.textContent = etaTxt;
+  const se = document.getElementById('loader-progress-eta');
+  if (se) se.textContent = etaTxt;
+}
+function finishLoadProgress() {
+  loadFrac = 1;
+  const fill = document.getElementById('load-fill');
+  if (fill) fill.style.width = '100%';
+  const pe = document.getElementById('load-pct');
+  if (pe) pe.textContent = '読み込み中 100%';
+  const sp = document.getElementById('loader-status');
+  if (sp) sp.textContent = 'データ読み込み中... 100%';
+  const sf = document.getElementById('loader-progress-fill');
+  if (sf) sf.style.width = '100%';
+  const se = document.getElementById('loader-progress-eta');
+  if (se) se.textContent = '';
+  const ee = document.getElementById('load-eta');
+  if (ee) ee.textContent = '';
+}
+
 async function buildCity() {
   const paths = {
     roadStraight: 'assets/roads/road-straight.glb', roadCross: 'assets/roads/road-crossroad.glb',
@@ -907,8 +970,10 @@ async function buildCity() {
   const entries = Object.entries(paths);
   // v4.2: 1モデルの読み込み失敗で全体が黒画面にならないよう、失敗したモデルは
   // 空オブジェクトにフォールバックして起動を継続する（監査 M1 の部分的対策）
+  let modelsDone = 0; // v13: ロード進捗 (モデル読み込み = 全体の 78%)
   const loaded = await Promise.all(entries.map(([, p]) =>
-    loadModel(p).catch(err => { console.error('model load failed:', p, err); return new THREE.Group(); })));
+    loadModel(p).catch(err => { console.error('model load failed:', p, err); return new THREE.Group(); })
+      .then(m => { modelsDone++; setLoadProgress(0.78 * modelsDone / entries.length); return m; })));
   entries.forEach(([k], i) => { M[k] = loaded[i]; });
   prepareRoofVariants(); // v11: 住宅の屋根色バリエーション (配置前に準備)
 
@@ -1090,7 +1155,10 @@ function buildBlocks() {
           continue;
         }
         const [mk, ms, syFix] = pickFrom(towerPool, tx, tz);
-        const syBase = [2.05, 1.7, 1.4, 1.15][Math.min(distC, 3)];
+        // v13: 北ほど高い勾配 (カメラは南から見るため、高い塔は奥の背景に
+        // なるほど落下を遮らない。南端の行ほど低く抑える)
+        const rowBias = br <= 1 ? 1.10 : br === 2 ? 1.04 : 0.96;
+        const syBase = [2.05, 1.7, 1.4, 1.15][Math.min(distC, 3)] * rowBias;
         // syFix 指定の棟 (v11 の vinApt 置換棟) は高さ帯を保つため縦伸ばししない
         const sy = syFix || (ms === 1 ? 1 : syBase * (0.9 + hash2(tx * 9.3, tz * 5.1) * 0.25));
         placeI(M[mk], x, z, faceRoad + Math.PI, ms, { sy });
@@ -1827,9 +1895,11 @@ async function buildWalkers() {
     [6, blockRing(2, 8), 1, 1.5, 0.45],    // S commercial edge
     [1, blockRing(5, 8), -1, 1.35, 0.9],   // S commercial edge 2
   ];
+  let walkersDone = 0; // v13: ロード進捗 (歩行者 = 78〜88%)
   for (const [pi, corners, dir, speed, phase] of jobs) {
     const spec = PEOPLE[pi];
     const gltf = await loadGltf(spec.path);
+    walkersDone++; setLoadProgress(0.78 + 0.10 * walkersDone / jobs.length);
     const o = gltf.scene;
     o.scale.setScalar(spec.scale);
     o.traverse(n => { if (n.isMesh) { n.castShadow = true; } });
@@ -1938,10 +2008,15 @@ function setAnimalMode(a, mode) {
 }
 async function buildAnimals() {
   let ai = 0;
+  // v13: ロード進捗 (動物 = 88〜97%)。総個体数を先に数える
+  const animalsTotal = ANIMALS.reduce((s, sp) =>
+    s + (sp.count || ((sp.path.includes('pigeon') || sp.path.includes('chick')) ? 3 : 2)), 0);
+  let animalsDone = 0;
   for (const spec of ANIMALS) {
     const count = spec.count || ((spec.path.includes('pigeon') || spec.path.includes('chick')) ? 3 : 2);
     for (let n = 0; n < count; n++, ai++) {
       const gltf = await loadGltf(spec.path);
+      animalsDone++; setLoadProgress(0.88 + 0.09 * animalsDone / Math.max(1, animalsTotal));
       const o = gltf.scene;
       const mixer = new THREE.AnimationMixer(o);
       const walkClip = gltf.animations.find(a => /walk/i.test(a.name)) || gltf.animations[0];
@@ -2459,7 +2534,7 @@ function aimSwallow(e) {
   const dx = holeState.pos.x - e.fromPos.x, dz = holeState.pos.z - e.fromPos.z;
   const l = Math.hypot(dx, dz) || 1;
   e.tiltAxis.set(dz / l, 0, -dx / l);
-  const hr = holeState.diameter / 2;
+  const hr = holeState.displayD / 2; // v13 総点検: 判定は見た目の穴 (displayD) に揃える
   if (e.catchMode) {
     // v11 引っかかり帯: 「端から入る」倒し込みにする。支点は対象の長軸
     // 方向の遠側リム接点、傾き軸は長軸に直交する水平軸。穴への接近方向で
@@ -2490,15 +2565,55 @@ function aimSwallow(e) {
   e.slide = 0;
   e.slideDir.set(dx / l, 0, dz / l);
 }
-function startSwallow(e, catchMode = false) {
+/* ---------- v13: 落下プロファイル (クラス × パラメータの表) ----------
+ * ユーザー許可 (2026-12-23): 「オブジェクト毎と穴の大きさ毎に、適切な
+ * 落ち方を設定しても良い」。一律式に寄せず、形状クラスごとに縦落ちの
+ * 性格を変える。穴サイズ帯の補正は startSwallow 内で別途掛ける
+ * (小さい穴ほど縁が近く接触が濃い: S帯 D<3.5 ×1.15 / L帯 D>9 ×0.85)。
+ *   lean        : 沈みながらの最大傾き (rad)。縦落ちの基本姿勢
+ *   contact     : 縁接触の濃さの倍率 (比率グラデーションに掛ける)
+ *   contactTilt : 縁接触時の最大傾き (rad)。支点は縁の接点
+ *   contactDur  : 接触フェーズの長さの係数 (contactC に比例)
+ *   v0          : 縦落下の初速 (m/s)
+ *   gScale      : 落下加速度の倍率 (ユーザー指摘 2026-12-23: 「大きい
+ *                 ビルも小さいベンチも落下速度が同じだとおもしろくない」。
+ *                 軽い物はキビキビ速く、重い物は重く沈む。倒し込み側の
+ *                 B2 重力にも同じ倍率を使う)
+ *   followTau   : 穴中心への追従の時定数 (s)。小さいほど強く追従
+ *   dropTilt    : 落下中に lean へ寄せる傾きの残し方 (0..1 の係数)
+ */
+const FALL_PROFILE = {
+  pole:     { lean: 0.07, contact: 0.85, contactTilt: 0.34, contactDur: 0.34, v0: 1.1, gScale: 1.05, followTau: 0.20, dropTilt: 0.6 }, // 信号機・街灯・標識など細長い物
+  flat:     { lean: 0.12, contact: 1.15, contactTilt: 0.42, contactDur: 0.50, v0: 0.9, gScale: 1.15, followTau: 0.26, dropTilt: 0.7 }, // 屋台・テーブル・平たい物
+  vehicle:  { lean: 0.09, contact: 1.00, contactTilt: 0.38, contactDur: 0.46, v0: 1.0, gScale: 0.95, followTau: 0.22, dropTilt: 0.6 }, // 車両
+  walker:   { lean: 0.06, contact: 0.70, contactTilt: 0.22, contactDur: 0.30, v0: 1.2, gScale: 1.10, followTau: 0.18, dropTilt: 0.5 }, // 歩行者
+  animal:   { lean: 0.06, contact: 0.70, contactTilt: 0.22, contactDur: 0.30, v0: 1.2, gScale: 1.10, followTau: 0.18, dropTilt: 0.5 }, // 動物
+  house:    { lean: 0.08, contact: 1.10, contactTilt: 0.36, contactDur: 0.55, v0: 0.85, gScale: 0.82, followTau: 0.28, dropTilt: 0.7 }, // 住宅・店舗
+  building: { lean: 0.06, contact: 1.20, contactTilt: 0.30, contactDur: 0.60, v0: 0.80, gScale: 0.68, followTau: 0.30, dropTilt: 0.7 }, // ビル (帯1に入るのは小規模棟のみ)
+  prop:     { lean: 0.10, contact: 1.00, contactTilt: 0.44, contactDur: 0.44, v0: 1.0, gScale: 1.18, followTau: 0.22, dropTilt: 0.65 }, // 標準の小物・中物 (ベンチ等はキビキビ速く)
+};
+function fallClassOf(e) {
+  if (e.type === 'car') return 'vehicle';
+  if (e.type === 'walker') return 'walker';
+  if (e.type === 'animal') return 'animal';
+  const a = (e.height || 1) / Math.max(0.3, e.fpW ?? e.size);
+  if (a >= 3) return 'pole';
+  if (a <= 0.55) return 'flat';
+  if (e.kind === 'building') return 'building';
+  if (e.kind === 'house') return 'house';
+  return 'prop';
+}
+
+function startSwallow(e, catchMode = false, vertical = false) {
   e.state = 'swallowing';
   e.catchMode = catchMode; // v11: 引っかかり帯 (比率 1.0〜1.3) の落下か
+  e.vertical = !!vertical; // v13: 帯1は縦落ちパス (updateSwallowVertical)
   e.held = false; e.holdT = 0; e.extraTip = 0; e.penNow = 0;
   e.t = 0;
   e.holeStartX = holeState.pos.x; // v6: フェーズBの穴追従ドラッグの基準
   e.holeStartZ = holeState.pos.z;
   if (e.kind === 'house' || e.kind === 'building') lastLargeSwallowT = simTime;
-  const ratio = e.size / holeState.diameter;
+  const ratio = e.size / holeState.displayD; // v13: 見た目の穴で判定する
   // v10: フェーズ時間を秒で直接決める。比率 (縁への近さ) と中心ボーナスは
   // A (引っかかり) と B1 (倒れ込み) にだけ効かせ、B2 (落下) は重力モデル
   // (updateSwallow) が決める。高層ビルは倒れ込み自体も少し長くする
@@ -2510,10 +2625,12 @@ function startSwallow(e, catchMode = false) {
     hangDur *= m; tipDur *= m;
   }
   const d0 = Math.hypot(e.pos.x - holeState.pos.x, e.pos.z - holeState.pos.z);
-  if (d0 < holeState.diameter * 0.25) { hangDur *= 0.65; tipDur *= 0.65; } // 中心合わせは速い
+  if (d0 < holeState.displayD * 0.25) { hangDur *= 0.65; tipDur *= 0.65; } // 中心合わせは速い
   if (catchMode) { hangDur *= 1.5; tipDur *= 1.25; } // v11: 引っかかり帯は縁に長く掛かる
   e.hangDur = hangDur;
   e.tipDur = tipDur;
+  // v13: 落下加速度はクラス別の倍率 (軽い物は速く、重い物は重く)
+  e.dropG = DROP_G * ((FALL_PROFILE[fallClassOf(e)] || FALL_PROFILE.prop).gScale || 1);
   e.dur = hangDur + tipDur; // 参考値 (実際の総時間は B2 の重力計算で決まる)
   // B1 の Hermite 補間の開始勾配: フェーズA末尾の角速度 (tiltMax×LEAN/hangDur)
   // と B1 入口の角速度が一致するようにする (接続点のポップ防止)
@@ -2522,12 +2639,12 @@ function startSwallow(e, catchMode = false) {
   // 最大傾斜: 長い物ほど抑える（遠端が大きく振れて隣接物にめり込むのを防ぐ）。
   // v5: 下限 0.35→0.55。本家建物は 30〜55° 傾くが、従来は実効 14〜28° に潰れていた
   e.tiltMax = (TILT_MAX[e.kind] || 1.0) *
-    THREE.MathUtils.clamp(holeState.diameter / Math.max(e.len, holeState.diameter), 0.55, 1);
+    THREE.MathUtils.clamp(holeState.displayD / Math.max(e.len, holeState.displayD), 0.55, 1);
   if (catchMode) {
     // v11: 端から入るには、B2 開始時点で長軸の水平投影が開口に収まる
     // 角度まで倒れている必要がある (不足すると両端が開口の外で沈む。
     // 実測: タンク tiltMax 0.5 では投影 3.76m > 開口 3.65m で 1.25m 貫通)
-    const fit = Math.acos(Math.min(1, holeState.diameter / (Math.max(e.len, e.size) * 1.08)));
+    const fit = Math.acos(Math.min(1, holeState.displayD / (Math.max(e.len, e.size) * 1.08)));
     e.tiltMax = Math.min(1.0, Math.max(e.tiltMax, fit + 0.1));
   }
   if (e.type === 'car') { e.car.dead = true; e.car.speed = 0; }
@@ -2562,7 +2679,38 @@ function startSwallow(e, catchMode = false) {
     const v0 = THREE.MathUtils.clamp(
       0.5 * (e.pivotDist || 0) * w1 * Math.cos(e.tiltMax), 0.5, 6.5);
     const dist0 = Math.max(0.3, e.sinkTotal - settle0);
-    e.dropDurEst = (Math.sqrt(v0 * v0 + 2 * DROP_G * dist0) - v0) / DROP_G;
+    const g0 = e.dropG || DROP_G;
+    e.dropDurEst = (Math.sqrt(v0 * v0 + 2 * g0 * dist0) - v0) / g0;
+  }
+  if (vertical) {
+    // v13 縦落ちの初期化。比率は「黒い開口 (リング内側 = 0.86D)」基準で
+    // 数える (ユーザーの比率の話は開口に対してのもの)。比率 0.5 以下は
+    // 接触なしの真っ直ぐな縦落ち、1 に近づくほど縁接触が濃くなる
+    const D0 = holeState.displayD;
+    const prof = FALL_PROFILE[fallClassOf(e)] || FALL_PROFILE.prop;
+    e.fallProf = prof;
+    const openD = Math.max(0.5, D0 * RIM_IN);
+    const vratio = (e.fpW ?? e.size) / openD;
+    e.vertRatio = vratio;
+    const cRaw = THREE.MathUtils.clamp((vratio - 0.5) / 0.45, 0, 1);
+    const bandScale = D0 < 3.5 ? 1.15 : D0 > 9 ? 0.85 : 1; // 穴サイズ帯補正
+    e.contactC = Math.min(1, cRaw * prof.contact * bandScale);
+    e.contactDur = e.contactC > 0.02 ? 0.10 + prof.contactDur * e.contactC : 0;
+    e.contactTilt = prof.contactTilt * (0.35 + 0.65 * e.contactC);
+    e.contactSink = e.contactC * 0.16 * e.vertH;
+    e.vertLean = prof.lean;
+    e.hangDur *= 0.7; // 縦落ちは引っかかりを短めに (爽快感優先)
+    e.vertAnchor = e.fromPos.clone();
+    // 縁接触の支点 (開始時点の穴に対するリム点)。接触中は現在の穴位置で
+    // 支点を組み直すため、方向 (穴→物) だけを保持する
+    if (!e.contactRim) e.contactRim = new THREE.Vector3();
+    e.contactRim.set(-e.slideDir.x, 0, -e.slideDir.z);
+    if (!e.contactPivot0) e.contactPivot0 = new THREE.Vector3();
+    e.contactPivot0.set(
+      e.holeStartX + e.contactRim.x * (D0 / 2), e.fromY,
+      e.holeStartZ + e.contactRim.z * (D0 / 2));
+    e.vertPhase = 'hang';
+    e.vertSink = 0; e.vertVel = 0;
   }
 }
 // フェーズAの間に穴が離れた場合: 落ちずに元の姿勢へ戻す（穴が無い場所で
@@ -2570,6 +2718,9 @@ function startSwallow(e, catchMode = false) {
 function cancelSwallow(e) {
   e.state = 'idle';
   e.t = 0;
+  e.vertical = false;
+  applyDepthFade(e, 1); // v13 総点検: 沈下途中で取りやめた場合、深度フェードが
+  // かかったまま姿勢だけ戻り「暗いまま立つ」不具合があったため明示的に解除
   _pv.copy(e.fromPos); _pv.y = e.fromY;
   applyEdiblePose(e, _pv, e.fromQuat);
   if (e.type === 'car') e.car.dead = false;
@@ -2630,8 +2781,21 @@ function applyEdiblePose(e, pos, quat) {
 // 初回にその物のメッシュ分だけ複製してから色を掛ける (ベース色は保持)。
 // inst 型は全インスタンスでマテリアル共有のため対象外 (小物が大半で
 // 落下も速く、本家でも小物は素早く消える)
+const _fadeCol = new THREE.Color();
 function applyDepthFade(e, bright) {
-  if (e.type === 'inst') return;
+  if (e.type === 'inst') {
+    // v13 総点検: inst はマテリアル共有で従来フェード対象外だったため、
+    // ピットの奥でも明るいまま残り、消去時にパッと消えて見えた。
+    // InstancedMesh の instanceColor で個体ごとに暗くする
+    if (e.__fadeV !== undefined && Math.abs(e.__fadeV - bright) < 0.01) return;
+    e.__fadeV = bright;
+    _fadeCol.setScalar(bright);
+    for (const p of e.parts) {
+      p.im.setColorAt(e.index, _fadeCol);
+      if (p.im.instanceColor) p.im.instanceColor.needsUpdate = true;
+    }
+    return;
+  }
   if (e.__fadeV !== undefined && Math.abs(e.__fadeV - bright) < 0.01) return;
   e.__fadeV = bright;
   const o = edibleTransform(e);
@@ -2763,6 +2927,148 @@ function computeBasePts(e) {
   }
   return finish();
 }
+/* ---------- v13: ハル点と「縁は固い」表面モデル ---------- */
+// 実機指摘: 落ちる時に青いリング (淵) へ物がめり込んで見える。淵は穴の
+// 一部ではなく物理的には「はじかれる固い縁」であるべきで、開口はリング
+// 内側の黒い部分だけ。そこで表面を3領域で定義する:
+//   - 開口 (リング内周 0.86R 未満): 自由に沈める
+//   - リング帯 (0.86R〜1.0R): 固い縁。表面はリング上面 (穴の地面高さ
+//     +0.045)。物はここに「乗る」ことはあっても沈むことはない
+//   - 外側: 通常の地面 (groundYAt)
+// R は表示半径 (displayD/2)。リングの内外半径は holeGroup の
+// RingGeometry(0.86, 1.0) と group スケールから来る実寸
+const RIM_IN = 0.86, RIM_OUT = 1.0, RIM_LIFT = 0.045;
+function surfYAt(x, z) {
+  const dx = x - holeState.pos.x, dz = z - holeState.pos.z;
+  const d2 = dx * dx + dz * dz;
+  const hr = holeState.displayD / 2;
+  const ri = hr * RIM_IN, ro = hr * RIM_OUT;
+  if (d2 < ri * ri) return -Infinity; // 開口内は自由
+  if (d2 < ro * ro) return holeGroundY + RIM_LIFT; // リング帯は固い縁
+  return groundYAt(x, z);
+}
+// 変換オブジェクトのローカル空間で全頂点 (間引き) を集める。接地・
+// めり込みの判定は輪郭点 (computeBasePts) でなくこちらを使う:
+// 輪郭点は角度ビンの最遠点で高い点 (庇など) が混ざり、相対めり込みが
+// 実地面への貫通とずれる (v12 留保の最大 4.3m はこの計測ノイズを含む)。
+// あわせて各点の「静止時に地面より下にあった量」(restBelow) を記録し、
+// 元々埋まっている分は貫通に数えない (相対基準)
+function collectHullPts(e) {
+  if (e.hullPts) return e.hullPts;
+  const o = edibleTransform(e);
+  const raw = [];
+  const pos = new THREE.Vector3();
+  const push = (geom, mtx) => {
+    const attr = geom && geom.attributes && geom.attributes.position;
+    if (!attr) return;
+    for (let i = 0; i < attr.count; i++) {
+      pos.fromBufferAttribute(attr, i).applyMatrix4(mtx);
+      raw.push(pos.x, pos.y, pos.z);
+    }
+  };
+  if (e.type === 'inst') {
+    for (const p of e.parts) push(p.im.geometry, p.world);
+  } else {
+    o.updateMatrixWorld(true);
+    const inv = new THREE.Matrix4().copy(o.matrixWorld).invert();
+    const tmp = new THREE.Matrix4();
+    o.traverse(n => { if (n.isMesh) { tmp.multiplyMatrices(inv, n.matrixWorld); push(n.geometry, tmp); } });
+  }
+  const pts = [], rest = [];
+  const n = raw.length / 3;
+  if (n > 0) {
+    const stride = Math.max(1, Math.floor(n / 240));
+    const take = (i) => {
+      const v = new THREE.Vector3(raw[i * 3], raw[i * 3 + 1], raw[i * 3 + 2]);
+      // 静止姿勢 (収集は立った/通常姿勢でのみ呼ばれる) のワールド座標で測る
+      const w = v.clone().multiplyScalar(o.scale.x).applyQuaternion(o.quaternion).add(o.position);
+      pts.push(v);
+      rest.push(Math.max(0, groundYAt(w.x, w.z) - w.y));
+    };
+    let minI = 0, maxI = 0;
+    for (let i = 0; i < n; i++) {
+      if (raw[i * 3 + 1] < raw[minI * 3 + 1]) minI = i;
+      if (raw[i * 3 + 1] > raw[maxI * 3 + 1]) maxI = i;
+    }
+    for (let i = 0; i < n; i += stride) take(i);
+    take(minI); take(maxI);
+  }
+  e.hullPts = pts;
+  e.hullRest = rest;
+  return pts;
+}
+const _hp = new THREE.Vector3();
+// 候補姿勢 (pos, quat) での最小クリアランス (負 = 表面への貫通)。
+// 点ごとに「静止時の埋まり量」を差し引いた相対基準で測る
+function hullMinClear(e, pos, quat) {
+  const pts = collectHullPts(e);
+  if (!pts.length) return 0;
+  const s = edibleTransform(e).scale.x;
+  let min = Infinity;
+  for (let i = 0; i < pts.length; i++) {
+    _hp.copy(pts[i]).multiplyScalar(s).applyQuaternion(quat).add(pos);
+    const sy = surfYAt(_hp.x, _hp.z);
+    if (sy === -Infinity) continue; // 開口内は自由
+    const c = _hp.y - sy + (e.hullRest ? e.hullRest[i] : 0);
+    if (c < min) min = c;
+  }
+  return min === Infinity ? 0 : min;
+}
+// 候補姿勢が表面へめり込む量だけ持ち上げる量を返す。表面から大きく
+// 沈んだ点 (既に地中/ピット内で、地面とリングに遮られて見えない) は
+// 対象外にするため、めり込みが PEN_WINDOW を超える点は数えない
+// (毎フレームのクランプで浅い貫通だけを解く)。
+// bandOnly=true (落下系): リング帯へのめり込みだけを解く。帯の外の
+// 地面への貫通は地面メッシュ自体に遮られて見えず、そちらまで持ち上げ
+// ると「穴より少し大きい物が永遠に沈めない」詰みになるため対象外。
+// bandOnly=false (倒れ): 地面全体への貫通を解く (倒れた姿勢は地面に
+// 接して見えるのが前提のため)
+const PEN_WINDOW = 0.5;
+// 検証用: リングシート面の近傍 (深さ 0.35m 以内) に残るめり込みだけを
+// 数える。それより深い帯円筒内の点は、地面カット (0.97D) の内側で
+// ピット空洞に遮られる位置にあり、シートを貫いて見える対象ではない
+const RIM_SLAB = 0.35;
+function hullLift(e, pos, quat, bandOnly = false, win = PEN_WINDOW) {
+  const pts = collectHullPts(e);
+  if (!pts.length) return 0;
+  const s = edibleTransform(e).scale.x;
+  let lift = 0, bandPen = 0;
+  const hr = holeState.displayD / 2;
+  const ri = hr * RIM_IN, ro = hr * RIM_OUT;
+  for (let i = 0; i < pts.length; i++) {
+    _hp.copy(pts[i]).multiplyScalar(s).applyQuaternion(quat).add(pos);
+    const dx = _hp.x - holeState.pos.x, dz = _hp.z - holeState.pos.z;
+    const d2 = dx * dx + dz * dz;
+    if (d2 < ri * ri) continue; // 開口内は自由
+    const inBand = d2 < ro * ro;
+    if (bandOnly && !inBand) continue;
+    const sy = inBand ? holeGroundY + RIM_LIFT : groundYAt(_hp.x, _hp.z);
+    const pen = (sy - _hp.y) - (e.hullRest ? e.hullRest[i] : 0);
+    if (pen <= 0 || pen > win) continue;
+    if (pen > lift) lift = pen;
+    if (inBand && pen > bandPen) bandPen = pen;
+  }
+  // 検証用に記録するのは「持ち上げ適用後にリング帯の表面スラブ
+  // (表面から PEN_WINDOW 以内) に残る」めり込みだけ。帯の真下まで
+  // 沈んだ点はピット内/地中で遮られて見えないため数えない
+  // (生の最大値を数えると、倒し込みで帯の円筒を深く横切る屋根などで
+  // 数十mの見かけ値になり、実態と合わない)
+  {
+    const applied = bandOnly ? bandPen : lift;
+    let resid = 0;
+    for (let i = 0; i < pts.length; i++) {
+      _hp.copy(pts[i]).multiplyScalar(s).applyQuaternion(quat).add(pos);
+      const dx = _hp.x - holeState.pos.x, dz = _hp.z - holeState.pos.z;
+      const d2 = dx * dx + dz * dz;
+      if (d2 < ri * ri || d2 >= ro * ro) continue;
+      const penA = (holeGroundY + RIM_LIFT - _hp.y) - (e.hullRest ? e.hullRest[i] : 0) - applied;
+      if (penA > 0 && penA <= RIM_SLAB && penA > resid) resid = penA;
+    }
+    e.rimPenRaw = resid;
+  }
+  return bandOnly ? bandPen : lift;
+}
+
 // 現在の姿勢で支持率と最大めり込み (相対値) を測り、e.supportNow /
 // e.penNow に記録する。姿勢適用後に呼ぶこと (内部で行列を更新する)
 function measureFall(e) {
@@ -2770,7 +3076,10 @@ function measureFall(e) {
   if (!pts || !pts.length) { e.supportNow = 0; e.penNow = 0; return; }
   const o = edibleTransform(e);
   if (e.type === 'inst') o.updateMatrix(); else o.updateMatrixWorld(true);
-  const hr = holeState.displayD / 2 * 0.99; // 実際に見えている開口半径
+  // v13: 自由に沈めるのはリング内側の開口 (0.86R) だけ。リング帯は
+  // 固い縁として surfYAt が返す (従来は 0.99R まで自由で、青リングへ
+  // めり込んで見える一因だった)
+  const hr = holeState.displayD / 2 * RIM_IN;
   const hx = holeState.pos.x, hz = holeState.pos.z;
   let resting = 0, pen = 0;
   for (let i = 0; i < pts.length; i++) {
@@ -2778,7 +3087,7 @@ function measureFall(e) {
     else _bpV.copy(pts[i]).applyMatrix4(o.matrixWorld);
     const dx = _bpV.x - hx, dz = _bpV.z - hz;
     if (dx * dx + dz * dz <= hr * hr) continue; // 開口内は自由に沈める
-    const gy = groundYAt(_bpV.x, _bpV.z);
+    const gy = surfYAt(_bpV.x, _bpV.z);
     const rp = e.baseRestPen ? e.baseRestPen[i] : 0;
     const rel = gy - rp - _bpV.y; // 静止時の高さ基準の相対めり込み
     if (rel > pen) pen = rel;
@@ -2789,17 +3098,40 @@ function measureFall(e) {
   e.penNow = Math.max(0, pen);
 }
 // 検証用: 落下中オブジェクトの支持率・めり込み量
+const _probeQ = new THREE.Quaternion(), _qInv = new THREE.Quaternion();
 window.__penProbe = () => edibles
   .filter(e => e.state === 'swallowing')
+  .map(e => {
+    const o = edibleTransform(e);
+    let tiltNow = 0;
+    if (e.fromQuat) { // 現在姿勢の傾き (fromQuat からの回転角)
+      _probeQ.copy(o.quaternion).multiply(_qInv.copy(e.fromQuat).invert());
+      tiltNow = 2 * Math.acos(Math.min(1, Math.abs(_probeQ.w)));
+    }
+    return {
+      key: e.key, kind: e.kind, cls: e.fallProf ? Object.keys(FALL_PROFILE).find(k => FALL_PROFILE[k] === e.fallProf) : null,
+      x: +e.pos.x.toFixed(1), z: +e.pos.z.toFixed(1),
+      wx: +o.position.x.toFixed(2), wz: +o.position.z.toFixed(2), wy: +o.position.y.toFixed(2),
+      pen: +(e.penNow || 0).toFixed(3), sup: +(e.supportNow || 0).toFixed(2),
+      rimPen: +(e.rimPenRaw || 0).toFixed(3),
+      held: !!e.held, catch: !!e.catchMode, mode: e.vertical ? 'V' : 'T',
+      vPhase: e.vertPhase || null, vRatio: +(e.vertRatio || 0).toFixed(2), contactC: +(e.contactC || 0).toFixed(2),
+      tiltNow: +tiltNow.toFixed(3),
+      tiltMax: +(e.tiltMax || 0).toFixed(2), pivotDist: +(e.pivotDist || 0).toFixed(2),
+      extraTilt: +(e.dropExtraTilt || 0).toFixed(2), phase: e.dropStarted ? 'B2' : (e.t > (e.hangDur || 0) ? 'B1' : 'A'),
+      dropV0: +(e.dropV0 || 0).toFixed(2), dropDur: +(e.dropDur || 0).toFixed(2),
+      peakSink: e.dropStarted ? +((e.dropV0 || 0) + (e.dropG || 60) * (e.dropDur || 0)).toFixed(1) : 0,
+      sinkTotal: +(e.sinkTotal || 0).toFixed(2), toppled: !!e.toppled,
+    };
+  });
+// 検証用: 倒れた物の静止クリアランス (toppleRestClear と基準 toppleRest0)
+window.__toppleProbe = () => edibles
+  .filter(e => e.toppled)
   .map(e => ({
-    key: e.key, x: +e.pos.x.toFixed(1), z: +e.pos.z.toFixed(1),
-    pen: +(e.penNow || 0).toFixed(3), sup: +(e.supportNow || 0).toFixed(2),
-    held: !!e.held, catch: !!e.catchMode,
-    tiltMax: +(e.tiltMax || 0).toFixed(2), pivotDist: +(e.pivotDist || 0).toFixed(2),
-    extraTilt: +(e.dropExtraTilt || 0).toFixed(2), phase: e.dropStarted ? 'B2' : (e.t > (e.hangDur || 0) ? 'B1' : 'A'),
-    dropV0: +(e.dropV0 || 0).toFixed(2), dropDur: +(e.dropDur || 0).toFixed(2),
-    peakSink: e.dropStarted ? +((e.dropV0 || 0) + 60 * (e.dropDur || 0)).toFixed(1) : 0,
-    sinkTotal: +(e.sinkTotal || 0).toFixed(2), toppled: !!e.toppled,
+    key: e.key, kind: e.kind,
+    rest0: +(e.toppleRest0 || 0).toFixed(3), restClear: +(e.toppleRestClear || 0).toFixed(3),
+    err: +(((e.toppleRestClear || 0) - (e.toppleRest0 || 0))).toFixed(3),
+    x: +e.pos.x.toFixed(1), z: +e.pos.z.toFixed(1),
   }));
 // 検証用: 接地輪郭点 (現在姿勢でのワールド座標) と静止時食い込み量
 window.__basePtsDebug = (key) => {
@@ -2915,11 +3247,32 @@ function startTopple(e, standPos, standQuat) {
   const sup = e.toppleTipExtent || Math.max(e.fpW, e.fpL) * 0.5;
   e.pivot.set(e.fromPos.x + (dx / l) * sup * 0.5, e.fromY, e.fromPos.z + (dz / l) * sup * 0.5);
   e.topplePivotDist = sup * 0.5;
-  // 静止角: 横倒し近くまで。背が高い物ほど深く倒れる
-  e.toppleAngle = e.height > sup * 1.4 ? 1.45 : 1.32;
+  // v13: 静止角は「横倒し」(π/2) まで。従来は 1.32〜1.45 rad で止めて
+  // いたため、細いポール類は倒れ切らず宙に浮いた姿勢で固まっていた。
+  // 接地の最終調整は finishTopple でハル基準に行う
+  e.toppleAngle = Math.PI / 2;
+  // 立っていたときの最小クリアランス (接地の基準値。倒れた後の静止
+  // 姿勢もこの値に揃えることで、浮きも沈みもしない)
+  e.toppleRest0 = hullMinClear(e, standPos, standQuat);
   if (e.wobbling) e.wobbling = false;
 }
 function finishTopple(e) {
+  // v13: 確定前に接地へ最終調整する。ハル最小クリアランスを立っていた
+  // ときの基準値 (toppleRest0) に一致させ、「倒れたのに浮いている/
+  // 沈んでいる」を消す。その後、論理位置 e.pos を見た目の静止位置へ
+  // 同期する (従来は立った位置のままで、揺れ・キャンセル時に見た目が
+  // 横滑りして見えた)
+  {
+    const o = edibleTransform(e);
+    const cl = hullMinClear(e, o.position, o.quaternion);
+    const shift = (e.toppleRest0 ?? 0) - cl;
+    if (isFinite(shift) && Math.abs(shift) > 0.001 && Math.abs(shift) < 1.5) {
+      _pv.copy(o.position); _pv.y += shift;
+      applyEdiblePose(e, _pv, o.quaternion);
+    }
+    e.toppleRestClear = hullMinClear(e, o.position, o.quaternion);
+    e.pos.copy(o.position);
+  }
   e.state = 'idle';
   e.toppled = true;
   e.t = 0;
@@ -2949,6 +3302,11 @@ function updateTopple(e, dt) {
   _q2.copy(_tiltQ).multiply(e.fromQuat);
   _pv.copy(e.fromPos); _pv.y = e.fromY;
   _pv.sub(e.pivot).applyQuaternion(_tiltQ).add(e.pivot);
+  // v13: 倒れ込み中も表面 (地面+固いリング帯) へめり込まないよう、
+  // ハル基準で持ち上げて接触を解く。縁にまたがって倒れる場合は、
+  // 開口側は自由・リング/地面側は乗る、という形で破綻しない
+  const lift = hullLift(e, _pv, _q2);
+  if (lift > 0.002) _pv.y += lift;
   applyEdiblePose(e, _pv, _q2);
 }
 // 検証用: 倒れている/倒れ中の物
@@ -2980,9 +3338,123 @@ function resetWobble(e) {
   _pv.set(e.pos.x, o.position.y, e.pos.z);
   applyEdiblePose(e, _pv, e.baseQuat);
 }
+/* ---------- v13: 帯1の縦落ち ----------
+ * ほぼ直立のまま縦に沈む表現 (ユーザーの「小さい穴に入るなら、ちゃんと
+ * 縦に吸い込まれないと」)。フェーズ: hang (わずかな傾き) → contact
+ * (比率が開口に近いときだけ: 縁の接点を支点に傾いて、こすれながら
+ * 入り込む) → drop (重力の縦落下)。比率が小さい物は contact を経ず
+ * 真っ直ぐ落ちる。水平位置は vertAnchor が穴中心を指数追従し、
+ * フットプリントが開口内に収まる範囲へクランプされるため、移動する
+ * 穴にも取り残されない */
+const _cpv = new THREE.Vector3(), _cv1 = new THREE.Vector3(), _cv2 = new THREE.Vector3();
+function poseVertical(e, sink, tilt) {
+  _tiltQ.setFromAxisAngle(e.tiltAxis, tilt);
+  _q2.copy(_tiltQ).multiply(e.fromQuat);
+  _pv.set(e.vertAnchor.x, e.fromY - sink, e.vertAnchor.z);
+  // 静止物はリング帯へのめり込みだけを解く (帯に乗る形)。開口より
+  // 広い部分は地面メッシュに遮られて見えないため持ち上げ対象にせず、
+  // 「沈めない詰み」を作らない。動く物は動きの中で交差するので対象外
+  if (e.type === 'obj' || e.type === 'inst') {
+    const lift = hullLift(e, _pv, _q2, true);
+    if (lift > 0.002) _pv.y += lift;
+  }
+  applyEdiblePose(e, _pv, _q2);
+}
+function poseVerticalContact(e, tilt, sink) {
+  // 支点は「現在の穴」から見たリム点。穴が動けば支点も一緒に動く
+  const hr = holeState.displayD / 2;
+  _cpv.set(holeState.pos.x + e.contactRim.x * hr, e.fromY,
+           holeState.pos.z + e.contactRim.z * hr);
+  _tiltQ.setFromAxisAngle(e.tiltAxis, tilt);
+  _q2.copy(_tiltQ).multiply(e.fromQuat);
+  _cv1.copy(e.fromPos).sub(e.contactPivot0);   // 立ち位置→開始時支点
+  _cv2.copy(_cv1).applyQuaternion(_tiltQ);     // 回転後の同ベクトル
+  _pv.copy(e.contactBase).add(_cv2).sub(_cv1)  // 回転分の変位
+     .add(_cpv).sub(e.contactPivot0);          // 支点の移動分 (穴追従)
+  _pv.y -= sink;
+  if (e.type === 'obj' || e.type === 'inst') {
+    const lift = hullLift(e, _pv, _q2, true);
+    if (lift > 0.002) _pv.y += lift;
+  }
+  applyEdiblePose(e, _pv, _q2);
+}
+function startVerticalDrop(e) {
+  e.vertVel = e.fallProf ? e.fallProf.v0 : 1.0;
+  e.dropStarted = true;
+  sfxDrop(e);
+}
+function updateSwallowVertical(e, dt) {
+  e.t += dt;
+  const prof = e.fallProf || FALL_PROFILE.prop;
+  // アンカー追従: 穴中心へ指数追従しつつ、フットプリントが開口内に
+  // 収まる範囲へクランプする (穴が速く動いても開口の外で沈まない)
+  const hr = holeState.displayD / 2;
+  const k = 1 - Math.exp(-dt / Math.max(0.05, prof.followTau));
+  e.vertAnchor.x += (holeState.pos.x - e.vertAnchor.x) * k;
+  e.vertAnchor.z += (holeState.pos.z - e.vertAnchor.z) * k;
+  const fpR = (e.fpW ?? e.size) / 2;
+  const maxOff = Math.max(0.15, hr * RIM_IN - fpR + 0.12);
+  const ax = e.vertAnchor.x - holeState.pos.x, az = e.vertAnchor.z - holeState.pos.z;
+  const ad = Math.hypot(ax, az);
+  if (ad > maxOff && ad > 1e-6) {
+    e.vertAnchor.x = holeState.pos.x + ax / ad * maxOff;
+    e.vertAnchor.z = holeState.pos.z + az / ad * maxOff;
+  }
+  if (e.vertPhase === 'hang') {
+    // 穴が大きく離れたら落ちずに立つ (フェーズAの従来ルールを継承)
+    const dn = Math.hypot(e.fromPos.x - holeState.pos.x, e.fromPos.z - holeState.pos.z);
+    if (e.t > 0.06 && dn > hr * 1.35 + e.size * 0.5) { cancelSwallow(e); return; }
+    const u = Math.min(1, e.t / Math.max(0.05, e.hangDur));
+    const tilt = e.vertLean * (u * u * (3 - 2 * u)); // smoothstep で傾き切る
+    poseVertical(e, 0, tilt);
+    fadeBySink(e, 0);
+    if (u >= 1) {
+      e.phaseT = 0;
+      if (e.contactDur > 0) {
+        e.vertPhase = 'contact';
+        if (!e.contactBase) e.contactBase = new THREE.Vector3();
+        e.contactBase.copy(edibleTransform(e).position);
+      } else {
+        e.vertPhase = 'drop';
+        e.vertSink = 0;
+        startVerticalDrop(e);
+      }
+    }
+    return;
+  }
+  if (e.vertPhase === 'contact') {
+    e.phaseT += dt;
+    const u = Math.min(1, e.phaseT / e.contactDur);
+    // 傾きは盛り上がって戻る (縁に当たる→こすれて入る→直立へ戻る)。
+    // 細かな震えを重ねて「引っかかっている」手触りを出す
+    const tilt = e.vertLean + (e.contactTilt - e.vertLean) * Math.sin(Math.PI * u)
+      + Math.sin(e.phaseT * 34) * 0.018 * e.contactC * (1 - u);
+    const sink = e.contactSink * (u * u * (3 - 2 * u));
+    poseVerticalContact(e, tilt, sink);
+    fadeBySink(e, sink);
+    if (u >= 1) {
+      e.vertPhase = 'drop';
+      // 落下の開始位置を現在姿勢に合わせる (フェーズ切替のポップ防止)
+      const o = edibleTransform(e);
+      e.vertAnchor.x = o.position.x; e.vertAnchor.z = o.position.z;
+      e.vertSink = sink;
+      startVerticalDrop(e);
+    }
+    return;
+  }
+  // drop: クラス別の重力倍率で縦に落ちる。傾きは lean の一部だけ残す
+  e.vertVel = Math.min(60, (e.vertVel || 0) + DROP_G * (prof.gScale || 1) * dt);
+  e.vertSink += e.vertVel * dt;
+  poseVertical(e, e.vertSink, e.vertLean * prof.dropTilt);
+  fadeBySink(e, e.vertSink);
+  if (e.vertSink >= e.sinkTotal) finishSwallow(e);
+}
 function updateSwallow(dt) {
-  const hr = holeState.diameter / 2;
-  const D = holeState.diameter;
+  // v13 総点検: 判定は論理直径でなく見た目の直径 (displayD) で行う。
+  // 成長直後は論理値だけが先に大きくなり、見た目より大きい穴として
+  // 判定して「まだ小さい穴に物が落ちる」ずれがあった
+  const hr = holeState.displayD / 2;
+  const D = holeState.displayD;
   for (const e of edibles) {
     if (e.state === 'toppling') { updateTopple(e, dt); continue; }
     if (e.state === 'idle') {
@@ -2999,9 +3471,15 @@ function updateSwallow(dt) {
       // 3=入らない (揺れ・倒れのみ)。移動体 (車・歩行者・動物) は従来の
       // size 判定のまま (帯 1 相当) にして v11 の挙動を壊さない
       let band = 0;
-      if (fitW <= D) band = (isStatic && e.kind !== 'car' && fitL > D && fitL <= D * 2.0) ? 2 : 1; // 車は長軸帯の対象外 (v11 の size 判定の挙動を維持)
-      else if (isStatic && fitW <= D * 1.3) band = 2;
-      else if (isStatic) band = 3;
+      if (isStatic) {
+        // v13: 帯1 (縦落ち) は「黒い開口 (リング内側 = 0.86D) に収まる物」
+        // だけにする。開口より広い物が真っ直ぐ沈むと青リングを貫いて
+        // 見えるため、帯2 (縁キャッチ→倒し込み) へ回すのが正しい
+        if (fitW <= D * RIM_IN && !(fitL > D && fitL <= D * 2.0)) band = 1;
+        else if (fitW <= D * 1.3 || (fitW <= D && fitL <= D * 2.0)) band = 2;
+        else if (fitW <= D * RIM_IN) band = 1; // 細くて極端に長い物は縦に落ちる
+        else band = 3;
+      } else if (fitW <= D) band = 1; // 移動体は従来どおり size 判定 (帯1相当)
       if (band === 1) {
         if (e.wobbling) resetWobble(e);
         e.wobbleT = Math.max(0, (e.wobbleT || 0) - dt * 2);
@@ -3016,7 +3494,7 @@ function updateSwallow(dt) {
           // v6: 大物の同時開始を 0.15s ずらし、隣同士の同時傾倒による
           // めり込みを抑える (開始待ちの間はそのまま留まる)
           if (!((e.kind === 'house' || e.kind === 'building') && simTime - lastLargeSwallowT < 0.15)) {
-            startSwallow(e);
+            startSwallow(e, false, true); // v13: 帯1は縦落ちパス
           }
         }
       } else if (band === 2 || band === 3) {
@@ -3053,6 +3531,7 @@ function updateSwallow(dt) {
       } else if (e.wobbling) resetWobble(e);
     }
     if (e.state !== 'swallowing') continue;
+    if (e.vertical) { updateSwallowVertical(e, dt); continue; } // v13: 帯1の縦落ち
     e.t += dt;
     let dropFinished = false;
     if (e.t < e.hangDur) {
@@ -3074,6 +3553,10 @@ function updateSwallow(dt) {
       // v9: 支点回転で中心が浮き上がる分は、支持を失って沈む分で相殺する
       // (底面が地面から離れて見えないように)
       _pv.y = e.fromY - (e.pivotDist || 0) * Math.sin(e.tiltMax * LEAN_FRAC * u) * 0.12;
+      if (e.type === 'obj' || e.type === 'inst') { // v13: リング帯へのめり込み解消
+        const lift = hullLift(e, _pv, _q2, true);
+        if (lift > 0.002) _pv.y += lift;
+      }
       applyEdiblePose(e, _pv, _q2);
       measureFall(e); // v11: 支持率・めり込み計測
     } else if (e.t < e.hangDur + e.tipDur) {
@@ -3093,16 +3576,26 @@ function updateSwallow(dt) {
       // 浮き上がりを相殺し、わずかな沈みに変える (フェーズAと同式)
       _pv.y = e.fromY - (e.pivotDist || 0) * Math.sin(tiltA) * 0.12;
       fadeBySink(e, (e.pivotDist || 0) * Math.sin(tiltA) * 0.12);
-      // 穴追従ドラッグ: 落下中に穴が動いた分だけ物も付いていく (物自体を
-      // 穴へ引き寄せる力ではない)。v9: 係数を弱め後半寄りにし横滑り感を消す
+      // 穴追従ドラッグ: 落下中に穴が動いた分だけ物も付いていく。
+      // v13: 従来は bp² × 0.6 で最大 60% しか付いていかず、移動中の穴
+      // から物が取り残されて開口の外で沈んで見えた。smoothstep で
+      // bp=0.75 以降は 100% 追従 (穴と一緒に移動) にする
       const bp = Math.min(1, (e.t - e.hangDur) / (e.tipDur + (e.dropDurEst || 0.4)));
-      const follow = bp * bp * 0.6;
+      const fx = Math.min(1, bp / 0.75);
+      const follow = fx * fx * (3 - 2 * fx);
       _pv.x += (holeState.pos.x - e.holeStartX) * follow;
       _pv.z += (holeState.pos.z - e.holeStartZ) * follow;
+      if (e.type === 'obj' || e.type === 'inst') { // v13: リング帯へのめり込み解消
+        // 倒し込み中は支点近くの底角が帯へ潜る量が大きいため窓を広げる
+        // (縁に乗り上げる形で解け、落下の進行は止めない)
+        const lift = hullLift(e, _pv, _q2, true, 0.9);
+        if (lift > 0.002) _pv.y += lift;
+      }
       applyEdiblePose(e, _pv, _q2);
       measureFall(e); // v11: 支持率・めり込み計測
-      // v11: 引っかかり帯は B1 が長いので、穴が離れたら取りやめる
-      if (e.catchMode) {
+      // v13: 追従がまだ弱い前半だけ、穴が大きく離れたら取りやめる
+      // (後半は追従が 1.0 に達し物も穴と一緒に動くため不要)
+      if (follow < 0.5) {
         const awayB1 = Math.hypot(e.pos.x - holeState.pos.x, e.pos.z - holeState.pos.z);
         if (awayB1 > hr + e.len * 0.9 + 2.0) { cancelSwallow(e); continue; }
       }
@@ -3118,8 +3611,9 @@ function updateSwallow(dt) {
         e.dropV0 = THREE.MathUtils.clamp(
           0.5 * (e.pivotDist || 0) * w1 * Math.cos(e.tiltMax), 0.5, 6.5);
         e.dropDist = Math.max(0.3, e.sinkTotal - e.settle);
-        // v0*T + (g/2)*T^2 = dropDist を解いた落下時間
-        e.dropDur = (Math.sqrt(e.dropV0 * e.dropV0 + 2 * DROP_G * e.dropDist) - e.dropV0) / DROP_G;
+        // v0*T + (g/2)*T^2 = dropDist を解いた落下時間 (g はクラス別)
+        const gB = e.dropG || DROP_G;
+        e.dropDur = (Math.sqrt(e.dropV0 * e.dropV0 + 2 * gB * e.dropDist) - e.dropV0) / gB;
         // 落下中の追加の傾き: 角速度の持続分を ease-out で (暴れない量に制限)
         e.dropExtraTilt = THREE.MathUtils.clamp(0.425 * w1 * e.dropDur, 0.04, e.tiltMax * 1.15);
         // v11: 引っかかり帯は支点が縁で回転が暴れやすいため追加傾きを抑える
@@ -3148,7 +3642,7 @@ function updateSwallow(dt) {
       }
       const du = Math.min(1, e.dropT / e.dropDur);
       const tt = e.dropDur * du;
-      const distNow = e.dropV0 * tt + 0.5 * DROP_G * tt * tt;
+      const distNow = e.dropV0 * tt + 0.5 * (e.dropG || DROP_G) * tt * tt;
       const tiltA = e.tiltMax + e.dropExtraTilt * (1 - (1 - du) * (1 - du)) + (e.extraTip || 0);
       _tiltQ.setFromAxisAngle(e.tiltAxis, tiltA);
       _q2.copy(_tiltQ).multiply(e.fromQuat);
@@ -3157,10 +3651,16 @@ function updateSwallow(dt) {
       _pv.y = e.fromY - e.settle - distNow;
       fadeBySink(e, e.settle + distNow);
       const bp = Math.min(1, (e.t - e.hangDur) / (e.tipDur + (e.dropDurEst || 0.4)));
-      const follow = bp * bp * 0.6;
+      const fx2 = Math.min(1, bp / 0.75);
+      const follow = fx2 * fx2 * (3 - 2 * fx2); // v13: B1 と同じ 100% 追従
       _pv.x += (holeState.pos.x - e.holeStartX) * follow;
       _pv.z += (holeState.pos.z - e.holeStartZ) * follow;
       applyEdiblePose(e, _pv, _q2);
+      if (e.type === 'obj' || e.type === 'inst') { // v13: リング帯へのめり込み解消
+        const o = edibleTransform(e);
+        const lift = hullLift(e, o.position, o.quaternion, true, 0.9);
+        if (lift > 0.002) { _pv.copy(o.position); _pv.y += lift; applyEdiblePose(e, _pv, o.quaternion); }
+      }
       measureFall(e); // v11: 支持率・めり込み計測
       // 支持率が高い間は縁に乗っている (held)。沈下は支持が外れてから。
       // window.__guardOff=true で v10 挙動 (ゲート無効・計測のみ) になる
@@ -3174,9 +3674,15 @@ function updateSwallow(dt) {
         // また extraTip が上限に達しても収まらない物は沈めない (v11 は
         // 上限到達でゲートが外れ、収まらないまま沈む経路が残っていた)
         const thNow = e.tiltMax + (e.dropExtraTilt || 0) * (1 - (1 - du) * (1 - du)) + (e.extraTip || 0);
+        // v13 総点検: 従来は sin 項に全高 (vertH) を使っていたため、背の
+        // 高い建物は「完全に倒れても投影が開口を超える」計算になり、
+        // 町で一番高いランドマーク塔 (高さ約105m) が最大の穴でも永久に
+        // 飲み込めなかった。開口面を通過する断面は footprint の奥行き
+        // (fpW) で決まるため、sin 項は fpW にする。また完全倒伏時の
+        // 投影 (= fpW) がゲートを超える物も通れるよう下限を設ける
         const ext = Math.abs(Math.cos(thNow)) * (e.fpL || Math.max(e.len, e.size))
-          + Math.abs(Math.sin(thNow)) * (e.vertH ?? e.height);
-        if (ext > D * 1.05) e.held = true;
+          + Math.abs(Math.sin(thNow)) * (e.fpW || e.size);
+        if (ext > Math.max(D * 1.05, (e.fpW || e.size) * 1.02)) e.held = true;
       }
       // v12: 引っかかって沈めない状態が長く続くのは「イライラする停滞」
       // になる。キャッチ帯で 2.2s 支え続けたら、倒せる物はその場に
@@ -3213,7 +3719,8 @@ function resetTown() {
     // リセットでは町の初期状態に揃える)
     if (e.toppled || e.state === 'toppling') {
       if (e.standPos && e.standQuat) {
-        if (e.type === 'obj') { e.obj.visible = true; applyDepthFade(e, 1); }
+        if (e.type === 'obj') e.obj.visible = true;
+        if (e.type === 'obj' || e.type === 'inst') applyDepthFade(e, 1);
         applyEdiblePose(e, e.standPos, e.standQuat);
         e.baseQuat.copy(e.standQuat);
       }
@@ -3259,7 +3766,8 @@ function resetTown() {
     }
     // obj / inst: 開始時に保存した静止姿勢 (fromPos/fromQuat) へ戻す
     if (e.fromPos && e.fromQuat) {
-      if (e.type === 'obj') { e.obj.visible = true; applyDepthFade(e, 1); }
+      if (e.type === 'obj') e.obj.visible = true;
+      applyDepthFade(e, 1); // v13: inst の instanceColor フェードも戻す
       applyEdiblePose(e, e.fromPos, e.fromQuat);
     }
     e.state = 'idle';
@@ -3545,6 +4053,7 @@ addEventListener('resize', () => {
     camDistSmooth = camDistFor(holeState.diameter);
     const co0 = camOffset();
     camera.position.set(holeState.pos.x, co0.height, holeState.pos.z + co0.back);
+    finishLoadProgress(); // v13: 実際に完了した時点でだけ 100% にする
     DOM.loading.style.opacity = '0';
     setTimeout(() => DOM.loading.remove(), 600);
     // ローダー経由の場合はスプラッシュを外す

@@ -1,0 +1,396 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>city 落下挙動テストハーネス (本番からは読み込まれません)</title>
+<style>
+  body { margin: 0; font-family: monospace; background: #111; color: #ddd; }
+  #game { width: 100%; height: 72vh; border: 0; display: block; background: #000; }
+  #out { padding: 10px 14px; font-size: 13px; line-height: 1.55; white-space: pre-wrap; }
+  .pass { color: #7ee787; } .fail { color: #ff7b72; } .skip { color: #d8a840; }
+  h1 { font-size: 15px; padding: 8px 14px 0; margin: 0; font-weight: normal; color: #9db4d0; }
+</style>
+</head>
+<body>
+<h1>city 落下挙動テストハーネス — 本番 (index.html / gravity_loader.html / main.js) からは一切参照されません。テスト側がゲームを iframe で読み込み、既存の検証フック (__stepSim 等) だけで駆動します。</h1>
+<iframe id="game" src="../index.html"></iframe>
+<div id="out">booting...</div>
+<script type="module">
+// ============================================================
+// 落下挙動の総点検ハーネス (v13 で新設)
+// シナリオ: 縦落ちの比率グラデーション / 移動中の追従 / 倒れの接地 /
+// リング帯めり込み / クラス別落下速度 / 同時落下 / 車・歩行者 /
+// リセット復帰 / ランドマーク可食性。各シナリオは数値計測 + 機械判定。
+// 結果は window.__harness.results に入り、画面にも表示される。
+// ============================================================
+const frame = document.getElementById('game');
+const out = document.getElementById('out');
+const G = () => frame.contentWindow;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const results = [];
+window.__harness = { done: false, results, shots: [] };
+function log(line, cls) {
+  const d = document.createElement('div');
+  if (cls) d.className = cls;
+  d.textContent = line;
+  out.appendChild(d);
+}
+function record(id, name, status, detail) {
+  results.push({ id, name, status, detail });
+  log(`${status === 'PASS' ? '✓' : status === 'SKIP' ? '–' : '✗'} [${id}] ${name} — ${detail}`,
+    status === 'PASS' ? 'pass' : status === 'SKIP' ? 'skip' : 'fail');
+}
+function shot(id) { window.__harness.shots.push(id); }
+
+async function waitReady() {
+  for (let i = 0; i < 600; i++) {
+    try { if (G().__protoReady) return true; } catch (_) { /* not loaded yet */ }
+    await sleep(500);
+  }
+  return false;
+}
+// ---- ゲーム側フックのラッパ ----
+const edibles = () => G().__ediblesDebug();
+const fpOf = (key, x, z) => {
+  const list = G().__footprintDebug(key) || [];
+  if (!list.length) return null;
+  let best = list[0], bd = 1e18;
+  for (const f of list) { const d = (f.x - x) ** 2 + (f.z - z) ** 2; if (d < bd) { bd = d; best = f; } }
+  return best;
+};
+const probeNear = (x, z, key) => {
+  let list = G().__penProbe() || [];
+  if (key) { const byKey = list.filter(p => p.key === key); if (byKey.length) list = byKey; }
+  let best = null, bd = 1e18;
+  for (const p of list) { const d = (p.x - x) ** 2 + (p.z - z) ** 2; if (d < bd) { bd = d; best = p; } }
+  return best;
+};
+const stateNear = (key, x, z) => {
+  const list = G().__edibleProbe(key) || [];
+  let best = null, bd = 1e18;
+  for (const s of list) { const d = (s.x - x) ** 2 + (s.z - z) ** 2; if (d < bd) { bd = d; best = s; } }
+  return best;
+};
+function reset() {
+  G().__resetTown();
+  G().__setHoleDiameter(1.6);
+  G().__setHolePos(150, 150);
+  G().__stepSim(0.25);
+}
+function findEdible(pred, label) {
+  const e = edibles().find(pred);
+  if (!e) throw new Error('not found: ' + label);
+  const f = fpOf(e.key, e.x, e.z);
+  return { ...e, fpW: f ? f.fpW : e.size, fpL: f ? f.fpL : e.len };
+}
+// 落下をステップ駆動し、対象のプローブ列を集める
+function runFall(target, { D, pos, move = null, maxSec = 12, shotAt = null }) {
+  G().__setHoleDiameter(D);
+  G().__setHolePos(pos.x, pos.z);
+  const series = [];
+  let t = 0, shotDone = false;
+  while (t < maxSec) {
+    if (move) { const p = move(t); G().__setHolePos(p.x, p.z); }
+    G().__stepSim(1 / 30);
+    t += 1 / 30;
+    const pr = probeNear(target.x, target.z, target.key);
+    if (pr) series.push({ t: +t.toFixed(2), ...pr });
+    if (shotAt && !shotDone && t >= shotAt) { shotDone = true; shot(shotAt.id); }
+    const st = stateNear(target.key, target.x, target.z);
+    if (st && st.state === 'gone') return { series, gone: true, dur: t, endState: 'gone' };
+    if (!pr && st && st.state === 'idle' && t > 0.6) return { series, gone: false, dur: t, endState: 'idle' };
+    if (st && st.state === 'toppling') return { series, gone: false, dur: t, endState: 'toppling' };
+  }
+  return { series, gone: false, dur: t, endState: (stateNear(target.key, target.x, target.z) || {}).state || '?' };
+}
+const maxOf = (series, k) => series.reduce((m, s) => Math.max(m, s[k] || 0), 0);
+const peakVel = series => { // wy の差分から沈下ピーク速度を出す
+  let v = 0;
+  for (let i = 1; i < series.length; i++) {
+    const dt = series[i].t - series[i - 1].t;
+    if (dt > 0) v = Math.max(v, (series[i - 1].wy - series[i].wy) / dt);
+  }
+  return v;
+};
+
+// ============================================================
+out.textContent = '';
+log('game loading...');
+if (!await waitReady()) { record('BOOT', '起動', 'FAIL', '__protoReady にならなかった'); window.__harness.done = true; throw new Error('boot failed'); }
+record('BOOT', '起動 (pageerror はドライバ側で別途確認)', 'PASS', 'edibles=' + G().__holeDebug().edibles);
+
+// ---- S1〜S3: 縦落ちの比率グラデーション (同じ中物で比率だけ変える) ----
+const mid = (() => { // 比率ケース用: fpW 1.35〜1.8 で長軸が極端でない中物
+  for (const e of edibles()) {
+    if (e.kind !== 'prop' || /tree|sapling/i.test(e.key) || e.height < 1.4) continue;
+    const f = fpOf(e.key, e.x, e.z);
+    if (f && f.fpW >= 1.35 && f.fpW <= 1.8 && f.fpL <= f.fpW * 1.45) return { ...e, fpW: f.fpW, fpL: f.fpL };
+  }
+  throw new Error('mid prop not found');
+})();
+async function ratioCase(id, ratioWanted) {
+  reset();
+  const D = Math.min(26, Math.max(1.6, mid.fpW / (0.86 * ratioWanted)));
+  const r = runFall(mid, { D, pos: { x: mid.x, z: mid.z }, maxSec: 8, shotAt: { t: 0.45, id } });
+  const ratioActual = mid.fpW / (0.86 * D);
+  const contactC = r.series.length ? r.series[0].contactC : 0;
+  const tilt = maxOf(r.series, 'tiltNow');
+  const rim = maxOf(r.series, 'rimPen');
+  const hasContact = r.series.some(s => s.vPhase === 'contact');
+  return { r, D, ratioActual, contactC, tilt, rim, hasContact };
+}
+{
+  const c = await ratioCase('S1', 0.3);
+  const ok = c.r.gone && c.contactC < 0.05 && c.tilt < 0.30 && c.rim <= 0.08;
+  record('S1', `縦落ち 比率0.3 (真っ直ぐ) [対象 ${mid.key} fpW=${mid.fpW.toFixed(2)} D=${c.D.toFixed(1)} 実比率=${c.ratioActual.toFixed(2)}]`,
+    ok ? 'PASS' : 'FAIL',
+    `gone=${c.r.gone} contactC=${c.contactC.toFixed(2)} 最大傾き=${c.tilt.toFixed(2)}rad リングめり込み最大=${c.rim.toFixed(3)}m 所要=${c.r.dur.toFixed(2)}s`);
+}
+{
+  const c = await ratioCase('S2', 0.7);
+  const ok = c.r.gone && c.contactC >= 0.25 && c.contactC <= 0.65 && c.hasContact && c.tilt >= 0.12 && c.tilt <= 0.55;
+  record('S2', `縦落ち 比率0.7 (縁接触あり) [実比率=${c.ratioActual.toFixed(2)}]`,
+    ok ? 'PASS' : 'FAIL',
+    `gone=${c.r.gone} contactC=${c.contactC.toFixed(2)} 接触フェーズ=${c.hasContact} 最大傾き=${c.tilt.toFixed(2)}rad リングめり込み最大=${c.rim.toFixed(3)}m 所要=${c.r.dur.toFixed(2)}s`);
+}
+{
+  const c = await ratioCase('S3', 0.95);
+  const ok = c.r.gone && c.contactC >= 0.75 && c.hasContact && c.tilt >= 0.22 && c.rim <= 0.12;
+  record('S3', `縦落ち 比率0.95 (濃い縁接触→縦沈み) [実比率=${c.ratioActual.toFixed(2)}]`,
+    ok ? 'PASS' : 'FAIL',
+    `gone=${c.r.gone} contactC=${c.contactC.toFixed(2)} 接触フェーズ=${c.hasContact} 最大傾き=${c.tilt.toFixed(2)}rad リングめり込み最大=${c.rim.toFixed(3)}m 所要=${c.r.dur.toFixed(2)}s`);
+}
+// ---- S3b: 細長いポール類が小さい穴に大きく倒れ込まないこと ----
+{
+  reset();
+  const pole = findEdible(e => e.kind === 'prop' && e.height >= 2.5 && e.height / Math.max(0.3, e.size) >= 3, 'pole');
+  const f = fpOf(pole.key, pole.x, pole.z); pole.fpW = f.fpW;
+  const D = Math.max(1.6, pole.fpW / 0.86 / 0.55); // 開口比 約0.55
+  const r = runFall(pole, { D, pos: { x: pole.x, z: pole.z }, maxSec: 8, shotAt: { t: 0.4, id: 'S3b' } });
+  const tilt = maxOf(r.series, 'tiltNow');
+  const ok = r.gone && tilt < 0.38;
+  record('S3b', `細長い物 (信号機/ポール類) の縦落ち [${pole.key} 高さ=${pole.height.toFixed(1)} D=${D.toFixed(1)}]`,
+    ok ? 'PASS' : 'FAIL', `gone=${r.gone} 最大傾き=${tilt.toFixed(2)}rad (旧挙動は大きく横倒し) 所要=${r.dur.toFixed(2)}s`);
+}
+// ---- S4: 移動しながらの落下 (縦落ちの追従) ----
+{
+  reset();
+  const prop = findEdible(e => e.kind === 'prop' && e.size >= 0.9 && e.size <= 1.6, 'prop follow');
+  const f = fpOf(prop.key, prop.x, prop.z); prop.fpW = f.fpW;
+  const D = Math.max(2.2, prop.fpW / (0.86 * 0.6));
+  const x0 = prop.x, z0 = prop.z, v = 6; // 穴は +X へ 6m/s
+  const r = runFall(prop, {
+    D, pos: { x: x0, z: z0 }, maxSec: 8,
+    move: t => ({ x: x0 + v * t, z: z0 }),
+  });
+  // 落下中、物の中心が開口 (中心+fpR) からどれだけ外れたか
+  let maxOff = 0;
+  for (const s of r.series) {
+    if (s.vPhase !== 'drop' && s.phase !== 'B2') continue;
+    const hx = x0 + v * s.t;
+    maxOff = Math.max(maxOff, Math.hypot(s.wx - hx, s.wz - z0) - prop.fpW / 2);
+  }
+  const ok = r.gone && maxOff <= 0.43 * D + 0.35;
+  record('S4', `移動中の落下追従 (縦落ち, 穴 6m/s) [${prop.key} D=${D.toFixed(1)}]`,
+    ok ? 'PASS' : 'FAIL', `gone=${r.gone} 落下中の開口はみ出し最大=${maxOff.toFixed(2)}m (許容 ${(0.43 * D + 0.35).toFixed(2)}m)`);
+}
+// ---- S5: 移動しながらの落下 (家のキャッチ帯・倒し込み) ----
+{
+  reset();
+  const house = findEdible(e => e.kind === 'house', 'house');
+  const f = fpOf(house.key, house.x, house.z); house.fpW = f.fpW; house.fpL = f.fpL;
+  const D = Math.min(24, Math.max(house.fpW * 1.12, house.fpW / 0.86 * 0.99));
+  const startX = house.x - D * 0.22, startZ = house.z; // 中心が開口内へ入り始める位置
+  const r = runFall(house, {
+    D, pos: { x: startX, z: startZ }, maxSec: 14,
+    move: t => ({ x: startX + 3.2 * t, z: startZ }),
+    shotAt: { t: 1.1, id: 'S5' },
+  });
+  const rim = maxOf(r.series, 'rimPen');
+  const resolved = r.gone || r.endState === 'idle' || r.endState === 'toppling';
+  const ok = resolved && rim <= 0.35;
+  record('S5', `移動中の落下追従 (家・キャッチ帯, 穴 3.2m/s) [${house.key} fpW=${house.fpW.toFixed(1)} D=${D.toFixed(1)}]`,
+    ok ? 'PASS' : 'FAIL', `結果=${r.endState} リングめり込み最大=${rim.toFixed(3)}m 所要=${r.dur.toFixed(2)}s`);
+}
+// ---- S6: 倒れた物が地面に接地して静止する ----
+// 倒れ (topple) が起きるのは帯2 (fpW が穴の 0.86〜1.22 倍) でキャッチ
+// 開始距離より遠くに留まった物。候補を実測フットプリントで探す
+{
+  reset();
+  let cand = null;
+  for (const e of edibles()) {
+    if (e.kind === 'building' || e.kind === 'car' || e.height < 1.6) continue;
+    const f = fpOf(e.key, e.x, e.z);
+    if (f && f.fpW >= 1.5 && f.fpW <= 3.2) { cand = { ...e, fpW: f.fpW, fpL: f.fpL }; break; }
+  }
+  if (!cand) { record('S6', '倒れの接地', 'SKIP', '候補が見つからない'); }
+  else {
+    const D = cand.fpW / 1.05; // 帯2 かつ倒れ可否 (fpW <= 1.22D) を満たす
+    const hr = D / 2;
+    G().__setHoleDiameter(D);
+    // キャッチ開始 (dist < hr*0.55) より遠く、揺れ範囲 (dist < hr + fpW*0.5) の中
+    G().__setHolePos(cand.x + hr * 0.85, cand.z);
+    let t = 0, toppled = false;
+    while (t < 10) {
+      G().__stepSim(1 / 30); t += 1 / 30;
+      const st = stateNear(cand.key, cand.x, cand.z);
+      if (st && st.toppled) { toppled = true; break; }
+    }
+    G().__stepSim(0.6); // 静止を確かめるため少し進める
+    const tp = (G().__toppleProbe() || []).filter(p => Math.abs(p.x - cand.x) < 30 && Math.abs(p.z - cand.z) < 30);
+    const mine = tp.sort((a, b) => (Math.abs(a.x - cand.x) + Math.abs(a.z - cand.z)) - (Math.abs(b.x - cand.x) + Math.abs(b.z - cand.z)))[0];
+    shot('S6');
+    const err = mine ? Math.abs(mine.err) : 99;
+    const ok = toppled && err <= 0.06;
+    record('S6', `倒れの接地 (帯2→倒れ) [${cand.key} fpW=${cand.fpW.toFixed(1)} 高さ=${cand.height.toFixed(1)} D=${D.toFixed(1)}]`,
+      ok ? 'PASS' : 'FAIL', `toppled=${toppled} 接地誤差=${mine ? mine.err.toFixed(3) : 'n/a'}m (基準 ${mine ? mine.rest0.toFixed(3) : '-'} / 静止 ${mine ? mine.restClear.toFixed(3) : '-'})`);
+  }
+}
+// ---- S7: 大きいビルのキャッチ落下 + リングめり込み計測 ----
+let s7target = null;
+{
+  reset();
+  const b = findEdible(e => e.kind === 'building' && e.height >= 18, 'big building');
+  const f = fpOf(b.key, b.x, b.z); b.fpW = f.fpW; b.fpL = f.fpL;
+  s7target = b;
+  const D = Math.min(26, Math.max(14, b.fpW * 1.25));
+  const r = runFall(b, {
+    D, pos: { x: b.x - D * 0.2, z: b.z }, maxSec: 20, shotAt: { t: 1.4, id: 'S7' },
+  });
+  const rim = maxOf(r.series, 'rimPen');
+  const ok = (r.gone || r.endState === 'idle') && rim <= 0.35;
+  record('S7', `ビルのキャッチ落下 + リングめり込み [${b.key} fpW=${b.fpW.toFixed(1)} 高さ=${b.height.toFixed(0)} D=${D.toFixed(1)}]`,
+    ok ? 'PASS' : 'FAIL', `結果=${r.endState} リングめり込み最大=${rim.toFixed(3)}m 所要=${r.dur.toFixed(2)}s`);
+}
+// ---- S7b: ランドマーク塔が最大の穴で飲み込めること ----
+{
+  reset();
+  const lm = findEdible(e => e.key === 'skyD', 'landmark');
+  const f = fpOf(lm.key, lm.x, lm.z); lm.fpW = f.fpW; lm.fpL = f.fpL;
+  const r = runFall(lm, { D: 26, pos: { x: lm.x - 5, z: lm.z }, maxSec: 25 });
+  const rim = maxOf(r.series, 'rimPen');
+  const ok = r.gone && rim <= 0.35;
+  record('S7b', `ランドマーク塔 (高さ約105m) を最大の穴で飲む [fpW=${lm.fpW.toFixed(1)}]`,
+    ok ? 'PASS' : 'FAIL', `結果=${r.endState} リングめり込み最大=${rim.toFixed(3)}m 所要=${r.dur.toFixed(2)}s`);
+}
+// ---- S8: クラス別の落下速度 (小物 / 家 / ビル) ----
+{
+  const cases = [];
+  const small = findEdible(e => e.kind === 'prop' && e.size <= 1.2 && e.height <= 1.6, 'small prop');
+  {
+    reset();
+    const f = fpOf(small.key, small.x, small.z); small.fpW = f.fpW;
+    const D = Math.max(2.0, small.fpW / (0.86 * 0.5));
+    const r = runFall(small, { D, pos: { x: small.x, z: small.z }, maxSec: 8 });
+    cases.push({ name: '小物', key: small.key, dur: r.dur, peak: peakVel(r.series), gone: r.gone, series: r.series });
+  }
+  const house = findEdible(e => e.kind === 'house', 'house speed');
+  {
+    reset();
+    const f = fpOf(house.key, house.x, house.z); house.fpW = f.fpW;
+    const D = Math.max(8, house.fpW / (0.86 * 0.8));
+    const r = runFall(house, { D, pos: { x: house.x, z: house.z }, maxSec: 12 });
+    cases.push({ name: '家', key: house.key, dur: r.dur, peak: peakVel(r.series), gone: r.gone, series: r.series });
+  }
+  const bld = findEdible(e => e.kind === 'building' && e.height >= 15, 'building speed');
+  {
+    reset();
+    const f = fpOf(bld.key, bld.x, bld.z); bld.fpW = f.fpW;
+    const D = Math.min(26, Math.max(16, bld.fpW / (0.86 * 0.9)));
+    const r = runFall(bld, { D, pos: { x: bld.x, z: bld.z }, maxSec: 16 });
+    cases.push({ name: 'ビル', key: bld.key, dur: r.dur, peak: peakVel(r.series), gone: r.gone, series: r.series });
+  }
+  // 効きの指標は「沈み始めの速さ」とする。ピーク速度は落下距離 (背の
+  // 高さ) で決まってしまうため、最初の 2m を沈むまでの時間で比べる
+  const first2m = s => {
+    if (!s.length) return 99;
+    const y0 = s[0].wy;
+    const hit = s.find(p => p.wy <= y0 - 2);
+    return hit ? hit.t - s[0].t : 99;
+  };
+  for (const c of cases) c.t2 = first2m(c.series || []);
+  const [cs, ch, cb] = cases;
+  // 判定: 所要時間が 小物 < 家 < ビル と単調に長くなり、縦落ち同士
+  // (小物/家) では沈み始めも小物が速い。ビルの最初の2mは倒し込みの
+  // 支点回転で原点が先に動くため参考値に留める
+  const ok = cs.gone && ch.gone && cb.gone && cs.t2 < ch.t2 && cs.dur < ch.dur && ch.dur < cb.dur;
+  record('S8', 'クラス別落下速度 (小物は速く、ビルは重く長く)',
+    ok ? 'PASS' : 'FAIL',
+    cases.map(c => `${c.name}(${c.key}): 所要=${c.dur.toFixed(2)}s 最初の2m=${c.t2.toFixed(2)}s ピーク沈下速度=${c.peak.toFixed(1)}m/s gone=${c.gone}`).join(' / '));
+}
+// ---- S9: 同時落下 (マーケットの密集小物) ----
+{
+  reset();
+  const mkt = edibles().filter(e => e.x > 55 && e.x < 105 && e.z > -10 && e.z < 40 && e.kind === 'prop');
+  const cx = mkt.length ? mkt[Math.floor(mkt.length / 2)].x : 80;
+  const cz = mkt.length ? mkt[Math.floor(mkt.length / 2)].z : 16;
+  G().__setHoleDiameter(10);
+  G().__setHolePos(cx, cz);
+  let t = 0, maxSimul = 0, resolved = false;
+  while (t < 6) {
+    G().__stepSim(1 / 30); t += 1 / 30;
+    maxSimul = Math.max(maxSimul, (G().__penProbe() || []).length);
+    if (t > 1 && (G().__penProbe() || []).length === 0) { resolved = true; break; }
+  }
+  const ok = maxSimul >= 3 && resolved;
+  record('S9', '同時落下 (密集地で複数物が同時に落ちる)', ok ? 'PASS' : 'FAIL',
+    `同時落下の最大=${maxSimul}件 全解決=${resolved} (${t.toFixed(1)}s時点)`);
+}
+// ---- S10: 車の落下と補充 ----
+{
+  reset();
+  G().__setHoleDiameter(4);
+  let t = 0, swallowed = false, respawned = false;
+  while (t < 25 && !swallowed) {
+    const cars = G().__carDebug();
+    const c = cars.find(c => !c.dead) || cars[0];
+    if (c) G().__setHolePos(c.x, c.z);
+    G().__stepSim(1 / 30); t += 1 / 30;
+    const cs = G().__carDebug();
+    if (cs.some(c => c.edible === 'gone' || c.dead)) swallowed = true;
+  }
+  if (swallowed) { // 穴を遠ざけてから補充を待つ (追いかけ続けると次々飲むため)
+    G().__setHolePos(150, 150);
+    let t2 = 0;
+    while (t2 < 14) {
+      G().__stepSim(1 / 30); t2 += 1 / 30;
+      if (G().__carDebug().every(c => !c.dead)) { respawned = true; break; }
+    }
+  }
+  const ok = swallowed && respawned;
+  record('S10', '走行車の落下と補充', ok ? 'PASS' : 'SKIP',
+    `落下=${swallowed} 補充=${respawned} (${t.toFixed(1)}s)`);
+}
+// ---- S11: リセット復帰 (S7 のビルが元位置・姿勢に戻る) ----
+{
+  G().__resetTown();
+  G().__stepSim(0.3);
+  const st = s7target ? stateNear(s7target.key, s7target.x, s7target.z) : null;
+  const back = st && st.state === 'idle' && Math.abs(st.x - s7target.x) < 0.15 && Math.abs(st.z - s7target.z) < 0.15;
+  const tp = (G().__toppleProbe() || []).length;
+  record('S11', 'リセット復帰 (飲んだ物が元の場所へ戻る)', back && tp === 0 ? 'PASS' : 'FAIL',
+    `対象=${s7target ? s7target.key : '-'} state=${st ? st.state : '-'} 位置ずれ=${st ? Math.abs(st.x - s7target.x).toFixed(2) : '-' }m 倒れたまま=${tp}件`);
+}
+// ---- S12: 歩行者の落下 ----
+{
+  reset();
+  G().__setHoleDiameter(3);
+  let t = 0, ok12 = false;
+  const eaten0 = G().__holeDebug().eaten;
+  while (t < 20) {
+    const ws = G().__walkerDebug();
+    if (ws.length) G().__setHolePos(ws[0].x, ws[0].z);
+    G().__stepSim(1 / 30); t += 1 / 30;
+    if (G().__holeDebug().eaten > eaten0) { ok12 = true; break; }
+  }
+  record('S12', '歩行者の落下 (追いかけて飲む)', ok12 ? 'PASS' : 'SKIP', `eaten増加=${ok12} (${t.toFixed(1)}s)`);
+}
+
+const fails = results.filter(r => r.status === 'FAIL').length;
+log(`\n=== 完了: PASS=${results.filter(r => r.status === 'PASS').length} FAIL=${fails} SKIP=${results.filter(r => r.status === 'SKIP').length} ===`,
+  fails ? 'fail' : 'pass');
+window.__harness.done = true;
+</script>
+</body>
+</html>

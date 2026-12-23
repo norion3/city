@@ -102,6 +102,33 @@
       letter-spacing: 0.04em;
     }
 
+    /* v13: ロード進捗バー (main.js の setLoadProgress が幅と残り時間を更新) */
+    .loader-progress {
+      width: min(280px, 70vw);
+      height: 6px;
+      margin-top: 14px;
+      border-radius: 9999px;
+      background: rgba(148, 163, 184, 0.24);
+      overflow: hidden;
+    }
+
+    #loader-progress-fill {
+      display: block;
+      height: 100%;
+      width: 0%;
+      border-radius: 9999px;
+      background: #38bdf8;
+      transition: width 0.25s ease;
+    }
+
+    .loader-progress-eta {
+      margin: 8px 0 0;
+      font-size: 12px;
+      color: #94a3b8;
+      letter-spacing: 0.04em;
+      min-height: 1.2em;
+    }
+
     #loader-error-box {
       display: none;
       margin-top: 18px;
@@ -148,6 +175,8 @@
   <div id="gravity-loader-splash" role="status" aria-live="polite">
     <div id="loader-spinner" class="loader-spinner" aria-hidden="true"></div>
     <p id="loader-status" class="loader-status">データ読み込み中...</p>
+    <div class="loader-progress"><i id="loader-progress-fill"></i></div>
+    <p id="loader-progress-eta" class="loader-progress-eta"></p>
     <div id="loader-error-box">
       <p id="loader-error-msg">アプリの読み込みに失敗しました。通信環境をご確認のうえ再読み込みしてください。</p>
       <div id="loader-reload-btn" role="button" tabindex="0">再読み込み</div>
