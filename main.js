@@ -980,6 +980,33 @@ async function buildCity() {
     loadModel(p).catch(err => { console.error('model load failed:', p, err); return new THREE.Group(); })
       .then(m => { modelsDone++; setLoadProgress(0.78 * modelsDone / entries.length); return m; })));
   entries.forEach(([k], i) => { M[k] = loaded[i]; });
+  // v15 (項目4): 実機で自転車がピカピカとちらついた。原因は形状でなく
+  // テクスチャサンプラ: パレット (64x64) が mag=NEAREST /
+  // min=NEAREST_MIPMAP_NEAREST で、細い部品の縮小表示でテクセルが
+  // 点滅する。同パック・同一パレット・同一サンプラの moped も同じ
+  // 特徴のため、対象キーのみフィルタを線形+異方性へ切り替える
+  // (形状・色・配置は不変。面の大きい家・人は NEAREST のままで
+  //  実害がなく、パレット境界のにじみを避けるため一括変更しない)
+  {
+    const SMOOTH_TEX_KEYS = new Set(['bicycle', 'moped']);
+    const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+    for (const k of SMOOTH_TEX_KEYS) {
+      if (!M[k]) continue;
+      const seen = new Set();
+      M[k].traverse(n => {
+        if (!n.isMesh) return;
+        (Array.isArray(n.material) ? n.material : [n.material]).forEach(m => {
+          if (m && m.map && !seen.has(m.map)) {
+            seen.add(m.map);
+            m.map.magFilter = THREE.LinearFilter;
+            m.map.minFilter = THREE.LinearMipmapLinearFilter;
+            m.map.anisotropy = maxAniso;
+            m.map.needsUpdate = true;
+          }
+        });
+      });
+    }
+  }
   prepareRoofVariants(); // v11: 住宅の屋根色バリエーション (配置前に準備)
 
   // v6 追加6: AgentOnAir 車両/タワーは原点が中心にあるため、接地するよう
@@ -2381,25 +2408,38 @@ window.__ediblesDebug = () => edibles
 // 音が出ない環境でもゲームは止めない
 let AC = null, sfxMaster = null, sfxNoiseBuf = null;
 let sfxMuted = false; // v12: 音量ボタンで切り替えるミュート状態
-/* ---------- v14 (項目5): バックグラウンド復帰後の音声復旧 ----------
+/* ---------- v14 (項目5) + v15 (項目5): バックグラウンド復帰後の音声復旧 ----------
  * 設計書 v5.5.0 第6.2章の手順に沿う。iOS WebView では別画面へ出て
  * 戻ると AudioContext が suspended / interrupted になり、resume()
- * だけでは復旧しないことがある。音量ボタンはゲイン切替のみのため
- * 従来は「ボタンを押しても直らない」状態だった。手順:
+ * だけでは復旧しないことがある。手順:
  *  - 離脱 (hidden / pagehide / blur) で復旧フラグを立てる (音オン時のみ)
  *  - 復帰 (visible / pageshow / focus) では resume() を試みるだけにし、
  *    フラグは消さない
- *  - 復帰後の最初のユーザー操作 (capture で入力処理より先) で
- *    hardInitAudio() = 旧 context を閉じて新規作成し直す
- *  - onstatechange と currentTime のゾンビ監視でもフラグを立てる */
+ *  - 復帰後の最初のユーザー操作で 2 段構え復旧 (下記リスナー部)
+ *  - onstatechange と currentTime のゾンビ監視でもフラグを立てる
+ * v15 (項目5) 仕様不適合の修正: v14 実装は (a) 音量ボタンが sfxUnlock
+ * 経由でフラグがあるときしか再初期化せず、(b) 1 段目のタッチで
+ * フラグを消費したのに新 Context が running にならないと、以後
+ * どの操作でも直らない (実機: 「音量ボタンのオンオフでも直らない」)。
+ * 設計書 6.2 の規定どおりに直す:
+ *  - 音量ボタンの ON 切替はフラグ無関係に無条件で hardInitAudio()
+ *    (確認音はハード初期化関数の中から専用に鳴らす = 設計書 6.1)
+ *  - 復旧は 2 段構え: 1 段目 touchstart/mousedown capture で
+ *    hardInitAudio + pendingTouchendUnlock を立て、2 段目
+ *    touchend/click capture で resume + 無音バッファのダメ押し
+ *  - 音量ボタン自身のタップは capture 側の対象から除外する
+ *    (ボタンのハンドラがハード初期化を担い、二重発火させない) */
 let needsAudioRecovery = false, sfxHardInits = 0, sfxGraceUntil = 0, sfxHardInitBusy = false;
+let pendingTouchendUnlock = false; // v15 (項目5): 2 段目アンロック待ち
 function sfxBuildContext() {
   const Ctor = window.AudioContext || window.webkitAudioContext;
   if (!Ctor) return false;
   AC = new Ctor();
   const comp = AC.createDynamicsCompressor();
-  comp.threshold.value = -20; comp.knee.value = 18; comp.ratio.value = 10;
-  comp.attack.value = 0.002; comp.release.value = 0.18;
+  // v15 (項目1): リミッタ寄りに締める。同時多発時でも合算ピークが
+  // 天井を越えないための最終段 (クラス別ゲインと発音数減衰が主対策)
+  comp.threshold.value = -12; comp.knee.value = 6; comp.ratio.value = 20;
+  comp.attack.value = 0.003; comp.release.value = 0.24;
   sfxMaster = AC.createGain(); sfxMaster.gain.value = sfxMuted ? 0 : 0.5; // 全体は控えめ
   sfxMaster.connect(comp); comp.connect(AC.destination);
   // v14 (項目3): 吸い込み音のノイズ素材 (ブラウンノイズ寄せ、暗い音色)
@@ -2414,8 +2454,8 @@ function sfxBuildContext() {
   };
   return true;
 }
-async function hardInitAudio() {
-  if (sfxHardInitBusy) return; // capture 復旧と sfxUnlock の二重起動を防ぐ
+async function hardInitAudio(opts = {}) {
+  if (sfxHardInitBusy) return; // capture 復旧とボタン側の二重起動を防ぐ
   sfxHardInitBusy = true;
   sfxGraceUntil = performance.now() + 300; // 生成直後の状態遷移も抑止対象に含める
   try {
@@ -2431,10 +2471,27 @@ async function hardInitAudio() {
       // 無音バッファを同期的に鳴らし、iOS のアンロックを確実にする
       const b = AC.createBuffer(1, 1, AC.sampleRate);
       const src = AC.createBufferSource(); src.buffer = b; src.connect(AC.destination); src.start(0);
+      // v15 (項目5): 確認音はハード初期化関数の中から専用に鳴らす
+      // (設計書 6.1: ON ボタン直後の確認音のみ、停止中発音の遮断の
+      //  例外としてこの関数内から再生する)。短く控えめな 1 音
+      if (opts.confirm && !sfxMuted && sfxMaster) {
+        const t0 = AC.currentTime;
+        const o = AC.createOscillator(); o.type = 'triangle';
+        o.frequency.setValueAtTime(740, t0);
+        o.frequency.exponentialRampToValueAtTime(520, t0 + 0.09);
+        const g = AC.createGain();
+        g.gain.setValueAtTime(0, t0);
+        g.gain.linearRampToValueAtTime(0.13, t0 + 0.012);
+        g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.11);
+        o.connect(g); g.connect(sfxMaster);
+        o.start(t0); o.stop(t0 + 0.12);
+        sfxConfirmPlayed++;
+      }
     } catch (_) { /* 失敗しても次の操作で再試行される */ }
   } catch (_) { /* 音が出なくてもゲームは続行 */ }
   finally { sfxHardInitBusy = false; }
 }
+let sfxConfirmPlayed = 0;
 function sfxUnlock() {
   try {
     if (needsAudioRecovery) { hardInitAudio(); return; }
@@ -2454,10 +2511,34 @@ function sfxUnlock() {
   addEventListener('blur', markLeave);
   addEventListener('pageshow', tryResumeOnly);
   addEventListener('focus', tryResumeOnly);
-  // 復帰後の最初の操作でハード再初期化 (capture: ゲーム入力より先に実行)
-  const recoverOnInput = () => { if (needsAudioRecovery) hardInitAudio(); };
-  addEventListener('pointerdown', recoverOnInput, true);
-  addEventListener('touchstart', recoverOnInput, { capture: true, passive: true });
+  // v15 (項目5): 復旧は設計書 6.2 の 2 段構え (capture: ゲーム入力より先)
+  // 音量ボタン自身のタップは capture 側から除外する (ボタンのハンドラが
+  // 無条件ハード初期化を担うため、二重発火させない)
+  const isVolumeBtn = e => !!(e && e.target && e.target.closest && e.target.closest('#btn-volume'));
+  // 1 段目: ハード初期化を実行し、2 段目のダメ押しを予約する
+  const recoverStage1 = e => {
+    if (isVolumeBtn(e) || !needsAudioRecovery) return;
+    hardInitAudio();
+    needsAudioRecovery = false; // 消費を同期的に確定 (多重起動防止)
+    pendingTouchendUnlock = true;
+  };
+  addEventListener('touchstart', recoverStage1, { capture: true, passive: true });
+  addEventListener('mousedown', recoverStage1, true);
+  // 2 段目: 指を離す瞬間 (iOS で User Activation が最も確実に通る) に、
+  // Context は壊さず resume + 無音バッファでダメ押しする
+  const recoverStage2 = e => {
+    if (isVolumeBtn(e) || !pendingTouchendUnlock) return;
+    pendingTouchendUnlock = false;
+    try {
+      if (AC) {
+        if (AC.state !== 'running') AC.resume();
+        const b = AC.createBuffer(1, 1, AC.sampleRate);
+        const src = AC.createBufferSource(); src.buffer = b; src.connect(AC.destination); src.start(0);
+      }
+    } catch (_) { /* 音が出なくてもゲームは続行 */ }
+  };
+  addEventListener('touchend', recoverStage2, true);
+  addEventListener('click', recoverStage2, true);
   // ゾンビ監視: running 表示なのに currentTime が進まない状態を検出する
   setInterval(() => {
     if (!AC || AC.state !== 'running' || document.visibilityState === 'hidden') return;
@@ -2468,11 +2549,22 @@ function sfxUnlock() {
     }, 200);
   }, 4000);
 }
+window.__texDebug = () => { // v15 (項目4): テクスチャフィルタの適用確認用
+  const F = { 9728: 'NEAREST', 9729: 'LINEAR', 9984: 'NEAREST_MIPMAP_NEAREST', 9985: 'LINEAR_MIPMAP_NEAREST', 9986: 'NEAREST_MIPMAP_LINEAR', 9987: 'LINEAR_MIPMAP_LINEAR' };
+  const out = {};
+  for (const k of ['bicycle', 'moped', 'townhouse', 'hN']) {
+    const g = M[k]; if (!g) { out[k] = null; continue; }
+    let info = null;
+    g.traverse(n => { if (!info && n.isMesh && n.material && n.material.map) info = { mag: F[n.material.map.magFilter] || n.material.map.magFilter, min: F[n.material.map.minFilter] || n.material.map.minFilter, aniso: n.material.map.anisotropy }; });
+    out[k] = info;
+  }
+  return out;
+};
 window.__sfxDebug = () => ({
   ac: AC ? AC.state : null,
   ct: AC ? +AC.currentTime.toFixed(2) : null, // ゾンビ監視の検証用
-  recovery: { flag: needsAudioRecovery, hardInits: sfxHardInits },
-  suck: { played: sfxSuckPlayed, lastKind: sfxSuckLastKind, lastDur: sfxSuckLastDur },
+  recovery: { flag: needsAudioRecovery, hardInits: sfxHardInits, pending: pendingTouchendUnlock, confirms: sfxConfirmPlayed },
+  suck: { played: sfxSuckPlayed, lastKind: sfxSuckLastKind, lastDur: sfxSuckLastDur, lastAtt: sfxSuckLastAtt },
 });
 // v14 (項目3): 音の作り直し。v12 の Kenney drop ポップ (重心
 // 715〜780Hz、0.19s の単音) は実機で「ペコンペコンという高い音」と
@@ -2484,18 +2576,26 @@ window.__sfxDebug = () => ({
 // から終了 ~270〜490Hz へ下降する軌跡を OfflineAudioContext の
 // 実測で確認済み (旧ポップは 748→659Hz でほぼ平坦・0.19s)。
 // クラス別の性格 (小物は軽く速く、大物は重く) は維持する
+// v15 (項目1): 実機で「大きさに対して音量が合っていない/うるさい」と
+// 再指摘。v14 は vol の幅が 0.30〜0.50 (約4dB) しかなく、小物も大物も
+// ほぼ同じ大きさに聞こえた。クラス別の間隔を広げて全体を下げ、
+// ボディ層 (音色の芯) の比率 bodyMix も小物ほど絞る。同時発音時は
+// sfxDrop 側で発音数減衰を掛け、最終段はコンプレッサが天井になる。
+// 目標 (マスタ 0.5 込み・単発の到達ピーク): 小物 ≈0.09 / 建物 ≈0.27
 const SUCK_PARAM = {
-  prop:     { vol: 0.30, fBody: 330, fHi: 1500, fLo: 300 },
-  mid:      { vol: 0.34, fBody: 280, fHi: 1300, fLo: 280 },
-  car:      { vol: 0.38, fBody: 230, fHi: 1100, fLo: 250 },
-  house:    { vol: 0.44, fBody: 185, fHi: 950, fLo: 220 },
-  building: { vol: 0.50, fBody: 140, fHi: 800, fLo: 190 },
+  prop:     { vol: 0.20, bodyMix: 0.55, whooshMix: 0.50, fBody: 340, fHi: 1600, fLo: 320 },
+  mid:      { vol: 0.24, bodyMix: 0.65, whooshMix: 0.48, fBody: 290, fHi: 1400, fLo: 300 },
+  car:      { vol: 0.28, bodyMix: 0.75, whooshMix: 0.46, fBody: 235, fHi: 1150, fLo: 260 },
+  house:    { vol: 0.30, bodyMix: 0.85, whooshMix: 0.42, fBody: 190, fHi: 980, fLo: 230 },
+  building: { vol: 0.31, bodyMix: 0.95, whooshMix: 0.38, fBody: 145, fHi: 820, fLo: 200 },
 };
 let sfxLastDropT = 0, sfxActiveDrops = 0;
-let sfxSuckPlayed = 0, sfxSuckLastKind = null, sfxSuckLastDur = 0;
-function sfxPlaySuck(P, dur) {
+let sfxSuckPlayed = 0, sfxSuckLastKind = null, sfxSuckLastDur = 0, sfxSuckLastAtt = 1;
+function sfxPlaySuck(P, dur, att = 1) {
   const t0 = AC.currentTime;
   const D = Math.max(0.22, dur);
+  // v15 (項目1): 発音ごとの減衰ノード (同時発音数で sfxDrop が決める)
+  const vg = AC.createGain(); vg.gain.value = att; vg.connect(sfxMaster);
   // (1) whoosh: バンドパス中心が fHi→fLo へ下降する
   const src = AC.createBufferSource(); src.buffer = sfxNoiseBuf; src.loop = true;
   src.playbackRate.value = 0.9 + Math.random() * 0.2;
@@ -2504,20 +2604,20 @@ function sfxPlaySuck(P, dur) {
   bp.frequency.exponentialRampToValueAtTime(P.fLo, t0 + D * 0.92);
   const g1 = AC.createGain();
   g1.gain.setValueAtTime(0, t0);
-  g1.gain.linearRampToValueAtTime(P.vol * 0.5, t0 + D * 0.18);
+  g1.gain.linearRampToValueAtTime(P.vol * (P.whooshMix ?? 0.5), t0 + D * 0.18);
   g1.gain.setValueAtTime(P.vol * 0.5, t0 + D * 0.62);
   g1.gain.linearRampToValueAtTime(0, t0 + D);
-  src.connect(bp); bp.connect(g1); g1.connect(sfxMaster);
+  src.connect(bp); bp.connect(g1); g1.connect(vg);
   src.start(t0, Math.random() * 0.4); src.stop(t0 + D + 0.05);
-  // (2) body: 三角波のピッチ下降 (重さの芯)
+  // (2) body: 三角波のピッチ下降 (重さの芯)。比率はクラス別 bodyMix
   const osc = AC.createOscillator(); osc.type = 'triangle';
   osc.frequency.setValueAtTime(P.fBody, t0);
   osc.frequency.exponentialRampToValueAtTime(P.fBody * 0.36, t0 + D * 0.88);
   const g2 = AC.createGain();
   g2.gain.setValueAtTime(0, t0);
-  g2.gain.linearRampToValueAtTime(P.vol * 0.85, t0 + D * 0.12);
+  g2.gain.linearRampToValueAtTime(P.vol * (P.bodyMix ?? 0.85), t0 + D * 0.12);
   g2.gain.exponentialRampToValueAtTime(0.0001, t0 + D * 0.95);
-  osc.connect(g2); g2.connect(sfxMaster);
+  osc.connect(g2); g2.connect(vg);
   osc.start(t0); osc.stop(t0 + D);
   // (3) gulp: 終端の小さな収まり
   const gt = t0 + D * 0.80;
@@ -2526,9 +2626,9 @@ function sfxPlaySuck(P, dur) {
   o3.frequency.exponentialRampToValueAtTime(Math.max(48, P.fBody * 0.30), gt + 0.10);
   const g3 = AC.createGain();
   g3.gain.setValueAtTime(0, gt);
-  g3.gain.linearRampToValueAtTime(P.vol * 0.5, gt + 0.018);
+  g3.gain.linearRampToValueAtTime(P.vol * 0.42, gt + 0.018);
   g3.gain.exponentialRampToValueAtTime(0.0001, gt + 0.13);
-  o3.connect(g3); g3.connect(sfxMaster);
+  o3.connect(g3); g3.connect(vg);
   o3.start(gt); o3.stop(gt + 0.16);
   return D;
 }
@@ -2552,8 +2652,10 @@ function sfxDrop(e) {
       dur = e.dropDur || 0.5;
     }
     dur = THREE.MathUtils.clamp(dur, 0.25, 1.9);
-    const D = sfxPlaySuck(P, dur);
-    sfxSuckPlayed++; sfxSuckLastKind = e.kind; sfxSuckLastDur = +D.toFixed(2);
+    // v15 (項目1): 同時発音数に応じた減衰 (重なるほど個別を下げる)
+    const att = [1, 0.82, 0.68, 0.58][Math.min(3, sfxActiveDrops)];
+    const D = sfxPlaySuck(P, dur, att);
+    sfxSuckPlayed++; sfxSuckLastKind = e.kind; sfxSuckLastDur = +D.toFixed(2); sfxSuckLastAtt = att;
     setTimeout(() => { sfxActiveDrops = Math.max(0, sfxActiveDrops - 1); }, D * 1000 + 60);
   } catch (_) { /* 音が出なくてもゲームは続行 */ }
 }
@@ -2750,6 +2852,8 @@ function aimSwallow(e) {
  *                 B2 重力にも同じ倍率を使う)
  *   followTau   : (v14 で廃止。アンカー追従はしない。互換のため残置)
  *   dropTilt    : 落下中に lean へ寄せる傾きの残し方 (0..1 の係数)
+ *   hangTilt / tipFinal : (v15 項目2) 家・ビルが帯1に入ったときの
+ *                 vertTip 方式 (縁支点で傾けながら沈む) の開始/最終傾き
  */
 const FALL_PROFILE = {
   pole:     { lean: 0.07, contact: 0.85, contactTilt: 0.34, contactDur: 0.40, v0: 0.95, gScale: 0.85, followTau: 0.20, dropTilt: 0.6 }, // 信号機・街灯・標識など細長い物
@@ -2757,8 +2861,8 @@ const FALL_PROFILE = {
   vehicle:  { lean: 0.09, contact: 1.00, contactTilt: 0.38, contactDur: 0.60, v0: 0.85, gScale: 0.78, followTau: 0.22, dropTilt: 0.6 }, // 車両
   walker:   { lean: 0.06, contact: 0.70, contactTilt: 0.22, contactDur: 0.36, v0: 1.05, gScale: 0.95, followTau: 0.18, dropTilt: 0.5 }, // 歩行者
   animal:   { lean: 0.06, contact: 0.70, contactTilt: 0.22, contactDur: 0.36, v0: 1.05, gScale: 0.95, followTau: 0.18, dropTilt: 0.5 }, // 動物
-  house:    { lean: 0.08, contact: 1.10, contactTilt: 0.36, contactDur: 0.80, v0: 0.68, gScale: 0.55, followTau: 0.28, dropTilt: 0.7 }, // 住宅・店舗
-  building: { lean: 0.06, contact: 1.20, contactTilt: 0.30, contactDur: 0.90, v0: 0.62, gScale: 0.45, followTau: 0.30, dropTilt: 0.7 }, // ビル (帯1に入るのは小規模棟のみ)
+  house:    { lean: 0.08, contact: 1.10, contactTilt: 0.36, contactDur: 0.80, v0: 0.68, gScale: 0.55, followTau: 0.28, dropTilt: 0.7, hangTilt: 0.22, tipFinal: 0.62 }, // 住宅・店舗
+  building: { lean: 0.06, contact: 1.20, contactTilt: 0.30, contactDur: 0.90, v0: 0.62, gScale: 0.45, followTau: 0.30, dropTilt: 0.7, hangTilt: 0.18, tipFinal: 0.55 }, // ビル (帯1に入るのは小規模棟のみ)
   prop:     { lean: 0.10, contact: 1.00, contactTilt: 0.44, contactDur: 0.58, v0: 0.88, gScale: 0.92, followTau: 0.22, dropTilt: 0.65 }, // 標準の小物・中物 (ベンチ等はキビキビ速く)
 };
 function fallClassOf(e) {
@@ -2786,6 +2890,7 @@ function logSwallow(e, ev, extra = {}) {
 function startSwallow(e, catchMode = false, vertical = false) {
   e.__t0 = simTime; // v14 検証用
   e.state = 'swallowing';
+  e.edgeLean = 0; // v15 (項目3): 縁接触の蓄積傾きは落下側が引き継ぐ (fromQuat に含まれる)
   e.catchMode = catchMode; // v11: 引っかかり帯 (比率 1.0〜1.3) の落下か
   e.vertical = !!vertical; // v13: 帯1は縦落ちパス (updateSwallowVertical)
   e.held = false; e.holdT = 0; e.extraTip = 0; e.penNow = 0;
@@ -2892,6 +2997,19 @@ function startSwallow(e, catchMode = false, vertical = false) {
       e.holeStartZ + e.contactRim.z * (D0 / 2));
     e.vertPhase = 'hang';
     e.vertSink = 0; e.vertVel = 0;
+    // v15 (項目2): 家・ビルは帯1でも「穴の中心で直立のまま沈む」縦落ちに
+    // しない。実機で緑屋根の家・赤屋根の小屋が中心上に直立沈降して見えた
+    // 原因は (1) 縦落ちの傾きが lean 0.06〜0.08rad しかなく、接触の傾きも
+    // sin 波で直立へ戻る (2) 沈降フェーズの弱い中心寄せ (0.35R) が穴の
+    // 移動と合成され「中心に置かれた」見た目になる、の2点 (再現実測:
+    // 沈下2m時点で傾き 0.056rad / 穴を横へ動かすと家が 1.26m 追従)。
+    // 家・ビルは縁の支点を軸に傾きながら沈む vertTip 方式へ分岐する
+    e.vertTip = (e.kind === 'house' || e.kind === 'building');
+    if (e.vertTip) {
+      if (!e.contactBase) e.contactBase = new THREE.Vector3();
+      e.contactBase.copy(e.fromPos);
+      e.tipDurV = THREE.MathUtils.clamp(0.85 + (e.vertH || e.height || 3) * 0.06, 1.0, 1.6);
+    }
   }
   logSwallow(e, 'start', { D: +holeState.displayD.toFixed(2) });
 }
@@ -3395,6 +3513,8 @@ window.__edibleProbe = (key) => edibles
       tilt: +tiltVsBase.toFixed(4),
       leanProg: +(e.leanProg || 0).toFixed(3), leanAngle: +(e.leanAngle || 0).toFixed(3),
       leanCov: e.leanCov != null ? +e.leanCov.toFixed(2) : null,
+      edgeLean: +(e.edgeLean || 0).toFixed(3), // v15 (項目3): 縁接触の蓄積傾き
+      edgeCov: e.edgeCov != null ? +e.edgeCov.toFixed(3) : null,
       fpW: e.fpW ? +e.fpW.toFixed(2) : null, x: +e.pos.x.toFixed(1), z: +e.pos.z.toFixed(1),
     };
   });
@@ -3469,6 +3589,7 @@ const TOPPLE_TIME = 1.5; // 揺れ接触がこの秒数続いたら倒れる
 function startTopple(e, standPos, standQuat) {
   const o = edibleTransform(e);
   e.state = 'toppling';
+  e.edgeLean = 0; e.edgeSnap = null; // v15 (項目3): 倒れ側が姿勢を引き継ぐ
   e.t = 0;
   e.toppleDur = THREE.MathUtils.clamp(0.45 + e.height * 0.05, 0.5, 0.85);
   e.toppleSounded = false;
@@ -3693,6 +3814,75 @@ function updateLean(e, dt) {
   }
   applyEdiblePose(e, _pv, _q2);
 }
+/* ---------- v15 (項目3): 縁接触の傾き蓄積 (edge lean) ----------
+ * 帯1の中心トリガーにも、帯2の傾き開始 (覆われ率 COV_ENTER) にも
+ * 届かない「フットプリントの端だけが開口に掛かっている」静止物は、
+ * 従来は完全に無反応だった (実機: 黄色タンクの端が開口に掛かった
+ * まま約5秒微動だにせず、覆われ率を測ると実質 0.06 程度で、帯1の
+ * 中心距離トリガー外・帯2でも開始閾値未満だった)。
+ * 対策: 中心が開口の外にある物に限り、覆われ率に応じた傾きを
+ * 蓄積して「触れている」ことを見える形にする。穴が離れても傾きは
+ * 残る (直立へは戻さない = ユーザー決定)。落下の開始自体は従来の
+ * 帯判定に委ね、浅い接触で無理に落とすことはしない。傾きが進んだ
+ * 物が帯2の傾き状態へ入るときは、蓄積角を leanProg へ引き継ぐ */
+const EDGE_COV_MIN = 0.02;   // これ以上の覆われで「掛かっている」とみなす
+const EDGE_LEAN_RATE = 0.16; // rad/s (覆われ率で変調)
+const EDGE_LEAN_MAX = { building: 0.04, house: 0.08, prop: 0.14, mid: 0.14, car: 0.10 };
+function applyEdgeLeanPose(e) {
+  const s = e.edgeSnap;
+  if (!s) return;
+  _tiltQ.setFromAxisAngle(e.edgeAxis, e.edgeLean || 0);
+  _q2.copy(_tiltQ).multiply(s.quat);
+  _pv.copy(s.pos);
+  _pv.sub(e.edgePivot).applyQuaternion(_tiltQ).add(e.edgePivot);
+  _pv.y = s.y - (e.edgePivotDist || 0) * Math.sin(e.edgeLean || 0) * 0.12;
+  if (e.type === 'obj' || e.type === 'inst') {
+    const lift = hullLift(e, _pv, _q2, true);
+    if (lift > 0.002) _pv.y += lift;
+  }
+  applyEdiblePose(e, _pv, _q2);
+}
+function updateEdgeLean(e, dt) {
+  if (e.toppled || e.state !== 'idle') return;
+  if (e.type !== 'obj' && e.type !== 'inst') return; // 静止物だけ (車・歩行者・動物は対象外)
+  const D = holeState.displayD, hr = D / 2;
+  const dx = holeState.pos.x - e.pos.x, dz = holeState.pos.z - e.pos.z;
+  const dist = Math.hypot(dx, dz);
+  const inRange = dist < hr + (e.fpL || e.len || e.size) * 0.6 + 0.5;
+  if (inRange && !e.wobbling) {
+    const cov = coverageOf(e);
+    e.edgeCov = cov;
+    // 中心が開口内にある物は縁接触ではない (真下の飲めない建物を
+    // 揺らさない v14 項目8 の判定と競合させない)
+    const centerCovered = dist <= hr * RIM_IN;
+    if (!centerCovered && cov >= EDGE_COV_MIN) {
+      if (!e.edgeSnap) { // 立ち姿勢のスナップショットは一度だけ取る
+        const o = edibleTransform(e);
+        e.edgeSnap = { pos: o.position.clone(), quat: o.quaternion.clone(), y: o.position.y };
+        e.edgeAxis = new THREE.Vector3(1, 0, 0);
+        e.edgePivot = new THREE.Vector3();
+      }
+      const l = dist || 1;
+      e.edgeAxis.set(dz / l, 0, -dx / l); // aimLean と同じ向き (穴側へ倒れる)
+      const pd = THREE.MathUtils.clamp(dist - hr * RIM_IN, 0.2, Math.max(0.25, (e.fpW || e.size) * 0.5));
+      e.edgePivot.set(e.edgeSnap.pos.x + dx / l * pd, e.edgeSnap.y, e.edgeSnap.pos.z + dz / l * pd);
+      e.edgePivotDist = pd;
+      const cap = EDGE_LEAN_MAX[e.kind] ?? 0.12;
+      const rate = EDGE_LEAN_RATE * THREE.MathUtils.clamp((cov - 0.02) / 0.25, 0, 1);
+      e.edgeLean = Math.min(cap, (e.edgeLean || 0) + dt * rate);
+    }
+  }
+  // 蓄積した傾きは、穴が離れても姿勢として残し続ける
+  if (!e.wobbling && (e.edgeLean || 0) > 0.0005 && e.edgeSnap) applyEdgeLeanPose(e);
+}
+function clearEdgeLean(e, restorePose) {
+  e.edgeLean = 0; e.edgeSnap = null; e.edgeCov = null;
+  if (restorePose && (e.type === 'obj' || e.type === 'inst')) {
+    const o = edibleTransform(e);
+    _pv.set(e.pos.x, o.position.y, e.pos.z);
+    applyEdiblePose(e, _pv, e.baseQuat);
+  }
+}
 /* ---------- v13: 帯1の縦落ち ----------
  * ほぼ直立のまま縦に沈む表現 (ユーザーの「小さい穴に入るなら、ちゃんと
  * 縦に吸い込まれないと」)。フェーズ: hang (わずかな傾き) → contact
@@ -3750,12 +3940,21 @@ function updateSwallowVertical(e, dt) {
     const dn = Math.hypot(e.fromPos.x - holeState.pos.x, e.fromPos.z - holeState.pos.z);
     if (e.t > 0.06 && dn > hr * 1.35 + e.size * 0.5) { cancelSwallow(e); return; }
     const u = Math.min(1, e.t / Math.max(0.05, e.hangDur));
-    const tilt = e.vertLean * (u * u * (3 - 2 * u)); // smoothstep で傾き切る
-    poseVertical(e, 0, tilt);
+    const sm = u * u * (3 - 2 * u); // smoothstep
+    if (e.vertTip) {
+      // v15 (項目2): 家・ビルは自中心でなく縁の支点を軸に傾け始める
+      poseVerticalContact(e, (prof.hangTilt || 0.2) * sm, 0);
+    } else {
+      poseVertical(e, 0, e.vertLean * sm); // smoothstep で傾き切る
+    }
     fadeBySink(e, 0);
     if (u >= 1) {
       e.phaseT = 0;
-      if (e.contactDur > 0) {
+      if (e.vertTip) {
+        e.vertPhase = 'tip';
+        e.vertSink = 0;
+        startVerticalDrop(e);
+      } else if (e.contactDur > 0) {
         e.vertPhase = 'contact';
         if (!e.contactBase) e.contactBase = new THREE.Vector3();
         e.contactBase.copy(edibleTransform(e).position);
@@ -3765,6 +3964,24 @@ function updateSwallowVertical(e, dt) {
         startVerticalDrop(e);
       }
     }
+    return;
+  }
+  if (e.vertPhase === 'tip') {
+    // v15 (項目2): 家・ビルの帯1落下の本番。縁の支点を軸に、傾きが
+    // 単調に増えながら沈む。直立へは戻らず、中心へも寄せない
+    // (vertAnchor の弱い寄せは使わない)。支点は開始時のリム点で固定。
+    // 沈下は tipDurV ちょうどで sinkTotal に達する重力カーブにし、
+    // 傾きと沈みが同時に完了する (自由加速度だと傾く前に沈み切る)
+    e.phaseT += dt;
+    const u = Math.min(1, e.phaseT / e.tipDurV);
+    const hT = prof.hangTilt || 0.2, fT = prof.tipFinal || 0.6;
+    const tilt = hT + (fT - hT) * Math.pow(u, 1.7);
+    const T = e.tipDurV, tt = u * T, g = DROP_G * (prof.gScale || 1), v0 = prof.v0 || 0.7;
+    const denom = v0 * T + 0.5 * g * T * T;
+    e.vertSink = Math.min(e.sinkTotal, (v0 * tt + 0.5 * g * tt * tt) / Math.max(1e-6, denom) * e.sinkTotal);
+    poseVerticalContact(e, tilt, e.vertSink);
+    fadeBySink(e, e.vertSink);
+    if (u >= 1) finishSwallow(e);
     return;
   }
   if (e.vertPhase === 'contact') {
@@ -3801,7 +4018,12 @@ function updateSwallowVertical(e, dt) {
   }
   e.vertVel = Math.min(60, (e.vertVel || 0) + DROP_G * (prof.gScale || 1) * dt);
   e.vertSink += e.vertVel * dt;
-  poseVertical(e, e.vertSink, e.vertLean * prof.dropTilt);
+  // v15 (項目2): 接触フェーズで得た傾きを落下中も大半残し、沈むにつれて
+  // 僅かに増やす。従来は lean×dropTilt (家で 0.056rad) まで戻ってしまい、
+  // 傾きかけた物が直立に戻って真っ直ぐ沈む見た目になっていた
+  const dropTiltAbs = Math.max(e.vertLean * prof.dropTilt, (e.contactTilt || 0) * 0.55);
+  const tiltGrow = 1 + 0.3 * Math.min(1, e.vertSink / Math.max(0.5, e.sinkTotal));
+  poseVertical(e, e.vertSink, dropTiltAbs * tiltGrow);
   fadeBySink(e, e.vertSink);
   if (e.vertSink >= e.sinkTotal) finishSwallow(e);
 }
@@ -3838,12 +4060,19 @@ function updateSwallow(dt) {
         // 後に直立へ戻って真っ直ぐ沈む「エレベーター落下」になっていた。
         // 帯1に入る大型構造物は fitL ≤ D×1.05 のものだけにする
         const bigStruct = (e.kind === 'building' || e.kind === 'house');
-        if (bigStruct && fitL > D * 2.0) band = 3;
+        // v15 (項目6): 帯の絶対条件 — 長軸 (fpL) が穴径の 2 倍を超える物は
+        // 帯3 とし、どの経路でも絶対に飲み込まない。従来この条件は
+        // 建物・住宅だけにあり、(i) 静止物の帯1 判定は !(D < fpL <= 2D) の
+        // 抜け道で fpL > 2D でも素通りし、(ii) 帯2 の fitW 単独条件も
+        // fpL を見ず、(iii) 移動体 (車両) は fitW (車幅) だけで帯1 に
+        // 入っていた。実機では D≈3.5 の穴に長さ 8.5m のスクールバスが
+        // 車幅 2.5m 弱で帯1 に入り、縦落ちで飲み込まれた (経路 iii)
+        if (fitL > D * 2.0) band = 3;
         else if (fitW <= D * RIM_IN && !(fitL > D && fitL <= D * 2.0) && (!bigStruct || fitL <= D * 1.05)) band = 1;
         else if (fitW <= D * 1.3 || (fitW <= D && fitL <= D * 2.0)) band = 2;
-        else if (fitW <= D * RIM_IN) band = 1; // 細くて極端に長い物は縦に落ちる
         else band = 3;
-      } else if (fitW <= D) band = 1; // 移動体は従来どおり size 判定 (帯1相当)
+      } else if (fitL > D * 2.0) band = 3; // v15 (項目6): 移動体も同じ絶対条件を適用する
+      else if (fitW <= D) band = 1; // 移動体は従来どおり size 判定 (帯1相当)
       if (band === 1) {
         if (e.wobbling) resetWobble(e);
         e.wobbleT = Math.max(0, (e.wobbleT || 0) - dt * 2);
@@ -3854,13 +4083,17 @@ function updateSwallow(dt) {
         // (本家実写比較: 従来は中心距離ベースで走行車が発動前に離脱し落下ゼロだった)
         let trig = hr + Math.max(0, e.len - e.size) * 0.55 + e.size * 0.15;
         if (e.kind === 'car') trig = Math.max(trig, hr + e.len * 0.5);
+        let fell = false;
         if (dist <= trig) {
           // v6: 大物の同時開始を 0.15s ずらし、隣同士の同時傾倒による
           // めり込みを抑える (開始待ちの間はそのまま留まる)
           if (!((e.kind === 'house' || e.kind === 'building') && simTime - lastLargeSwallowT < 0.15)) {
             startSwallow(e, false, true); // v13: 帯1は縦落ちパス
+            fell = true;
           }
         }
+        // v15 (項目3): 帯1でも中心トリガー外の縁接触は無反応にしない
+        if (!fell) updateEdgeLean(e, dt);
       } else if (band === 2 || band === 3) {
         // v11: 引っかかり帯 — 中心 (重心) が開口内へ十分入ったときだけ、
         // 遠側のリム接点を支点とする落下を開始する (catch)。帯 3 は
@@ -3875,7 +4108,16 @@ function updateSwallow(dt) {
         if (band === 2 && !window.__guardOff && dist < hr + fitW * 0.5) {
           if (coverageOf(e) >= COV_ENTER) {
             if (e.wobbling) resetWobble(e);
+            // v15 (項目3): 縁接触で蓄積した傾きは、傾き状態へ引き継ぐ
+            // (立ち姿勢を基準に、蓄積角ぶんの進行度から再開する)
+            const banked = e.edgeLean || 0, snap = e.edgeSnap;
             startLean(e);
+            if (banked > 0.001 && snap) {
+              e.leanFromPos.copy(snap.pos); e.leanFromQuat.copy(snap.quat); e.leanFromY = snap.y;
+              e.leanProg = Math.min(0.92, banked / (e.leanBalance || 0.5));
+              e.leanProgBase = 0; e.leanAngleBase = 0;
+              e.edgeLean = 0; e.edgeSnap = null;
+            }
             leanStarted = true;
           }
         }
@@ -3906,6 +4148,9 @@ function updateSwallow(dt) {
           if (e.wobbling) resetWobble(e);
           e.wobbleT = Math.max(0, (e.wobbleT || 0) - dt * 2);
         }
+        // v15 (項目3): 傾き状態にも揺れにもならなかった縁接触は、
+        // 覆われ率に応じた傾き蓄積で「触れている」反応を見せる
+        if (!leanStarted && !e.wobbling && e.state === 'idle') updateEdgeLean(e, dt);
       } else if (e.wobbling) resetWobble(e);
     }
     if (e.state !== 'swallowing') continue;
@@ -4102,7 +4347,11 @@ function resetTown() {
       e.state = 'idle';
       continue;
     }
-    if (e.state === 'idle') { if (e.wobbling) resetWobble(e); continue; }
+    if (e.state === 'idle') {
+      if (e.wobbling) resetWobble(e);
+      if ((e.edgeLean || 0) > 0) clearEdgeLean(e, true); // v15 (項目3): 蓄積傾きも初期姿勢へ
+      continue;
+    }
     if (e.state === 'leaning') {
       // v14: 傾いたまま残った物も、リセットでは静止姿勢へ戻す
       if (e.type === 'obj') e.obj.visible = true;
@@ -4191,7 +4440,9 @@ function bindControlButtons() {
     el.__bound = true;
     el.addEventListener('pointerdown', e => {
       e.preventDefault(); e.stopPropagation();
-      sfxUnlock();
+      // v15 (項目5): 音量ボタンは capture 復旧からも共通の sfxUnlock からも
+      // 外し、ボタン側ハンドラがハード初期化を一手に担う (二重発火防止)
+      if (id !== 'btn-volume') sfxUnlock();
       fn();
     });
     el.addEventListener('touchstart', e => { e.preventDefault(); e.stopPropagation(); }, { passive: false });
@@ -4201,14 +4452,18 @@ function bindControlButtons() {
   bind('btn-zoom-out', () => { zoomTarget = Math.max(ZOOM_MIN, +(zoomTarget - ZOOM_STEP).toFixed(2)); syncZoomButtons(); });
   bind('btn-reset', () => resetTown());
   // v12: 音量オン/オフ (マスターゲインの切替。アイコンも状態に追随)
-  // v14 (項目5): ボタン操作時にも復旧を試みる (設計書 6.2: 復帰後の
-  // 最初の操作でハード再初期化。従来はゲイン切替だけで、suspended /
-  // interrupted のコンテキストはボタンでも直らなかった)
+  // v15 (項目5): ON への切替は、復旧フラグの状態によらず無条件に
+  // hardInitAudio() を実行する (設計書 6.2: 音量ボタンのタップこそ
+  // User Activation が確実に通る瞬間。フラグ依存だった v14 実装では、
+  // 1 段目のタッチでフラグを消費した後に Context が running へ
+  // 戻らないと、ボタンを押しても resume() しか走らず直らなかった)。
+  // 確認音は hardInitAudio の中から専用に鳴らす (設計書 6.1)。
+  // OFF への切替は従来どおりゲイン 0 でよい
   bind('btn-volume', () => {
     sfxMuted = !sfxMuted;
-    if (!sfxMuted) sfxUnlock();
     if (sfxMaster) sfxMaster.gain.value = sfxMuted ? 0 : 0.5;
     syncVolumeButton();
+    if (!sfxMuted) hardInitAudio({ confirm: true });
   });
   // v12: メニューは今回ボタンだけ (中身は後段フェーズ)。押しても何も
   // 起きないが、ジョイスティックへは伝播しない (bind の共通処理)

@@ -25,6 +25,8 @@
 // v14 追加: 黒化回帰 (S13) / 方式c の傾き残りと落ち切り (S14) /
 // 観覧車の実フットプリント (S15) / 飲めない物の無揺れ (S16) /
 // 遮蔽時の X 線リング (S17) / 音声復旧 (S18) / 倒れ込みの単調性 (S19)。
+// v15 追加: 縁接触の傾き蓄積 (S20) / 家の帯1 vertTip (S21) /
+// 音量ボタン無条件ハード初期化 (S22) / 帯3 の絶対不落下 (S23)。
 // 各シナリオは数値計測 + 機械判定。
 // 結果は window.__harness.results に入り、画面にも表示される。
 // ============================================================
@@ -516,7 +518,8 @@ let s7target = null;
     const d0 = W.__sfxDebug();
     W.dispatchEvent(new W.Event('blur')); // 別画面へ離脱した想定
     const d1 = W.__sfxDebug();
-    W.dispatchEvent(new W.PointerEvent('pointerdown', { bubbles: true, pointerId: 2, clientX: 100, clientY: 100 }));
+    // v15 (項目5): 復旧の 1 段目は設計書 6.2 どおり touchstart capture
+    W.dispatchEvent(new W.Event('touchstart', { bubbles: true }));
     await sleep(700);
     const d2 = W.__sfxDebug();
     // 復旧後フラグは、ヘッドレス環境で currentTime が進まない場合に
@@ -533,19 +536,169 @@ let s7target = null;
   const b = findEdible(e => e.kind === 'building' && e.height >= 18, 'tall building tilt');
   const fb = fpOf(b.key, b.x, b.z); b.fpW = fb.fpW; b.fpL = fb.fpL;
   const D = Math.min(24, Math.max(6, b.fpW / 1.1)); // 帯2 (倒し込み) の D
-  const r = runFall(b, { D, pos: { x: b.x, z: b.z }, maxSec: 18, shotAt: { t: 2.0, id: 'S19' } });
-  let mono = true, worstDrop = 0, crossed = false, fellBack = false;
-  for (let i = 1; i < r.series.length; i++) {
-    const d = r.series[i].tiltNow - r.series[i - 1].tiltNow;
-    if (d < worstDrop) worstDrop = d;
-    if (d < -0.03) mono = false;
-    if (r.series[i].tiltNow > 0.3) crossed = true;
-    if (crossed && r.series[i].tiltNow < 0.25) fellBack = true;
+  // v15: 計測は penProbe (変換位置ベース) でなく __edibleProbe の tilt を
+  // 論理位置で追う。同キーの隣接棟と取り違え、倒れ込み中の見かけの
+  // 「直立復帰」を誤検出したため (実機・実コードでは単調性は維持)
+  G().__setHoleDiameter(D); G().__setHolePos(b.x, b.z);
+  const tilts = [];
+  let gone = false, dur = 0, shotDone = false;
+  for (let t = 0; t < 18; t += 1 / 30) {
+    G().__stepSim(1 / 30);
+    const st = stateNear(b.key, b.x, b.z);
+    if (!shotDone && t >= 2.0) { shotDone = true; shot('S19'); }
+    if (!st) { gone = true; dur = t; break; }
+    tilts.push(st.tilt);
+    if (st.state === 'gone') { gone = true; dur = t; break; }
   }
-  const ok = r.gone && mono && crossed && !fellBack;
+  let mono = true, worstDrop = 0, crossed = false, fellBack = false, maxTilt = 0;
+  for (let i = 0; i < tilts.length; i++) {
+    if (tilts[i] > maxTilt) maxTilt = tilts[i];
+    if (i > 0) { const d = tilts[i] - tilts[i - 1]; if (d < worstDrop) worstDrop = d; if (d < -0.03) mono = false; }
+    if (tilts[i] > 0.3) crossed = true;
+    if (crossed && tilts[i] < 0.25) fellBack = true;
+  }
+  const ok = gone && mono && crossed && !fellBack;
   record('S19', `高いビルの倒れ込み軌道 (単調増加・直立復帰なし) [${b.key} fpW=${b.fpW.toFixed(1)} D=${D.toFixed(1)}]`,
     ok ? 'PASS' : 'FAIL',
-    `gone=${r.gone} 所要=${r.dur.toFixed(2)}s 最大傾き=${maxOf(r.series, 'tiltNow').toFixed(2)}rad 最大の戻り=${worstDrop.toFixed(3)}rad 直立復帰=${fellBack}`);
+    `gone=${gone} 所要=${dur.toFixed(2)}s 最大傾き=${maxTilt.toFixed(2)}rad 最大の戻り=${worstDrop.toFixed(3)}rad 直立復帰=${fellBack}`);
+}
+
+// ---- S20 (v15 項目3): 縁接触の傾き蓄積 (タンク事例) ----
+{
+  reset();
+  const tk = findEdible(e => e.key === 'tank' && e.kind === 'mid', 'tank');
+  const f = fpOf('tank', tk.x, tk.z); tk.fpW = f.fpW; tk.fpL = f.fpL;
+  const D = 8;
+  G().__setHoleDiameter(D);
+  // 実機事例の掛かり方: タンクの端だけが開口にかかる位置に穴を置く
+  G().__setHolePos(tk.x - (tk.fpL / 2 + D * 0.5 - 0.6), tk.z);
+  let maxTilt = 0, covSeen = null, stayedIdle = true;
+  for (let t = 0; t < 5; t += 1 / 30) {
+    G().__stepSim(1 / 30);
+    const st = stateNear('tank', tk.x, tk.z);
+    if (st) {
+      if (st.tilt > maxTilt) maxTilt = st.tilt;
+      if (st.edgeCov != null) covSeen = st.edgeCov;
+      if (st.state !== 'idle') stayedIdle = false; // 無理に落とさない
+    }
+  }
+  shot('S20');
+  G().__setHolePos(150, 150); // 穴が離れた後の残存 (直立へ戻らないこと)
+  for (let t = 0; t < 1; t += 1 / 30) G().__stepSim(1 / 30);
+  const after = stateNear('tank', tk.x, tk.z);
+  const ok = stayedIdle && maxTilt >= 0.08 && !!after && after.tilt >= 0.07 && after.state === 'idle';
+  record('S20', `縁接触の傾き蓄積 (タンク端が開口に掛かる) [fpL=${tk.fpL.toFixed(1)} D=${D}]`,
+    ok ? 'PASS' : 'FAIL',
+    `覆われ率=${covSeen} 5秒後の傾き=${maxTilt.toFixed(3)}rad 穴が離れて1秒後の傾き=${after ? after.tilt.toFixed(3) : '?'}rad 落下せず=${stayedIdle}`);
+}
+// ---- S21 (v15 項目2): 家の帯1は縁支点で傾きながら沈む ----
+{
+  reset();
+  const h = findEdible(e => e.kind === 'house', 'house');
+  const fh = fpOf(h.key, h.x, h.z); h.fpW = fh.fpW; h.fpL = fh.fpL;
+  const D = +(h.fpL * 1.1).toFixed(2); // 帯1 (fpL <= D) → 縦落ち vertTip
+  G().__setHoleDiameter(D);
+  G().__setHolePos(h.x, h.z);
+  let mode = null, maxTilt = 0, tiltAt2m = null, goneAt = null, drift = 0, shotDone = false;
+  for (let t = 0; t < 6; t += 1 / 30) {
+    G().__stepSim(1 / 30);
+    const pr = probeNear(h.x, h.z, h.key); // penProbe: mode / wy / tiltNow を持つ
+    const st = stateNear(h.key, h.x, h.z);
+    if (pr) {
+      mode = pr.mode;
+      if (pr.tiltNow > maxTilt) maxTilt = pr.tiltNow;
+      if (tiltAt2m === null && pr.wy < -1.9) tiltAt2m = pr.tiltNow;
+    }
+    // 水平移動は論理位置 (e.pos) で測る。変換位置は支点回転で原点が
+    // 振れるため、中心寄せの有無の判定には使えない (v15 で訂正)
+    if (st) {
+      if (st.tilt > maxTilt) maxTilt = st.tilt;
+      drift = Math.max(drift, Math.hypot(st.x - h.x, st.z - h.z));
+    }
+    if (!shotDone && t >= 0.9) { shotDone = true; shot('S21'); }
+    if (st && st.state === 'gone') { goneAt = +t.toFixed(2); break; }
+  }
+  const ok = mode === 'V' && goneAt !== null && maxTilt >= 0.45 && (tiltAt2m || 0) >= 0.25 && drift <= 0.35;
+  record('S21', `家の帯1落下は縁支点の倒れ込み (直立沈降・中心寄せなし) [${h.key} fpL=${h.fpL.toFixed(1)} D=${D}]`,
+    ok ? 'PASS' : 'FAIL',
+    `mode=${mode} 所要=${goneAt}s 最大傾き=${maxTilt.toFixed(3)}rad 沈下2m時の傾き=${tiltAt2m} 水平移動=${drift.toFixed(2)}m`);
+}
+
+// ---- S22 (v15 項目5): 音量ボタン ON 切替は無条件ハード初期化 ----
+{
+  let ok = false, detail = '';
+  try {
+    const W = G();
+    const zone = W.document.getElementById('joy-zone');
+    const btn = W.document.getElementById('btn-volume');
+    zone.dispatchEvent(new W.PointerEvent('pointerdown', { bubbles: true, pointerId: 11, clientX: 100, clientY: 100 }));
+    await sleep(300);
+    W.dispatchEvent(new W.Event('blur')); // 離脱 → 復旧フラグ
+    const dFlag = W.__sfxDebug();
+    // 1 段目 (touchstart capture) で復旧を試み、フラグは消費される。
+    // 実機ではこの段で新 Context が running にならないことがあり、
+    // v14 実装では以後ボタンでも直らなかった (項目5 の不具合の核)
+    W.dispatchEvent(new W.Event('touchstart', { bubbles: true }));
+    await sleep(700);
+    const dStage = W.__sfxDebug();
+    // 音量ボタンを OFF → ON と切り替える (ハンドラは pointerdown)
+    btn.dispatchEvent(new W.PointerEvent('pointerdown', { bubbles: true, pointerId: 12, clientX: 10, clientY: 10 }));
+    await sleep(300);
+    const dOff = W.__muteDebug();
+    btn.dispatchEvent(new W.PointerEvent('pointerdown', { bubbles: true, pointerId: 13, clientX: 10, clientY: 10 }));
+    await sleep(900);
+    const dOn = W.__sfxDebug();
+    await sleep(600);
+    const dOn2 = W.__sfxDebug();
+    ok = dFlag.recovery.flag === true
+      && dOff.muted === true
+      && dOn.recovery.hardInits > dStage.recovery.hardInits // ボタン経路で再初期化が増えた
+      && dOn.recovery.confirms >= 1                        // 確認音がハード初期化内から鳴った
+      && dOn.ac === 'running' && dOn2.ct > dOn.ct;         // 新 Context が running で時間が進む
+    detail = `離脱後フラグ=${dFlag.recovery.flag} 1段目後hardInits=${dStage.recovery.hardInits} OFF時muted=${dOff.muted} ON後hardInits=${dOn.recovery.hardInits} 確認音=${dOn.recovery.confirms} 状態=${dOn.ac} currentTime=${dOn.ct}→${dOn2.ct}`;
+  } catch (err) { detail = '例外: ' + err.message; }
+  record('S22', '音量ボタン ON 切替は無条件ハード初期化 (フラグ消費後でも直る)', ok ? 'PASS' : 'FAIL', detail);
+}
+
+// ---- S23 (v15 項目6): 穴よりはるかに大きい物は飲み込まれない ----
+{
+  let ok = false, detail = '';
+  try {
+    reset();
+    // 走行車の中で最長のものを選ぶ (スクールバス想定)
+    let busCar = -1, busFp = null;
+    for (let k = 0; k < 30; k++) {
+      const f = (G().__footprintDebug('car' + k) || [])[0];
+      if (f && (!busFp || f.fpL > busFp.fpL)) { busFp = f; busCar = k; }
+    }
+    const D = +(busFp.fpL * 0.4).toFixed(2); // fpL = 2.5D (> 2D = 帯3)
+    G().__setHoleDiameter(D);
+    // 穴がバスの真下を追い続ける最悪条件で 20 秒 (走行・旋回を含む)
+    let swallowed = false, sawCar = false;
+    for (let t = 0; t < 20; t += 1 / 30) {
+      const c = (G().__carDebug() || [])[busCar];
+      if (c) {
+        sawCar = true;
+        if (c.edible !== 'idle' && c.edible !== null) swallowed = true;
+        G().__setHoleDiameter(D); // 成長で大きくなっても条件を維持する
+        G().__setHolePos(c.x, c.z);
+      }
+      G().__stepSim(1 / 30);
+      if (Math.abs(t - 10) < 1 / 60) shot('S23');
+    }
+    const st = (G().__edibleProbe('car' + busCar) || [])[0];
+    // 静止物の同条件: タンク (fpL 4.24) を D=2 (2D < fpL) の真下に置く
+    const tk = findEdible(e => e.key === 'tank' && e.kind === 'mid', 'tank');
+    const ftk = fpOf('tank', tk.x, tk.z);
+    G().__setHoleDiameter(2.0); G().__setHolePos(tk.x, tk.z);
+    for (let t = 0; t < 3; t += 1 / 30) G().__stepSim(1 / 30);
+    const stTk = stateNear('tank', tk.x, tk.z);
+    const okBus = sawCar && !swallowed && !!st && st.state === 'idle' && busFp.fpL > D * 2;
+    const okTk = !!stTk && stTk.state === 'idle' && ftk.fpL > 4.0;
+    ok = okBus && okTk;
+    detail = `バス=car${busCar} fpW=${busFp.fpW.toFixed(2)} fpL=${busFp.fpL.toFixed(2)} D=${D} (fpL=${(busFp.fpL / D).toFixed(1)}D) 飲み込み=${swallowed} 状態=${st ? st.state : '?'} / タンク fpL=${ftk.fpL.toFixed(2)} D=2 状態=${stTk ? stTk.state : '?'}`;
+  } catch (err) { detail = '例外: ' + err.message; }
+  record('S23', '帯3 (fpL > 2D) は移動体でも静止物でも飲み込まれない', ok ? 'PASS' : 'FAIL', detail);
 }
 
 const fails = results.filter(r => r.status === 'FAIL').length;
