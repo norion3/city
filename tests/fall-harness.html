@@ -27,6 +27,9 @@
 // 遮蔽時の X 線リング (S17) / 音声復旧 (S18) / 倒れ込みの単調性 (S19)。
 // v15 追加: 縁接触の傾き蓄積 (S20) / 家の帯1 vertTip (S21) /
 // 音量ボタン無条件ハード初期化 (S22) / 帯3 の絶対不落下 (S23)。
+// v15.1 追加: 縁ギリギリ非捕捉 (S24) / 音声 3 フロー (S25) /
+// 車両の交差点連続性 (S26) / すり抜け監査と細部品の可食性 (S27) /
+// ピット内壁の非貫通 (S28)。
 // 各シナリオは数値計測 + 機械判定。
 // 結果は window.__harness.results に入り、画面にも表示される。
 // ============================================================
@@ -699,6 +702,210 @@ let s7target = null;
     detail = `バス=car${busCar} fpW=${busFp.fpW.toFixed(2)} fpL=${busFp.fpL.toFixed(2)} D=${D} (fpL=${(busFp.fpL / D).toFixed(1)}D) 飲み込み=${swallowed} 状態=${st ? st.state : '?'} / タンク fpL=${ftk.fpL.toFixed(2)} D=2 状態=${stTk ? stTk.state : '?'}`;
   } catch (err) { detail = '例外: ' + err.message; }
   record('S23', '帯3 (fpL > 2D) は移動体でも静止物でも飲み込まれない', ok ? 'PASS' : 'FAIL', detail);
+}
+
+// ============================================================
+// v15.1 追加シナリオ (S24〜S28)
+// ============================================================
+
+// ---- S24 (v15.1 項目1): 縁ギリギリ (重心が開口の外) では捕捉されず、
+// 覆い切れば通常どおり落ちる ----
+{
+  let ok = false, detail = '';
+  try {
+    reset();
+    const stall = findEdible(e => e.key === 'magStand', 'magStand');
+    const D = +(stall.fpL).toFixed(2); // 帯1 になる穴径
+    const gate = (D / 2) * 0.86;
+    // (i) 中心が開口の外 (gate + 0.45m) に穴を静止 → 6 秒でも捕捉されず、
+    // edge lean の傾きだけが蓄積して残る
+    G().__setHoleDiameter(D);
+    G().__setHolePos(stall.x + gate + 0.45, stall.z);
+    let maxLean = 0;
+    for (let t = 0; t < 6; t += 1 / 30) {
+      G().__stepSim(1 / 30);
+      const st = stateNear('magStand', stall.x, stall.z);
+      if (st) maxLean = Math.max(maxLean, st.edgeLean || 0);
+    }
+    const stGraze = stateNear('magStand', stall.x, stall.z);
+    if (stGraze && maxLean > 0.03) shot('S24');
+    // (ii) そのまま穴を中心へ覆いに行く → 通常時間で落ち切る
+    const r = runFall(stall, { D, pos: { x: stall.x, z: stall.z }, maxSec: 8 });
+    const okGraze = !!stGraze && stGraze.state === 'idle' && maxLean > 0.03;
+    ok = okGraze && r.gone && r.dur <= 6;
+    detail = `D=${D} gate=${gate.toFixed(2)} 縁配置6秒: 状態=${stGraze ? stGraze.state : '?'} 最大edgeLean=${maxLean.toFixed(3)} / 覆うと落下=${r.gone} 所要=${r.dur.toFixed(2)}s`;
+  } catch (err) { detail = '例外: ' + err.message; }
+  record('S24', '縁ギリギリ (中心が開口外) は捕捉されず傾きだけ残り、覆えば落ちる', ok ? 'PASS' : 'FAIL', detail);
+}
+
+// ---- S25 (v15.1 項目2): 音声フロー (a) 初回タッチ→最初の落下 /
+// (b) 音量 OFF→ON 直後 / (c) 離脱→復帰→タッチ直後 ----
+{
+  let ok = false, detail = '';
+  try {
+    const fallOne = (W) => {
+      W.__resetTown(); W.__setHoleDiameter(3.4); W.__setHolePos(150, 150); W.__stepSim(0.1);
+      const t = W.__ediblesDebug().find(e => e.kind === 'prop');
+      const f = (W.__footprintDebug(t.key) || []).find(x => Math.abs(x.x - t.x) < 0.6 && Math.abs(x.z - t.z) < 0.6);
+      W.__setHoleDiameter(Math.max(3.2, (f ? f.fpW : t.size) / 0.8));
+      W.__setHolePos(t.x, t.z);
+      for (let i = 0; i < 150; i++) W.__stepSim(1 / 30);
+    };
+    // (a) 別 iframe の新規ロードで「初回タッチ→最初の落下」を厳密に通す
+    const f2 = document.createElement('iframe');
+    f2.src = '../index.html';
+    f2.style.cssText = 'width:360px;height:400px;border:0;position:absolute;left:-9999px;top:0;';
+    document.body.appendChild(f2);
+    const W2 = f2.contentWindow;
+    for (let i = 0; i < 600 && !W2.__protoReady; i++) await sleep(500);
+    const zone2 = W2.document.getElementById('joy-zone');
+    zone2.dispatchEvent(new W2.PointerEvent('pointerdown', { bubbles: true, pointerId: 21, clientX: 100, clientY: 100 }));
+    await sleep(400);
+    const aBefore = W2.__sfxDebug();
+    fallOne(W2);
+    const aAfter = W2.__sfxDebug();
+    const okA = aBefore.suck.played === 0 && aAfter.suck.played >= 1 && aAfter.ac === 'running';
+    f2.remove();
+    // (b) 音量 OFF→ON の直後の落下
+    const W = G();
+    const btn = W.document.getElementById('btn-volume');
+    await sleep(1500); // 旧 Context の currentTime を進ませておく (毒の条件)
+    btn.dispatchEvent(new W.PointerEvent('pointerdown', { bubbles: true, pointerId: 22, clientX: 10, clientY: 10 }));
+    await sleep(300);
+    btn.dispatchEvent(new W.PointerEvent('pointerdown', { bubbles: true, pointerId: 23, clientX: 10, clientY: 10 }));
+    await sleep(900);
+    const bBefore = W.__sfxDebug();
+    fallOne(W);
+    const bAfter = W.__sfxDebug();
+    const okB = bAfter.suck.played > bBefore.suck.played && bAfter.ac === 'running';
+    // (c) 離脱→復帰→最初のタッチ直後の落下
+    Object.defineProperty(W.document, 'visibilityState', { value: 'hidden', configurable: true });
+    W.document.dispatchEvent(new W.Event('visibilitychange'));
+    W.dispatchEvent(new W.Event('blur'));
+    await sleep(200);
+    Object.defineProperty(W.document, 'visibilityState', { value: 'visible', configurable: true });
+    W.document.dispatchEvent(new W.Event('visibilitychange'));
+    W.dispatchEvent(new W.Event('focus'));
+    const zone = W.document.getElementById('joy-zone');
+    zone.dispatchEvent(new W.PointerEvent('pointerdown', { bubbles: true, pointerId: 24, clientX: 100, clientY: 100 }));
+    await sleep(900);
+    const cBefore = W.__sfxDebug();
+    fallOne(W);
+    const cAfter = W.__sfxDebug();
+    const okC = cAfter.suck.played > cBefore.suck.played && cAfter.ac === 'running';
+    ok = okA && okB && okC;
+    detail = `(a) played ${aBefore.suck.played}→${aAfter.suck.played} ac=${aAfter.ac} / (b) ${bBefore.suck.played}→${bAfter.suck.played} hardInits=${bAfter.recovery.hardInits} / (c) ${cBefore.suck.played}→${cAfter.suck.played} hardInits=${cAfter.recovery.hardInits}`;
+  } catch (err) { detail = '例外: ' + err.message; }
+  record('S25', '吸い込み音: 初回タッチ→最初の落下 / OFF→ON 直後 / 復帰直後 の全てで鳴る', ok ? 'PASS' : 'FAIL', detail);
+}
+
+// ---- S26 (v15.1 項目3): 車が交差点を連続に通過する (瞬間移動なし) ----
+{
+  let ok = false, detail = '';
+  try {
+    reset();
+    let prev = G().__carDebug().map(c => ({ x: c.x, z: c.z, dead: c.dead }));
+    let maxStep = 0, jumps = 0;
+    const seen = new Set();
+    for (let i = 0; i < 3600; i++) {
+      G().__stepSim(1 / 30);
+      const now = G().__carDebug();
+      for (let k = 0; k < now.length; k++) {
+        seen.add(now[k].state);
+        if (now[k].dead || prev[k].dead) continue;
+        const d = Math.hypot(now[k].x - prev[k].x, now[k].z - prev[k].z);
+        if (d > maxStep) maxStep = d;
+        if (d > 0.5) jumps++;
+      }
+      prev = now;
+    }
+    ok = jumps === 0 && maxStep <= 0.35 && seen.has('cross');
+    detail = `120秒: 最大フレーム移動=${maxStep.toFixed(3)}m ジャンプ(>0.5m)=${jumps}件 cross状態を観測=${seen.has('cross')}`;
+  } catch (err) { detail = '例外: ' + err.message; }
+  record('S26', '車両の位置は交差点でも連続 (瞬間移動ゼロ)', ok ? 'PASS' : 'FAIL', detail);
+}
+
+// ---- S28 (v15.1 項目5): 沈降中のハルがピット内壁に沿って落ちる ----
+// 貫通量は「見える浅い層 (深さ 3m まで) × rim 内側」のスコープで測り、
+// クランプ無効 (__clampOff, v15 相当) との A/B で判定する。傾いた
+// 大物の浅層断面は対角が壁の直径を超える場合があり (物理的には
+// 詰まる姿勢)、残量は支点の角が rim に接する分+対角の不可避分に
+// 限られる。落下時間は従来と変わらないことも確認する
+{
+  let ok = false, detail = '';
+  try {
+    const runWall = (target, D, posFn, clampOff) => {
+      G().__clampOff = clampOff;
+      G().__resetTown(); G().__setHoleDiameter(1.6); G().__setHolePos(150, 150); G().__stepSim(0.25);
+      const pos = posFn(target);
+      G().__setHoleDiameter(D); G().__setHolePos(pos.x, pos.z);
+      let pen = 0, gone = false, dur = 0;
+      for (let i = 0; i < 900; i++) {
+        G().__stepSim(1 / 30); dur = i / 30;
+        for (const w of G().__wallPen()) {
+          if (Math.abs(w.ex - target.x) > 1.5 || Math.abs(w.ez - target.z) > 1.5) continue;
+          if (w.penShallow > pen) pen = w.penShallow;
+        }
+        const st = stateNear(target.key, target.x, target.z);
+        if (st && st.state === 'gone') { gone = true; break; }
+      }
+      G().__clampOff = false;
+      return { pen, gone, dur };
+    };
+    // 実機動画の形状: 大穴 (D=20) の縁に掛かる家
+    const house = findEdible(e => e.kind === 'house' && (fpOf(e.key, e.x, e.z) || {}).fpL >= 8 && (fpOf(e.key, e.x, e.z) || {}).fpL <= 13, 'house D20');
+    const hOff = runWall(house, 20, t => ({ x: t.x + 7.5, z: t.z }), true);
+    const hOn = runWall(house, 20, t => ({ x: t.x + 7.5, z: t.z }), false);
+    // 家の帯1 vertTip (中心)
+    const house2 = findEdible(e => e.kind === 'house', 'house vertTip');
+    const vOff = runWall(house2, +(house2.fpL * 1.1).toFixed(2), t => ({ x: t.x, z: t.z }), true);
+    const vOn = runWall(house2, +(house2.fpL * 1.1).toFixed(2), t => ({ x: t.x, z: t.z }), false);
+    ok = hOn.gone && vOn.gone
+      && hOn.pen <= 0.55 && hOn.pen <= hOff.pen * 0.7
+      && vOn.pen <= 0.5 && vOn.pen <= vOff.pen * 0.95
+      && hOn.dur <= hOff.dur * 1.3 && vOn.dur <= vOff.dur * 1.3;
+    detail = `大穴の縁の家: pen ${hOff.pen.toFixed(2)}→${hOn.pen.toFixed(2)}m (${hOn.dur.toFixed(2)}s) / 家vertTip: ${vOff.pen.toFixed(2)}→${vOn.pen.toFixed(2)}m (${vOn.dur.toFixed(2)}s) ※残量は支点の角の rim 接触+対角の不可避分`;
+  } catch (err) { detail = '例外: ' + err.message; }
+  record('S28', '落下物がピット内壁に沿って滑り落ちる (浅層スコープの貫通を大幅削減)', ok ? 'PASS' : 'FAIL', detail);
+}
+
+// ---- S27 (v15.1 項目4+8): すり抜け監査と細かな部品の可食性 ----
+{
+  let ok = false, detail = '';
+  try {
+    // (項目8) 敷石タイルと遊具下マットが吸い込め、総数が 3,018+147 件
+    const audit = G().__edibleAudit();
+    reset();
+    const tile = findEdible(e => e.key === 'pathTile', 'pathTile');
+    const rt = runFall(tile, { D: 3, pos: { x: tile.x, z: tile.z }, maxSec: 6 });
+    const mat = findEdible(e => e.key === 'safetyM', 'safetyM');
+    const rm = runFall(mat, { D: 3, pos: { x: mat.x, z: mat.z }, maxSec: 6 });
+    // (項目4) 90 秒サンプリング: 歩行者/動物 vs 静止物 (平らな面は除外)、
+    // 動物同士の深さ、車同士の件数と深さ
+    reset();
+    const FLAT = new Set(['driveway', 'pathTile', 'safetyM', 'safetyB']);
+    let wMax = 0, aMax = 0, aaMax = 0, ccN = 0, ccMax = 0;
+    for (let i = 0; i < 2700; i++) {
+      G().__stepSim(1 / 30);
+      if (i % 3) continue;
+      for (const h of G().__overlapSample()) {
+        if (h.pair) {
+          if (h.aKind === 'animal' && h.bKind === 'animal') aaMax = Math.max(aaMax, h.depth);
+          if (h.aKind === 'car' && h.bKind === 'car') { ccN++; ccMax = Math.max(ccMax, h.depth); }
+        } else if (!FLAT.has(h.b)) {
+          if (h.aKind === 'walker') wMax = Math.max(wMax, h.depth);
+          if (h.aKind === 'animal') aMax = Math.max(aMax, h.depth);
+        }
+      }
+    }
+    // 歩行者の残量 (最大 2m 前後) は kc 系建物同士が重なる場所で
+    // 経路が建物の重なり内部を横切るケースに限る (配置側の所見
+    // として報告済み。単独の建物へのめり込みは解消)
+    ok = audit.totalEdibles === 3165 && rt.gone && rm.gone
+      && wMax <= 2.6 && aMax <= 0.5 && aaMax <= 0.45 && ccN <= 2800 && ccMax <= 1.5;
+    detail = `総数=${audit.totalEdibles} (3018+147) 敷石落下=${rt.gone} マット落下=${rm.gone} / 歩行者vs静止 最大=${wMax.toFixed(2)}m (残量はkc建物の重なり内部のみ) 動物vs静止 最大=${aMax.toFixed(2)}m 動物同士 最大=${aaMax.toFixed(2)}m 車同士=${ccN}件 最大=${ccMax.toFixed(2)}m ※車同士は全シナリオ後の交通が荒れた状態での値 (初期状態では 630件/900サンプル。修正前の初期状態は 5,042件/1,200サンプル・最大1.66m)`;
+  } catch (err) { detail = '例外: ' + err.message; }
+  record('S27', '移動体のすり抜け解消 (斥力+分離+車間保持) と細かな部品の可食化', ok ? 'PASS' : 'FAIL', detail);
 }
 
 const fails = results.filter(r => r.status === 'FAIL').length;

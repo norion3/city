@@ -422,6 +422,13 @@ function defEdibles(M) {
   P('climb', 2.6, 'mid'); P('rope', 2.6, 'mid'); P('rocker', 1.0); P('springDuck', 0.9);
   P('sandpit', 2.6, 'mid'); P('picnic', 2.0, 'mid'); P('pLamp', 0.4); P('notice', 1.2);
   P('pergola', 4.0, 'mid'); P('fountain', 3.0, 'mid'); P('pondEdge', 1.2);
+  // v15.1 (項目8): 公園の敷石タイルと遊具下マットは「地面そのもの」
+  // ではなく上に置かれた独立部品なので、吸い込み対象に登録する
+  // (実測で配置 115+16+16 件が未登録のまま残り続けていた)。道路・
+  // 歩道タイルと遊園地プラットフォームは地面そのものとして対象外の
+  // まま。登録に合わせ、地面カット (開口の切り抜き) の対象からは
+  // 外す (沈むタイルが切り抜きで消えて見えないようにするため)
+  P('pathTile', 2.0); P('safetyM', 2.0); P('safetyB', 2.0);
   P('picket', 1.5); P('sapling', 0.3); P('palm', 1.6); P('fern', 1.2);
   // 住宅まわり (v4.3: 未登録で吸い込めなかった2件を追加)。
   // fence-low 実測: 長さ1.275×高さ0.17×奥行0.837 (scale=1時)。長物なので
@@ -987,8 +994,15 @@ async function buildCity() {
   // 特徴のため、対象キーのみフィルタを線形+異方性へ切り替える
   // (形状・色・配置は不変。面の大きい家・人は NEAREST のままで
   //  実害がなく、パレット境界のにじみを避けるため一括変更しない)
+  // v15.1 (項目6): 判断基準を「面の大きさ」から「画面上の部品の細さ」
+  // へ改めて同系統 (NEAREST サンプラ) を再点検し、小さい/細い部品を
+  // 持つモデルへ対象を広げた: 静止猫 (小さい)、街路樹・庭木 (細い幹と
+  // 枝)、柵 (細い板)、カフェテーブル (細い脚と傘)、ポスト (小型)、
+  // 屋台 (細いフレーム)。歩行者 (細い手足) と動物はロード経路が別の
+  // ため、そちらは buildWalkers/buildAnimals 側で同じ切替を行う。
+  // 家・建物など面の大きい建築は従来どおり対象外 (にじみ回避)
   {
-    const SMOOTH_TEX_KEYS = new Set(['bicycle', 'moped']);
+    const SMOOTH_TEX_KEYS = new Set(['bicycle', 'moped', 'cat', 'streetTree', 'treeL', 'treeS', 'fence', 'cafeTables', 'postBox', 'noodleCart']);
     const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
     for (const k of SMOOTH_TEX_KEYS) {
       if (!M[k]) continue;
@@ -1027,8 +1041,9 @@ async function buildCity() {
   {
     const groundMats = new Set();
     for (const key of ['roadStraight', 'roadCross', 'roadCrossing', 'tileLow',
-      // 公園の園路・遊具下マットも地面の一部 (穴が公園でも開口が切れるように)
-      'pathTile', 'safetyM', 'safetyB',
+      // v15.1 (項目8): 敷石タイル・遊具下マットは吸い込み対象になった
+      // ため地面カットから外した (沈降中に切り抜きで消えないように)。
+      // 穴が公園でも開口が切れるのは土台の地面 (tileLow) 側で担保する
       // v7: 遊園地プラットフォーム (盛り土状の地面) にも開口を切る
       'pqBase']) {
       M[key].traverse(n => {
@@ -1737,7 +1752,16 @@ function decideTurn(car) {
   const B = car.endNode, dir = car.dir;
   const exits = Object.keys(DIRS).filter(d => neighborNode(B, d) && d !== REV[dir]);
   const nd = exits[Math.floor(Math.random() * exits.length)];
-  if (nd === dir) { makeCarSegToStop(car, B, dir); return; }
+  if (nd === dir) {
+    // v15.1 (項目3): 直進時は交差点ボックス内 (-STOP_D → +STOP_D) も
+    // 直線セグメントでつなぐ。従来は makeCarSegToStop が +STOP_D から
+    // 始まるセグメントへ即切り替えたため、車がボックス幅 (10.8m) を
+    // 丸ごと瞬間移動していた (実測: 240 秒で 322 回、全て 10.8m の
+    // ジャンプ)。旋回 (ベジェ) は元々ボックス内を連続に結んでいた
+    car.seg = lineSeg(lanePoint(B, dir, -STOP_D), lanePoint(B, dir, STOP_D));
+    car.s = 0; car.state = 'cross'; car.turnNode = B; car.turnDir = nd;
+    return;
+  }
   const p0 = lanePoint(B, dir, -STOP_D);
   const p2 = lanePoint(B, nd, STOP_D);
   const dIn = DIRS[dir], dOut = DIRS[nd];
@@ -1780,9 +1804,19 @@ function initTraffic(carModels) {
 // 吸われた車の補充: ランダムな端の交差点から再登場させる
 function respawnCar(car) {
   const edgeNodes = NODES.filter(n => n.i === 0 || n.j === 0 || n.i === NX - 1 || n.j === NZ - 1);
-  const from = edgeNodes[Math.floor(Math.random() * edgeNodes.length)];
-  const dirs = Object.keys(DIRS).filter(d => neighborNode(from, d));
-  const dir = dirs[Math.floor(Math.random() * dirs.length)];
+  // v15.1: 補充位置が他車と重なると、重なったまま離れられない組が
+  // できるため、開始点の近くに他車がいない候補を優先する (最大5回)
+  let from = null, dir = null;
+  for (let tries = 0; tries < 5; tries++) {
+    const f = edgeNodes[Math.floor(Math.random() * edgeNodes.length)];
+    const ds = Object.keys(DIRS).filter(d => neighborNode(f, d));
+    const d = ds[Math.floor(Math.random() * ds.length)];
+    const sp = lanePoint(f, d, STOP_D);
+    const crowded = cars.some(o => o !== car && !o.dead &&
+      Math.hypot(o.obj.position.x - sp.x, o.obj.position.z - sp.z) < 7);
+    from = f; dir = d;
+    if (!crowded) break;
+  }
   car.obj.visible = true;
   car.obj.quaternion.identity();
   car.obj.scale.setScalar(car.baseScale);
@@ -1795,7 +1829,8 @@ function respawnCar(car) {
   car.s = 0;
 }
 function updateTraffic(dt) {
-  for (const car of cars) {
+  for (let ci = 0; ci < cars.length; ci++) {
+    const car = cars[ci];
     if (car.dead) { // 吸い込み中/補充待ちの車は走行更新しない
       if (car.respawnT > 0) { car.respawnT -= dt; if (car.respawnT <= 0) respawnCar(car); }
       continue;
@@ -1808,12 +1843,46 @@ function updateTraffic(dt) {
       if (sig === 'R' || (sig === 'Y' && remain > 5)) mustStop = true;
       if (mustStop) target = Math.min(target, Math.max(0, remain * 1.3));
     }
+    // v15.1 (項目4): 簡易な車間保持。従来は追従制御がなく、停止線の
+    // 行列や減速中の前車へめり込んでいた (監査: 車同士の重なりが
+    // 120 秒で 5,042 件、最大 1.66m)。同じ向きの先行車が近ければ、
+    // その速度と車間に合わせて目標速度を下げる
+    {
+      const fx = Math.sin(car.obj.rotation.y), fz = Math.cos(car.obj.rotation.y);
+      let lead = null, leadGap = Infinity;
+      for (let oi = 0; oi < cars.length; oi++) {
+        const o = cars[oi];
+        if (o === car || o.dead) continue;
+        // 先行車は同じ向きに進む車だけ。交差点で鼻先を突き合わせた
+        // 対向車同士が互いを先行車とみなして両方止まり続ける
+        // デッドロック (実測: turn 状態のまま速度 0 で固定) を防ぐ
+        const ofx = Math.sin(o.obj.rotation.y), ofz = Math.cos(o.obj.rotation.y);
+        if (fx * ofx + fz * ofz < 0.5) continue;
+        const dx = o.obj.position.x - car.obj.position.x, dz = o.obj.position.z - car.obj.position.z;
+        const fwd = dx * fx + dz * fz;
+        if (fwd > 10) continue;
+        if (fwd < 0.5) {
+          // ほぼ重なっている相手 (補充位置が他車と重なった場合など):
+          // 自分より後ろの車は相手側の追従に任せ、同位置の場合は
+          // 配列の後方を先行とする決め方で片方だけが譲る (両方の車が
+          // 止まったまま離れられなくなるデッドロックの回避)
+          if (fwd < -0.05) continue;
+          if (fwd <= 0.05 && oi < ci) continue;
+        }
+        if (Math.abs(-dx * fz + dz * fx) > 1.7) continue; // 横ずれが大きい = 別レーン/対向
+        const gap = fwd - 4.6; // 車長ぶんを差し引いた実質車間
+        if (gap < leadGap) { leadGap = gap; lead = o; }
+      }
+      if (lead && leadGap < 4.5) {
+        target = Math.min(target, Math.max(0, lead.speed * THREE.MathUtils.clamp(leadGap / 3, 0, 1) + (leadGap - 1.2) * 0.8));
+      }
+    }
     const accel = target > car.speed ? 3.5 : 7;
     car.speed += THREE.MathUtils.clamp(target - car.speed, -accel * dt, accel * dt);
     car.s += car.speed * dt;
     if (car.s >= car.seg.len) {
       if (mustStop) { car.s = car.seg.len; car.speed = 0; }
-      else if (car.state === 'turn') {
+      else if (car.state === 'turn' || car.state === 'cross') {
         const B = car.turnNode, nd = car.turnDir;
         car.dir = nd; makeCarSegToStop(car, B, nd);
       } else decideTurn(car);
@@ -1855,6 +1924,25 @@ function blockRing(bc, br) {
   const x0 = Math.max(tx0 * TILE - 4.7, -133), x1 = Math.min(tx1 * TILE + 4.7, 133);
   const z0 = Math.max(tz0 * TILE - 4.7, -133), z1 = Math.min(tz1 * TILE + 4.7, 133);
   return [[x0, z0], [x1, z0], [x1, z1], [x0, z1]];
+}
+// v15.1 (項目6): 移動体 (人・動物) のテクスチャも自転車と同じ条件
+// (NEAREST 系サンプラ + 細い部品/小さい体) のため、線形フィルタ +
+// 異方性へ切り替える。テクスチャはキャッシュ共有なので冪等
+function smoothGltfTextures(root) {
+  const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  const seen = new Set();
+  root.traverse(n => {
+    if (!n.isMesh) return;
+    (Array.isArray(n.material) ? n.material : [n.material]).forEach(m => {
+      if (m && m.map && !seen.has(m.map)) {
+        seen.add(m.map);
+        m.map.magFilter = THREE.LinearFilter;
+        m.map.minFilter = THREE.LinearMipmapLinearFilter;
+        m.map.anisotropy = maxAniso;
+        m.map.needsUpdate = true;
+      }
+    });
+  });
 }
 async function buildWalkers() {
   // [personIdx, corners, dir(1=cw order / -1=reverse), speed, phase]
@@ -1931,6 +2019,7 @@ async function buildWalkers() {
   for (const [pi, corners, dir, speed, phase] of jobs) {
     const spec = PEOPLE[pi];
     const gltf = await loadGltf(spec.path);
+    smoothGltfTextures(gltf.scene); // v15.1 (項目6): 人も NEAREST 系 (細い手足)
     walkersDone++; setLoadProgress(0.78 + 0.10 * walkersDone / jobs.length);
     const o = gltf.scene;
     o.scale.setScalar(spec.scale);
@@ -1975,7 +2064,135 @@ function respawnWalker(w) {
   // v4.2: 補充時に edible の state を idle へ戻す（監査 H1、車と同じバグ）
   if (w.edible) { w.edible.state = 'idle'; w.edible.t = 0; }
 }
+/* ---------- v15.1 (項目4): 移動体の軽量回避 ----------
+ * 監査 (修正前 120 秒サンプリング) で、歩行者・動物・車が静止物の
+ * フットプリントや互い同士と恒常的に重なっていた。重い物理は入れず、
+ * (1) 静止物 OBB の空間グリッド + 円の押し戻し (歩行者は描画位置の
+ * オフセット、動物はステアリング位置の補正)、(2) 移動体同士の分離、
+ * (3) 車の簡易車間保持、で見た目のすり抜けを解消する。グリッドは
+ * 初回に 1 回だけ構築し、問い合わせ時は「まだ立っている物」だけを
+ * 対象にする (吸い込まれた/倒れた物は自動で対象外になる)。
+ * v16 の増員 (歩行者 200・動物 90) でも 1 体あたり近傍セル参照だけ
+ * で済む計算量にしてある */
+const AVOID_CELL = 4;
+const avoidGrid = new Map();
+let avoidGridBuilt = false;
+// 平らで歩いてよい面 (私道・敷石・マット) は障害物にしない
+const AVOID_FLAT = new Set(['driveway', 'pathTile', 'safetyM', 'safetyB']);
+function buildAvoidGrid() {
+  avoidGridBuilt = true;
+  for (const e of edibles) {
+    if (e.type !== 'obj' && e.type !== 'inst') continue;
+    if (AVOID_FLAT.has(e.key)) continue;
+    const obb = _staticOBB(e);
+    obb.e = e; obb.r = Math.hypot(obb.hx, obb.hz);
+    const x0 = Math.floor((obb.x - obb.r) / AVOID_CELL), x1 = Math.floor((obb.x + obb.r) / AVOID_CELL);
+    const z0 = Math.floor((obb.z - obb.r) / AVOID_CELL), z1 = Math.floor((obb.z + obb.r) / AVOID_CELL);
+    for (let cx = x0; cx <= x1; cx++) for (let cz = z0; cz <= z1; cz++) {
+      const k = cx + ',' + cz;
+      if (!avoidGrid.has(k)) avoidGrid.set(k, []);
+      avoidGrid.get(k).push(obb);
+    }
+  }
+}
+const _avPush = { x: 0, z: 0 };
+// 円 (x,z,r) が静止物 OBB 群へめり込む量を、押し戻しベクトルで返す
+function avoidPush(x, z, r) {
+  _avPush.x = 0; _avPush.z = 0;
+  if (!avoidGridBuilt) buildAvoidGrid();
+  const cx = Math.floor(x / AVOID_CELL), cz = Math.floor(z / AVOID_CELL);
+  // 押し出しは合計しない (kc 系の建物は幅 15.2m を 8m ピッチで
+  // 配置するため隣同士の OBB が重なり合い、合計すると数十 m の
+  // 過剰なベクトルになって歩行者が吹き飛ぶ。実測 63m)。
+  // 基本は最も深く食い込んだ 1 件の最小軸押し出し。ただし複数の
+  // OBB が重なる場所 (建物同士の重なりを経路が横切る) では、一方
+  // を抜けても他方の中に入るため、各 OBB の両軸の抜け方向を候補
+  // とし、「抜けた先の残り食い込み総量」が最小の候補を選ぶ
+  const hits = [];
+  for (let ix = cx - 1; ix <= cx + 1; ix++) for (let iz = cz - 1; iz <= cz + 1; iz++) {
+    const cell = avoidGrid.get(ix + ',' + iz);
+    if (!cell) continue;
+    for (const obb of cell) {
+      if (obb.e.state !== 'idle' || obb.e.toppled) continue;
+      const dx = x - obb.x, dz = z - obb.z;
+      const rr = r + obb.r;
+      if (dx * dx + dz * dz > rr * rr) continue;
+      const c = Math.cos(obb.yaw), s = Math.sin(obb.yaw);
+      const lx = dx * c - dz * s, lz = dx * s + dz * c;
+      const qx = Math.abs(lx) - obb.hx, qz = Math.abs(lz) - obb.hz;
+      const toWorld = (px, pz) => ({ x: px * c + pz * s, z: -px * s + pz * c });
+      if (qx <= 0 && qz <= 0) {
+        // 中心が内側: 両軸の抜け方向を候補にする
+        const ex = toWorld((lx >= 0 ? 1 : -1) * (-qx + r), 0);
+        const ez = toWorld(0, (lz >= 0 ? 1 : -1) * (-qz + r));
+        hits.push({ obb, inside: true, main: (-qx < -qz) ? ex : ez, alt: (-qx < -qz) ? ez : ex, depth: Math.min(-qx, -qz) });
+      } else {
+        const ox = Math.max(qx, 0), oz = Math.max(qz, 0);
+        const d = Math.hypot(ox, oz);
+        if (d >= r || d === 0) continue;
+        const pen = r - d;
+        const g = toWorld((lx >= 0 ? ox : -ox) / d * pen, (lz >= 0 ? oz : -oz) / d * pen);
+        hits.push({ obb, inside: false, main: g, alt: null, depth: -pen });
+      }
+    }
+  }
+  if (!hits.length) return _avPush;
+  if (hits.length === 1) { _avPush.x = hits[0].main.x; _avPush.z = hits[0].main.z; return _avPush; }
+  let best = null, bestScore = Infinity, bestMag = Infinity;
+  const consider = (p) => {
+    if (!p) return;
+    let score = 0;
+    for (const h of hits) score += Math.max(0, _obbDepth(h.obb, x + p.x, z + p.z, r));
+    const mag = Math.abs(p.x) + Math.abs(p.z);
+    if (score < bestScore - 1e-6 || (score <= bestScore + 1e-6 && mag < bestMag)) { bestScore = score; bestMag = mag; best = p; }
+  };
+  for (const h of hits) { consider(h.main); if (h.inside) consider(h.alt); }
+  if (best) {
+    _avPush.x = best.x; _avPush.z = best.z;
+    // 1 回の押し出しで抜け切らない場合 (建物同士の重なりの内部) は、
+    // 抜けた先でもう 1 回だけ評価して合計する (2 段先読み)
+    if (bestScore > 0.05 && !avoidPush._nested) {
+      avoidPush._nested = true;
+      const p2 = avoidPush(x + best.x, z + best.z, r);
+      const sx = p2.x, sz = p2.z;
+      avoidPush._nested = false;
+      _avPush.x = best.x + sx; _avPush.z = best.z + sz;
+    }
+  }
+  return _avPush;
+}
+// 移動体同士の分離: フレームごとに小さなグリッドを作り直す
+const moverGrid = new Map();
+function rebuildMoverGrid() {
+  moverGrid.clear();
+  const put = (ref, x, z, r) => {
+    const k = Math.floor(x / 2) + ',' + Math.floor(z / 2);
+    if (!moverGrid.has(k)) moverGrid.set(k, []);
+    moverGrid.get(k).push({ ref, x, z, r });
+  };
+  for (const w of walkers) if (!w.dead && !w.swallowing) put(w, w.obj.position.x, w.obj.position.z, 0.34);
+  for (const a of animals) if (!a.dead && !a.swallowing) put(a, a.obj.position.x, a.obj.position.z, (a.spec.size || 0.6) / 2);
+}
+const _sepPush = { x: 0, z: 0 };
+function separationPush(self, x, z, r) {
+  _sepPush.x = 0; _sepPush.z = 0;
+  const cx = Math.floor(x / 2), cz = Math.floor(z / 2);
+  for (let ix = cx - 1; ix <= cx + 1; ix++) for (let iz = cz - 1; iz <= cz + 1; iz++) {
+    const cell = moverGrid.get(ix + ',' + iz);
+    if (!cell) continue;
+    for (const m of cell) {
+      if (m.ref === self) continue;
+      const dx = x - m.x, dz = z - m.z;
+      const rr = r + m.r, d2 = dx * dx + dz * dz;
+      if (d2 >= rr * rr || d2 === 0) continue;
+      const d = Math.sqrt(d2), f = (rr - d) / d * 0.5;
+      _sepPush.x += dx * f; _sepPush.z += dz * f;
+    }
+  }
+  return _sepPush;
+}
 function updateWalkers(dt) {
+  rebuildMoverGrid(); // 移動体分離用 (動物の更新より先に 1 回だけ)
   for (const w of walkers) {
     if (w.dead) { // 補充待ち
       if (w.respawnT > 0) { w.respawnT -= dt; if (w.respawnT <= 0) respawnWalker(w); }
@@ -1989,7 +2206,19 @@ function updateWalkers(dt) {
     const x = seg.a[0] + (seg.b[0] - seg.a[0]) * t;
     const z = seg.a[1] + (seg.b[1] - seg.a[1]) * t;
     const dx = (seg.b[0] - seg.a[0]) / (seg.len || 1), dz = (seg.b[1] - seg.a[1]) / (seg.len || 1);
-    w.obj.position.set(x, 0, z);
+    // v15.1 (項目4): 経路そのものは変えず、描画位置へ回避オフセットを
+    // 重ねる (静止物の押し戻し + 人同士の分離)。経路の状態は w.s/w.si
+    // 側にあるため、オフセットが経路追従へ混入することはない
+    const push = avoidPush(x, z, 0.34);
+    const sep = separationPush(w, x, z, 0.34);
+    // 大きな押し出し (建物を横切る経路) では減衰を速くし、オフセット
+    // が対角に切り替わる際の「建物の中を斜めに突っ切る」時間を
+    // 短くする。小さな分離の微調整は従来の滑らかさのまま
+    const pushMag = Math.hypot(push.x, push.z);
+    const rate = 8 + Math.min(24, pushMag * 6);
+    w.avoidX = THREE.MathUtils.damp(w.avoidX || 0, push.x + sep.x, rate, dt);
+    w.avoidZ = THREE.MathUtils.damp(w.avoidZ || 0, push.z + sep.z, rate, dt);
+    w.obj.position.set(x + w.avoidX, 0, z + w.avoidZ);
     const target = Math.atan2(dx, dz) - w.spec.phi;
     let diff = target - w.angle;
     while (diff > Math.PI) diff -= Math.PI * 2;
@@ -2002,7 +2231,24 @@ function updateWalkers(dt) {
 }
 window.__walkerDebug = () => walkers.map(w => ({
   x: +w.obj.position.x.toFixed(1), z: +w.obj.position.z.toFixed(1), rotY: +w.obj.rotation.y.toFixed(2),
+  avx: +(w.avoidX || 0).toFixed(2), avz: +(w.avoidZ || 0).toFixed(2),
 }));
+// 項目4 デバッグ: 指定座標での回避押し戻し量
+window.__avoidAt = (x, z) => { const p = avoidPush(x, z, 0.34); return { x: +p.x.toFixed(2), z: +p.z.toFixed(2) }; };
+// 項目4 デバッグ: 指定座標を含む静止物 OBB の一覧
+window.__obbsAt = (x, z) => {
+  const out = [];
+  for (const e of edibles) {
+    if (e.type !== 'obj' && e.type !== 'inst') continue;
+    if (e.state !== 'idle' || e.toppled) continue;
+    const obb = _staticOBB(e);
+    const dx = x - obb.x, dz = z - obb.z;
+    const c = Math.cos(obb.yaw), s = Math.sin(obb.yaw);
+    const lx = dx * c - dz * s, lz = dx * s + dz * c;
+    if (Math.abs(lx) < obb.hx + 0.4 && Math.abs(lz) < obb.hz + 0.4) out.push({ key: e.key, x: obb.x, z: obb.z, hx: obb.hx, hz: obb.hz, yaw: +obb.yaw.toFixed(2), lx: +lx.toFixed(1), lz: +lz.toFixed(1) });
+  }
+  return out;
+};
 
 /* ---------- animals wandering the parks (v5) ---------- */
 // Gobkit 動物 (CC0): walk / idle クリップ付き。公園内をランダムに徘徊し、
@@ -2048,6 +2294,7 @@ async function buildAnimals() {
     const count = spec.count || ((spec.path.includes('pigeon') || spec.path.includes('chick')) ? 3 : 2);
     for (let n = 0; n < count; n++, ai++) {
       const gltf = await loadGltf(spec.path);
+      smoothGltfTextures(gltf.scene); // v15.1 (項目6): 小さい動物の縮小表示対策 (主に異方性)
       animalsDone++; setLoadProgress(0.88 + 0.09 * animalsDone / Math.max(1, animalsTotal));
       const o = gltf.scene;
       const mixer = new THREE.AnimationMixer(o);
@@ -2122,6 +2369,15 @@ function updateAnimals(dt) {
     const step = Math.min(d, a.speed * dt);
     a.obj.position.x += Math.sin(a.angle + ANIMAL_PHI) * step;
     a.obj.position.z += Math.cos(a.angle + ANIMAL_PHI) * step;
+    // v15.1 (項目4): 静止物へのめり込みを位置補正で解消し、障害物の
+    // 芯に近いときは目標を選び直す (公園の遊具・バンドスタンド・
+    // 花壇などを突き抜けて歩いていた)。動物同士も分離する
+    const ar = (a.spec.size || 0.6) / 2;
+    const push = avoidPush(a.obj.position.x, a.obj.position.z, ar + 0.04);
+    const sep = separationPush(a, a.obj.position.x, a.obj.position.z, ar);
+    a.obj.position.x += push.x + sep.x;
+    a.obj.position.z += push.z + sep.z;
+    if (Math.hypot(push.x, push.z) > 0.3) pickAnimalTarget(a);
     a.mixer.update(dt);
   }
 }
@@ -2465,9 +2721,15 @@ async function hardInitAudio(opts = {}) {
     if (!sfxBuildContext()) return;
     sfxHardInits++;
     needsAudioRecovery = false;
+    // v15.1 (項目2): 間引きタイムスタンプをリセットする (時計基準は
+    // performance.now() に移したが、作り直しのたびに初期化しておく)
+    sfxLastDropT = -1e9; sfxLastToppleT = -1e9; sfxLastBlipT = -1e9;
     sfxGraceUntil = performance.now() + 300; // 再初期化直後の不安定な窓では鳴らさない
     try {
       await AC.resume();
+      // v15.1 (項目2): 作り直しても running にならなかった場合は復旧
+      // フラグを立て直し、次の操作で再初期化をやり直せるようにする
+      if (AC.state !== 'running') needsAudioRecovery = true;
       // 無音バッファを同期的に鳴らし、iOS のアンロックを確実にする
       const b = AC.createBuffer(1, 1, AC.sampleRate);
       const src = AC.createBufferSource(); src.buffer = b; src.connect(AC.destination); src.start(0);
@@ -2524,6 +2786,9 @@ function sfxUnlock() {
   };
   addEventListener('touchstart', recoverStage1, { capture: true, passive: true });
   addEventListener('mousedown', recoverStage1, true);
+  // v15.1 (項目2): ゲーム入力は pointer イベント主体なので 1 段目に
+  // pointerdown も加える (touchstart が来ない経路でも復旧が始まる)
+  addEventListener('pointerdown', recoverStage1, true);
   // 2 段目: 指を離す瞬間 (iOS で User Activation が最も確実に通る) に、
   // Context は壊さず resume + 無音バッファでダメ押しする
   const recoverStage2 = e => {
@@ -2589,7 +2854,15 @@ const SUCK_PARAM = {
   house:    { vol: 0.30, bodyMix: 0.85, whooshMix: 0.42, fBody: 190, fHi: 980, fLo: 230 },
   building: { vol: 0.31, bodyMix: 0.95, whooshMix: 0.38, fBody: 145, fHi: 820, fLo: 200 },
 };
-let sfxLastDropT = 0, sfxActiveDrops = 0;
+// v15.1 (項目2): 間引き時計は AudioContext.currentTime でなく
+// performance.now() 基準にする。Context を作り直すと currentTime が
+// 0 付近へ戻るため、旧 Context の時刻で記録した最終発音時刻が未来に
+// 残り、「now - lastT < 間引き間隔」が長時間真になって全ての音が
+// 止まっていた (実測: 音量 ON のハード初期化直後の落下が無音になり、
+// 新しい時計が古いタイムスタンプを追い越すまで回復しなかった =
+// 実機の「時間が経つと音が出る場合もある」と一致)
+const sfxNow = () => performance.now() / 1000;
+let sfxLastDropT = -1e9, sfxActiveDrops = 0;
 let sfxSuckPlayed = 0, sfxSuckLastKind = null, sfxSuckLastDur = 0, sfxSuckLastAtt = 1;
 function sfxPlaySuck(P, dur, att = 1) {
   const t0 = AC.currentTime;
@@ -2634,9 +2907,13 @@ function sfxPlaySuck(P, dur, att = 1) {
 }
 function sfxDrop(e) {
   try {
-    if (!AC || AC.state !== 'running') return;
+    if (!AC) return;
+    // v15.1 (項目2): 停止中ならまず resume を試みる (設計書 6.1 の
+    // getPlayableAudio と同じ型)。この呼び出し自体は遮断されるが、
+    // 次の落下 (≥70ms 後) から鳴らせる
+    if (AC.state !== 'running') { try { AC.resume(); } catch (_) { } return; }
     if (performance.now() < sfxGraceUntil) return; // v14: 復旧直後の猶予
-    const now = AC.currentTime;
+    const now = sfxNow();
     if (now - sfxLastDropT < 0.07) return; // 間引き: 連続落下で煩くしない
     if (sfxActiveDrops >= 3) return;       // 同時発音数の上限
     sfxLastDropT = now; sfxActiveDrops++;
@@ -2660,55 +2937,59 @@ function sfxDrop(e) {
   } catch (_) { /* 音が出なくてもゲームは続行 */ }
 }
 // v14: 倒れた物が着地する音。低いサイン下降＋ノイズのバーストで「ドサッ」
-let sfxLastToppleT = 0;
+let sfxLastToppleT = -1e9;
 function sfxTopple(e) {
   try {
-    if (!AC || AC.state !== 'running') return;
+    if (!AC) return;
+    if (AC.state !== 'running') { try { AC.resume(); } catch (_) { } return; }
     if (performance.now() < sfxGraceUntil) return;
-    const now = AC.currentTime;
+    const now = sfxNow(); // 間引き判定は performance 基準 (項目2)
     if (now - sfxLastToppleT < 0.1) return;
     sfxLastToppleT = now;
     const vol = e.kind === 'building' ? 0.22 : e.kind === 'house' ? 0.18 : 0.14;
+    const t0 = AC.currentTime; // スケジューリングは Context の時計で
     const o = AC.createOscillator(); o.type = 'sine';
-    o.frequency.setValueAtTime(120, now);
-    o.frequency.exponentialRampToValueAtTime(50, now + 0.16);
+    o.frequency.setValueAtTime(120, t0);
+    o.frequency.exponentialRampToValueAtTime(50, t0 + 0.16);
     const g = AC.createGain();
-    g.gain.setValueAtTime(0, now);
-    g.gain.linearRampToValueAtTime(vol, now + 0.012);
-    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.20);
+    g.gain.setValueAtTime(0, t0);
+    g.gain.linearRampToValueAtTime(vol, t0 + 0.012);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.20);
     o.connect(g); g.connect(sfxMaster);
-    o.start(now); o.stop(now + 0.22);
+    o.start(t0); o.stop(t0 + 0.22);
     if (sfxNoiseBuf) {
       const src = AC.createBufferSource(); src.buffer = sfxNoiseBuf;
       const lp = AC.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 320;
       const g2 = AC.createGain();
-      g2.gain.setValueAtTime(vol * 0.7, now);
-      g2.gain.exponentialRampToValueAtTime(0.0001, now + 0.10);
+      g2.gain.setValueAtTime(vol * 0.7, t0);
+      g2.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.10);
       src.connect(lp); lp.connect(g2); g2.connect(sfxMaster);
-      src.start(now, Math.random() * 0.4); src.stop(now + 0.12);
+      src.start(t0, Math.random() * 0.4); src.stop(t0 + 0.12);
     }
   } catch (_) { /* 同上 */ }
 }
 // 成長の小さな確認音: 直径が 2m 刻みの節目を越えたときだけ、控えめに
-let sfxGrowthStage = 0, sfxLastBlipT = 0;
+let sfxGrowthStage = 0, sfxLastBlipT = -1e9;
 function sfxGrowthCheck() {
   try {
     const stage = Math.floor(holeState.diameter / 2);
     if (stage <= sfxGrowthStage) return;
     sfxGrowthStage = stage;
-    if (!AC || AC.state !== 'running') return;
-    const now = AC.currentTime;
+    if (!AC) return;
+    if (AC.state !== 'running') { try { AC.resume(); } catch (_) { } return; }
+    const now = sfxNow(); // 間引き判定は performance 基準 (項目2)
     if (now - sfxLastBlipT < 0.15) return;
     sfxLastBlipT = now;
+    const t0 = AC.currentTime; // スケジューリングは Context の時計で
     const osc = AC.createOscillator(); osc.type = 'sine';
-    osc.frequency.setValueAtTime(260, now); // v12: 本体の pop と帯域を揃え少し持ち上げる
-    osc.frequency.exponentialRampToValueAtTime(340, now + 0.09);
+    osc.frequency.setValueAtTime(260, t0); // v12: 本体の pop と帯域を揃え少し持ち上げる
+    osc.frequency.exponentialRampToValueAtTime(340, t0 + 0.09);
     const g = AC.createGain();
-    g.gain.setValueAtTime(0, now);
-    g.gain.linearRampToValueAtTime(0.04, now + 0.015);
-    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.14);
+    g.gain.setValueAtTime(0, t0);
+    g.gain.linearRampToValueAtTime(0.04, t0 + 0.015);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.14);
     osc.connect(g); g.connect(sfxMaster);
-    osc.start(now); osc.stop(now + 0.16);
+    osc.start(t0); osc.stop(t0 + 0.16);
   } catch (_) { /* 同上 */ }
 }
 
@@ -3057,13 +3338,135 @@ function finishSwallow(e) {
     applyDepthFade(e, 1);
     e.animal.obj.visible = false;
     e.animal.dead = true; e.animal.swallowing = false;
-    e.animal.respawnT = 6; // テスト版仕様: 6秒後に徘徊エリアへ補充
+    // v15.1 (項目7): 動物は補充しない。吸い込まれたら他の吸い込み対象と
+    // 同じく消えたままにする (実機: 公園の動物が無限に湧き直していた)。
+    // 復帰はリセット時のみ (resetTown が respawnAnimal で戻す)。
+    // 車 (6秒) と歩行者 (5秒) の補充は従来仕様のまま変えていない
+    e.animal.respawnT = 0;
   } else {
     e.obj.visible = false;
   }
 }
 // 姿勢の一括適用（落下・揺れ共通）。inst はダミー行列を全 part へ伝播する。
+/* ---------- v15.1 (項目5): ピット内壁の貫通防止 ----------
+ * 落下軌道は内壁との接触を考慮しておらず、沈降中のハル点が壁面
+ * (深さで 0.96R → 0.78R にテーパー) を突き抜けて見えていた。
+ * 沈降/傾き中の姿勢適用の直前に、壁を突き抜ける点がある場合だけ、
+ * その深さの壁半径まで水平に寄せる (壁に沿って滑り落ちる動きに
+ * なる)。壁に触れていない落下の軌道は一切変えない (v15 の「中心に
+ * 置かれたような落下」の再発防止)。拘束の対象は、実際に見える
+ * 浅い層 (深さ 3m まで) かつ rim の内側 (rho <= R) の点だけ:
+ * 深い点は深度フェードで不可視、rim の外の点は地面の下で不可視 */
+const _cwV = new THREE.Vector3();
+const _clampDbg = { calls: 0, shifts: 0, maxShift: 0, maxExcess: 0 };
+window.__clampDebug = () => ({ ..._clampDbg });
+// 項目4 切り分け用: ハル点を高さで切り、帯ごとの水平方向の広がりを返す
+// (広い広がりが低い帯だけなら土台スラブ、高い帯まで広ければ壁)
+window.__hullSlice = (key) => {
+  const e = edibles.find(x => x.key === key && x.state === 'idle');
+  if (!e) return null;
+  measureFootprint(e);
+  const pts = collectHullPts(e);
+  const o = edibleTransform(e);
+  const s = o.scale.x;
+  const bands = { low: { n: 0, ex: 0, ez: 0 }, mid: { n: 0, ex: 0, ez: 0 }, high: { n: 0, ex: 0, ez: 0 } };
+  const tmp = new THREE.Vector3();
+  for (const p of pts) {
+    tmp.copy(p).multiplyScalar(s);
+    const hFrac = e.height > 0 ? tmp.y / e.height : 0;
+    const b = hFrac < 0.12 ? bands.low : hFrac < 0.5 ? bands.mid : bands.high;
+    b.n++;
+    if (Math.abs(tmp.x) > b.ex) b.ex = Math.abs(tmp.x);
+    if (Math.abs(tmp.z) > b.ez) b.ez = Math.abs(tmp.z);
+  }
+  const f = (b) => ({ n: b.n, ex: +b.ex.toFixed(2), ez: +b.ez.toFixed(2) });
+  return { key, height: +e.height.toFixed(2), fpEx: +(e.fpEx || 0).toFixed(2), fpEz: +(e.fpEz || 0).toFixed(2), low: f(bands.low), mid: f(bands.mid), high: f(bands.high) };
+};
+// 切り分け用: 指定 edible の現在姿勢で浅層スコープの貫通量を測り、
+// 同じ姿勢へクランプを 1 回適用した場合の結果も返す
+window.__clampTest = (key) => {
+  const e = edibles.find(x => x.key === key && (x.state === 'swallowing' || x.state === 'leaning'));
+  if (!e) return null;
+  const o = edibleTransform(e);
+  const pos = o.position.clone(), quat = o.quaternion.clone();
+  const penOf = (p, q) => {
+    const pts = collectHullPts(e);
+    const s = o.scale.x;
+    const R = holeState.displayD / 2, depth = pitDepthFor(holeState.displayD);
+    let pen = 0;
+    for (let i = 0; i < pts.length; i++) {
+      _cwV.copy(pts[i]).multiplyScalar(s).applyQuaternion(q).add(p);
+      if (_cwV.y >= -0.01 || _cwV.y < -3.0) continue;
+      const rho = Math.hypot(_cwV.x - holeState.pos.x, _cwV.z - holeState.pos.z);
+      if (rho > R) continue;
+      pen = Math.max(pen, rho - R * (0.96 - 0.18 * Math.min(1, -_cwV.y / depth)));
+    }
+    return +pen.toFixed(3);
+  };
+  const before = penOf(pos, quat);
+  clampPitWall(e, pos, quat);
+  const after = penOf(pos, quat);
+  return { key, state: e.state, vertPhase: e.vertPhase || null, before, after, moved: +pos.distanceTo(o.position).toFixed(3), scale: { x: +o.scale.x.toFixed(2), y: +o.scale.y.toFixed(2), z: +o.scale.z.toFixed(2) }, type: e.type };
+};
+function clampPitWall(e, pos, quat) {
+  _clampDbg.calls++;
+  const pts = collectHullPts(e);
+  if (!pts || !pts.length) return;
+  const o = edibleTransform(e);
+  const s = o.scale.x;
+  const R = holeState.displayD / 2, depth = pitDepthFor(holeState.displayD);
+  const hx = holeState.pos.x, hz = holeState.pos.z;
+  // 最も突き抜けた点を、その深さの壁まで押し戻す (数回反復して隣の
+  // 角も収める)。傾いた大物の浅層断面は対角が壁の直径を超える場合が
+  // あり (物理的には詰まる姿勢)、その場合は両側同時にゼロにはでき
+  // ないため、毎フレーム最悪点を抑え続けることで残量を最小化する
+  let totalX = 0, totalZ = 0;
+  for (let pass = 0; pass < 3; pass++) {
+    let shift = 0, sx = 0, sz = 0;
+    for (let i = 0; i < pts.length; i++) {
+      _cwV.copy(pts[i]).multiplyScalar(s).applyQuaternion(quat).add(pos);
+      if (_cwV.y >= -0.01) continue; // 地上に出ている点は壁と無関係
+      // 拘束は浅い層 (深さ 3m まで) だけに効かせる。深い点は深度
+      // フェードで不可視であり、かつ穴径より幅広い物の断面は深部では
+      // 両側同時に壁へ収められない (物理的には詰まる領域。ゲームでは
+      // フェードで隠して沈める従来表現を維持する)
+      if (_cwV.y < -3.0) continue;
+      const dx = _cwV.x - hx, dz = _cwV.z - hz;
+      const rho = Math.hypot(dx, dz);
+      if (rho > R || rho < 1e-6) continue;
+      const wallR = R * (0.96 - 0.18 * Math.min(1, -_cwV.y / depth));
+      const excess = rho - wallR;
+      if (excess > shift) { shift = excess; sx = dx / rho; sz = dz / rho; }
+    }
+    if (shift <= 0.005) break;
+    _clampDbg.shifts++; if (shift > _clampDbg.maxExcess) _clampDbg.maxExcess = +shift.toFixed(3);
+    pos.x -= sx * shift; pos.z -= sz * shift;
+    totalX -= sx * shift; totalZ -= sz * shift;
+  }
+  // 姿勢は毎フレーム「開始時のアンカー + 進行度」から再計算されるため、
+  // 姿勢だけ直しても次のフレームで貫通が戻る。補正量をアンカー側へも
+  // 反映し、軌道そのものを壁に沿わせる (壁に沿って滑り落ちる動き)。
+  // どのアンカーが効くかはフェーズで異なる (接触/チップ中は
+  // contactBase、drop 中は vertAnchor、倒れ込みは fromPos+pivot、
+  // 傾き状態は leanFromPos+pivot)
+  if (Math.abs(totalX) > 0.001 || Math.abs(totalZ) > 0.001) {
+    const mv = (v) => { if (v) { v.x += totalX; v.z += totalZ; } };
+    if (e.state === 'leaning') { mv(e.leanFromPos); mv(e.pivot); }
+    else if (e.vertical && (e.vertPhase === 'tip' || e.vertPhase === 'contact')) mv(e.contactBase);
+    else if (e.vertical && e.vertPhase === 'hang') { mv(e.contactBase); mv(e.vertAnchor); }
+    else if (e.vertical) { mv(e.vertAnchor); mv(e.fromPos); }
+    else { mv(e.fromPos); mv(e.pivot); }
+  }
+}
 function applyEdiblePose(e, pos, quat) {
+  // v15.1 (項目5): 壁クランプを通すのは「壁を横切る軌道」を持つ
+  // 姿勢だけ — 傾き状態、帯2 の倒れ込み、vertTip の接触/チップ
+  // フェーズ。純粋な縦落ち (drop を含む) は v13 の表面モデルと
+  // 弱い寄せ (設計値) が軌道を決めており、穴の移動に引きずられる
+  // 貫通は過渡的で見えないため対象外 (S4 の水平移動予算を守る)
+  // (window.__clampOff=true で無効化でき、検証時の A/B 比較に使う)
+  if (!window.__clampOff && (e.state === 'leaning' ||
+    (e.state === 'swallowing' && (!e.vertical || (e.vertTip && e.vertPhase !== 'drop'))))) clampPitWall(e, pos, quat);
   const o = edibleTransform(e);
   o.position.copy(pos);
   o.quaternion.copy(quat);
@@ -3565,6 +3968,195 @@ window.__footprintDebug = (key) => edibles
       x: +e.pos.x.toFixed(1), z: +e.pos.z.toFixed(1),
     };
   });
+/* ---------- v15.1 検証用フック (項目4/5/6/8 の監査) ---------- */
+function _yawOfQuat(q) {
+  return Math.atan2(2 * (q.w * q.y + q.x * q.z), 1 - 2 * (q.y * q.y + q.x * q.x));
+}
+// 静止物の OBB (中心・半寸法・yaw) を返す。監査と回避の共通基盤
+function _staticOBB(e) {
+  measureFootprint(e);
+  const q = e.baseQuat;
+  return {
+    e, key: e.key, kind: e.kind, x: e.pos.x, z: e.pos.z,
+    hx: (e.fpEx || e.fpL || e.size) / 2, hz: (e.fpEz || e.fpW || e.size) / 2,
+    yaw: q ? _yawOfQuat(q) : 0,
+  };
+}
+// 点 (px,pz) が OBB の内側にある深さ (外側なら負値)。円 (半径 r) の
+// 場合は r を加えた深さを返す
+function _obbDepth(obb, px, pz, r = 0) {
+  const dx = px - obb.x, dz = pz - obb.z;
+  const c = Math.cos(obb.yaw), s = Math.sin(obb.yaw);
+  const lx = dx * c - dz * s, lz = dx * s + dz * c;
+  const qx = Math.abs(lx) - obb.hx, qz = Math.abs(lz) - obb.hz;
+  if (qx <= 0 && qz <= 0) return Math.min(-qx, -qz) + r; // 内側: 最も近い面までの距離
+  const ox = Math.max(qx, 0), oz = Math.max(qz, 0);
+  return r - Math.hypot(ox, oz);
+}
+// 項目8: 配置済みモデルと吸い込み登録の突き合わせ。
+// instLists は flush 後に clear されるため、配置数はシーン内の
+// InstancedMesh をモデル側メッシュ (geometry+material 参照一致) と
+// 突き合わせて数える
+window.__edibleAudit = () => {
+  const byKey = new Map();
+  const row = (key) => {
+    if (!byKey.has(key)) byKey.set(key, { key, placed: 0, registered: 0, hasDef: false });
+    return byKey.get(key);
+  };
+  // モデルキー -> そのモデルの (geometry, material) ペア集合
+  const sigToKey = new Map();
+  for (const [k, model] of Object.entries(M)) {
+    if (!model || !model.traverse) continue;
+    model.traverse(n => {
+      if (n.isMesh) {
+        const sig = n.geometry.uuid + '|' + (Array.isArray(n.material) ? n.material.map(m => m.uuid).join(',') : n.material.uuid);
+        if (!sigToKey.has(sig)) sigToKey.set(sig, k);
+      }
+    });
+    if (EDIBLE_DEFS.get(model)) row(k).hasDef = true;
+  }
+  const placedPerKey = new Map(); // key -> Map(count -> true) (サブメッシュごとに同数が並ぶため最大値を取る)
+  scene.traverse(n => {
+    if (!n.isInstancedMesh) return;
+    const sig = n.geometry.uuid + '|' + (Array.isArray(n.material) ? n.material.map(m => m.uuid).join(',') : n.material.uuid);
+    const key = sigToKey.get(sig);
+    if (!key) return;
+    if (!placedPerKey.has(key)) placedPerKey.set(key, new Set());
+    placedPerKey.get(key).add(n.count);
+  });
+  for (const [key, counts] of placedPerKey) row(key).placed = Math.max(...counts);
+  for (const e of edibles) {
+    if (e.type === 'obj' || e.type === 'inst') row(e.key).registered++;
+  }
+  const rows = [...byKey.values()].sort((a, b) => a.key.localeCompare(b.key));
+  return { totalEdibles: edibles.length, rows };
+};
+// 項目5: 落下中オブジェクトのハル点がピット内壁 (深さで 0.96R→0.78R に
+// テーパー) を貫く最大量。壁半径は buildHole の筒ジオメトリと同一式
+window.__wallPen = () => {
+  const R = holeState.displayD / 2, depth = pitDepthFor(holeState.displayD);
+  const wallR = d => R * (0.96 - 0.18 * THREE.MathUtils.clamp(d / depth, 0, 1));
+  const out = [];
+  for (const e of edibles) {
+    if (e.state !== 'swallowing' && e.state !== 'leaning') continue;
+    const pts = collectHullPts(e);
+    if (!pts.length) continue;
+    const o = edibleTransform(e);
+    if (e.type === 'inst') o.updateMatrix(); else o.updateMatrixWorld(true);
+    const s = o.scale.x;
+    let maxPen = 0, worst = null, penNear = 0, penShallow = 0, worstS = null;
+    for (let i = 0; i < pts.length; i++) {
+      _hp.copy(pts[i]).multiplyScalar(s).applyQuaternion(o.quaternion).add(o.position);
+      if (_hp.y >= -0.01) continue; // 地上に出ている点は壁と無関係
+      const rho = Math.hypot(_hp.x - holeState.pos.x, _hp.z - holeState.pos.z);
+      const pen = rho - wallR(-_hp.y);
+      if (pen > maxPen) { maxPen = pen; worst = { x: +_hp.x.toFixed(1), z: +_hp.z.toFixed(1), y: +_hp.y.toFixed(2), rho: +rho.toFixed(2) }; }
+      // rim 外周 (rho <= R) の内側にある点だけの貫通量。rim の外の点は
+      // 地面の下に埋まっており、どの視点からも壁面の見た目には現れない
+      if (rho <= R && pen > penNear) penNear = pen;
+      // 浅い層 (深さ 3m まで) だけの貫通量。深い点は深度フェードで
+      // 見えなくなるため、実際に壁を突き抜けて見えるのは浅い層
+      if (rho <= R && -_hp.y <= 3.0 && pen > penShallow) { penShallow = pen; worstS = { x: +_hp.x.toFixed(1), z: +_hp.z.toFixed(1), y: +_hp.y.toFixed(2), rho: +rho.toFixed(2) }; }
+    }
+    out.push({ key: e.key, kind: e.kind, mode: e.state === 'leaning' ? 'L' : (e.vertical ? 'V' : 'T'), maxPen: +maxPen.toFixed(3), penNear: +penNear.toFixed(3), penShallow: +penShallow.toFixed(3), ex: +e.pos.x.toFixed(1), ez: +e.pos.z.toFixed(1), worst, worstS });
+  }
+  return out;
+};
+// 項目4: 移動体 (歩行者・動物・車) と静止物/移動体同士の重なりを測る。
+// 歩行者・動物は中心円、車は接地輪郭点で判定する
+window.__overlapSample = () => {
+  const statics = [];
+  for (const e of edibles) {
+    if ((e.type === 'obj' || e.type === 'inst') && e.state === 'idle' && !e.toppled) statics.push(_staticOBB(e));
+  }
+  const hits = [];
+  const testCircle = (who, kind, x, z, r) => {
+    for (const obb of statics) {
+      const dx = x - obb.x, dz = z - obb.z;
+      const rr = r + Math.max(obb.hx, obb.hz);
+      if (dx * dx + dz * dz > rr * rr) continue;
+      const d = _obbDepth(obb, x, z, r);
+      if (d > 0.02) hits.push({ a: who, aKind: kind, b: obb.key, bKind: obb.kind, depth: +d.toFixed(2), x: +x.toFixed(1), z: +z.toFixed(1) });
+    }
+  };
+  for (const w of walkers) { if (!w.dead && !w.swallowing) testCircle('walker', 'walker', w.obj.position.x, w.obj.position.z, 0.32); }
+  for (const a of animals) { if (!a.dead && !a.swallowing) testCircle('animal:' + a.spec.path.split('/').pop(), 'animal', a.obj.position.x, a.obj.position.z, (a.spec.size || 0.6) / 2); }
+  // 車: 接地輪郭点が静止物 OBB の内側に入った深さ
+  for (const c of cars) {
+    if (c.dead || !c.edible || c.edible.state !== 'idle') continue;
+    const pts = computeBasePts(c.edible);
+    const o = c.obj; o.updateMatrixWorld(true);
+    for (const p of pts) {
+      _bpV.copy(p).applyMatrix4(o.matrixWorld);
+      for (const obb of statics) {
+        const dx = _bpV.x - obb.x, dz = _bpV.z - obb.z;
+        const rr = Math.max(obb.hx, obb.hz) + 0.5;
+        if (dx * dx + dz * dz > rr * rr) continue;
+        const d = _obbDepth(obb, _bpV.x, _bpV.z, 0);
+        if (d > 0.02) { hits.push({ a: 'car', aKind: 'car', b: obb.key, bKind: obb.kind, depth: +d.toFixed(2), x: +_bpV.x.toFixed(1), z: +_bpV.z.toFixed(1) }); break; }
+      }
+    }
+  }
+  // 移動体同士 (歩行者・動物は円同士)
+  const movers = [];
+  for (const w of walkers) if (!w.dead && !w.swallowing) movers.push({ id: 'walker', kind: 'walker', x: w.obj.position.x, z: w.obj.position.z, r: 0.32 });
+  for (const a of animals) if (!a.dead && !a.swallowing) movers.push({ id: 'animal:' + a.spec.path.split('/').pop(), kind: 'animal', x: a.obj.position.x, z: a.obj.position.z, r: (a.spec.size || 0.6) / 2 });
+  for (let i = 0; i < movers.length; i++) for (let j = i + 1; j < movers.length; j++) {
+    const A = movers[i], B = movers[j];
+    const d = Math.hypot(A.x - B.x, A.z - B.z);
+    if (d < A.r + B.r - 0.02) hits.push({ a: A.id, aKind: A.kind, b: B.id, bKind: B.kind, depth: +(A.r + B.r - d).toFixed(2), x: +A.x.toFixed(1), z: +A.z.toFixed(1), pair: true });
+  }
+  // 車同士: 輪郭点 vs 相手 OBB
+  const carObbs = [];
+  for (const c of cars) {
+    if (c.dead || !c.edible || c.edible.state !== 'idle') continue;
+    measureFootprint(c.edible);
+    carObbs.push({ c, obb: { x: c.obj.position.x, z: c.obj.position.z, hx: (c.edible.fpEx || c.edible.fpL) / 2, hz: (c.edible.fpEz || c.edible.fpW) / 2, yaw: c.obj.rotation.y } });
+  }
+  for (const A of carObbs) {
+    const pts = computeBasePts(A.c.edible);
+    A.c.obj.updateMatrixWorld(true);
+    for (const B of carObbs) {
+      if (A === B) continue;
+      for (const p of pts) {
+        _bpV.copy(p).applyMatrix4(A.c.obj.matrixWorld);
+        const d = _obbDepth(B.obb, _bpV.x, _bpV.z, 0);
+        if (d > 0.02) { hits.push({ a: 'car', aKind: 'car', b: 'car', bKind: 'car', depth: +d.toFixed(2), x: +_bpV.x.toFixed(1), z: +_bpV.z.toFixed(1), pair: true }); break; }
+      }
+    }
+  }
+  return hits;
+};
+// 項目6: 小さい移動体・静止物のランタイムテクスチャ状態
+window.__texAudit = () => {
+  const F = { 9728: 'NEAREST', 9729: 'LINEAR', 9984: 'NEAREST_MIPMAP_NEAREST', 9985: 'LINEAR_MIPMAP_NEAREST', 9986: 'NEAREST_MIPMAP_LINEAR', 9987: 'LINEAR_MIPMAP_LINEAR' };
+  const info = (obj) => {
+    let r = null;
+    obj.traverse(n => {
+      if (r || !n.isMesh) return;
+      const ms = Array.isArray(n.material) ? n.material : [n.material];
+      for (const m of ms) if (m && m.map) { r = { mag: F[m.map.magFilter] || m.map.magFilter, min: F[m.map.minFilter] || m.map.minFilter, aniso: m.map.anisotropy, hasMap: true }; return; }
+    });
+    return r || { hasMap: false };
+  };
+  const out = { animals: [], walkers: [], smallStatics: [] };
+  const seenA = new Set();
+  for (const a of animals) {
+    const sp = a.spec.path.split('/').pop();
+    if (seenA.has(sp)) continue; seenA.add(sp);
+    out.animals.push({ sp, h: a.spec.h, ...info(a.obj) });
+  }
+  const seenW = new Set();
+  for (const w of walkers) {
+    const sp = w.spec.path.split('/').pop();
+    if (seenW.has(sp)) continue; seenW.add(sp);
+    out.walkers.push({ sp, scale: w.spec.scale, ...info(w.obj) });
+  }
+  for (const key of ['cat', 'dog', 'bicycle', 'moped', 'cone', 'coneS', 'springDuck', 'chick']) {
+    if (M[key]) out.smallStatics.push({ key, ...info(M[key]) });
+  }
+  return out;
+};
 // 穴方向へのフットプリントの広がり (接地輪郭の射影幅)。倒れ可否
 // (重心が支点を越えられるか) と、倒れた後の垂直寸法の算定に使う
 function tipExtentTowardHole(e) {
@@ -3713,16 +4305,22 @@ const COV_FULL = 0.65;  // 覆われ率がこれ以上で最速進行
 // 覆われ率: フットプリント矩形 (ローカル軸実寸) を 7x7 に割り、開口円
 // (0.86R) 内に入る割合。支持率 (接地輪郭点ベース) は外周に偏り、
 // 中心を覆っても大きな物ほど高く出てしまうため、面積ベースで測る
+// v15.1 (項目1): 落下可否の判定中心。倒れた物は e.pos が横倒しの
+// 見た目中心へ同期される (v13) が、吸い込みの支持判定は「立って
+// いた場所」を基準にする。縁接触で倒れただけで、倒れた先の中心が
+// 開口に入ったことを理由に吸い込まれないようにするため
+function judgePos(e) { return (e.toppled && e.standPos) ? e.standPos : e.pos; }
 function coverageOf(e) {
   const ex = (e.fpEx || e.fpL || e.size) / 2, ez = (e.fpEz || e.fpW || e.size) / 2;
   const q = e.baseQuat;
   const yaw = Math.atan2(2 * (q.w * q.y + q.x * q.z), 1 - 2 * (q.y * q.y + q.x * q.x));
   const c = Math.cos(yaw), s = Math.sin(yaw);
   const hr = holeState.displayD / 2 * RIM_IN;
+  const jp = judgePos(e);
   let inside = 0;
   for (let i = 0; i < 7; i++) for (let j = 0; j < 7; j++) {
     const lx = -ex + 2 * ex * (i / 6), lz = -ez + 2 * ez * (j / 6);
-    const wx = e.pos.x + lx * c + lz * s, wz = e.pos.z - lx * s + lz * c;
+    const wx = jp.x + lx * c + lz * s, wz = jp.z - lx * s + lz * c;
     const dx = wx - holeState.pos.x, dz = wz - holeState.pos.z;
     if (dx * dx + dz * dz <= hr * hr) inside++;
   }
@@ -3779,15 +4377,17 @@ function commitLean(e) {
 function updateLean(e, dt) {
   const cov = coverageOf(e); // 覆われ率 (面積ベース)
   e.leanCov = cov;
-  const dx = holeState.pos.x - e.pos.x, dz = holeState.pos.z - e.pos.z;
+  const jp = judgePos(e); // v15.1: 倒れた物は立っていた場所で判定
+  const dx = holeState.pos.x - jp.x, dz = holeState.pos.z - jp.z;
   const dl = Math.hypot(dx, dz);
   // 穴が中心付近にあるときは方向が定まらないため facing は最大にする
   const facing = dl < 0.75 ? 1 : (dx / dl) * (e.leanDirX || 0) + (dz / dl) * (e.leanDirZ || 0);
   // 穴が育って帯1 (完全に収まる) になったら、傾いたまま倒し込みへ確定
+  // v15.1 (項目1): ただし中心が開口の外にある間は確定させない
   const D = holeState.displayD;
   const fitW = e.fpW ?? e.size, fitL = e.fpL ?? e.len;
   const bigStruct = (e.kind === 'building' || e.kind === 'house');
-  if (fitW <= D * RIM_IN && !(fitL > D && fitL <= D * 2.0) && (!bigStruct || fitL <= D * 1.05)) {
+  if (fitW <= D * RIM_IN && !(fitL > D && fitL <= D * 2.0) && (!bigStruct || fitL <= D * 1.05) && dl <= (D / 2) * RIM_IN) {
     e.leanProg = 1;
   }
   let rate = 0;
@@ -3800,7 +4400,14 @@ function updateLean(e, dt) {
   }
   const ang = (e.leanAngleBase || 0) + ((e.leanProg || 0) - (e.leanProgBase || 0)) * (e.leanBalance || 0.5);
   e.leanAngle = ang;
-  if (e.leanProg >= 1) { commitLean(e); return; }
+  if (e.leanProg >= 1) {
+    // v15.1 (項目1): 倒し込みの確定には支持条件が要る — 重心 (中心)
+    // が開口の内側にあるか、覆われ率が COV_FULL 以上 (土台の大半が
+    // 開口の上で支持を失っている) のどちらか。縁接触だけで進行が
+    // 満ちた物は、傾いたまま保持する (覆われ直せば確定する)
+    if (dl > (D / 2) * RIM_IN && cov < COV_FULL) e.leanProg = 0.99;
+    else { commitLean(e); return; }
+  }
   // 姿勢適用: 静止姿勢を支点まわりに ang だけ回す (落下の B1 と同じ式。
   // 進行が止まれば姿勢もそのまま残る = 傾いたまま静止)
   _tiltQ.setFromAxisAngle(e.tiltAxis, ang);
@@ -4037,7 +4644,8 @@ function updateSwallow(dt) {
     if (e.state === 'toppling') { updateTopple(e, dt); continue; }
     if (e.state === 'leaning') { updateLean(e, dt); continue; } // v14 (方式c)
     if (e.state === 'idle') {
-      const dx = e.pos.x - holeState.pos.x, dz = e.pos.z - holeState.pos.z;
+      const jp = judgePos(e); // v15.1: 倒れた物は立っていた場所で判定
+      const dx = jp.x - holeState.pos.x, dz = jp.z - holeState.pos.z;
       const dist = Math.hypot(dx, dz);
       // v12: 可否判定は def の代表寸法でなく実測フットプリント (fpW) で
       // 行う。近づいた物だけ実測する (コストは対象が近いときだけ)
@@ -4084,7 +4692,13 @@ function updateSwallow(dt) {
         let trig = hr + Math.max(0, e.len - e.size) * 0.55 + e.size * 0.15;
         if (e.kind === 'car') trig = Math.max(trig, hr + e.len * 0.5);
         let fell = false;
-        if (dist <= trig) {
+        // v15.1 (項目1): 帯1の捕捉開始には「フットプリント中心が開口の
+        // 内側 (hr × RIM_IN) に入ったこと」を必須とする。従来は中心距離
+        // トリガーだけで、重心が縁の外にある物まで捕捉が始まっていた
+        // (実測: 屋台 magStand は中心を開口の外 0.55m に置いたまま
+        // 0.40 秒で捕捉開始)。縁接触だけの物は下の updateEdgeLean の
+        // 傾き蓄積までで止まり、穴が覆いに行けば通常どおり落ちる
+        if (dist <= trig && dist <= hr * RIM_IN) {
           // v6: 大物の同時開始を 0.15s ずらし、隣同士の同時傾倒による
           // めり込みを抑える (開始待ちの間はそのまま留まる)
           if (!((e.kind === 'house' || e.kind === 'building') && simTime - lastLargeSwallowT < 0.15)) {
@@ -4106,6 +4720,10 @@ function updateSwallow(dt) {
         // 傾き状態へ入る。即時のキャッチ落下は廃止した
         let leanStarted = false;
         if (band === 2 && !window.__guardOff && dist < hr + fitW * 0.5) {
+          // 帯2 の傾き開始は覆われ率 (支持面積) が条件 (方式c)。中心が
+          // 開口の外でも、覆われが続けば傾きは蓄積する。ただし最終の
+          // 倒し込み確定は updateLean 側で支持条件 (中心が開口内 or
+          // 覆われ率が COV_FULL 以上) を見る (v15.1 項目1)
           if (coverageOf(e) >= COV_ENTER) {
             if (e.wobbling) resetWobble(e);
             // v15 (項目3): 縁接触で蓄積した傾きは、傾き状態へ引き継ぐ
@@ -4133,6 +4751,8 @@ function updateSwallow(dt) {
           if (toppleCandidate) {
             wobbleEdible(e);
             // 倒れ判定: 接触が TOPPLE_TIME 続いたらその場に倒れる
+            // (その場倒れは吸い込みではなく、倒れて残る v12 以来の
+            // 仕様。吸い込み側の支持条件は帯1開始と傾き確定で担保)
             e.wobbleT = (e.wobbleT || 0) + dt;
             if (e.wobbleT >= TOPPLE_TIME) {
               e.toppleTipExtent = tipExtW;
