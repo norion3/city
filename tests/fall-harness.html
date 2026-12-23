@@ -1065,6 +1065,198 @@ let s7target = null;
   record('S30', '高速通過→離脱→再接近で勝手に消えず、通常の時間で沈む (縦落ち/vertTip)', ok ? 'PASS' : 'FAIL', detail);
 }
 
+// ============================================================
+// v15.4 追加シナリオ (S31〜S34): 沈降は確定してからのみ始まり、
+// 落下音は確定した落下にちょうど1回だけ対応することの検証。
+// 特に小さい穴 × 小さい物 (市場の木箱) で厚く見る
+// ============================================================
+const fpNear154 = (key, x, z) => {
+  const list = (G().__fallProbe() || []).filter(p => p.key === key);
+  let best = null, bd = 1e18;
+  for (const p of list) { const d = (p.x - x) ** 2 + (p.z - z) ** 2; if (d < bd) { bd = d; best = p; } }
+  return best;
+};
+// 対象の小物: fpW 0.7〜1.5 の小さい prop で、通過コリドー
+// (x±7m, z±1.6m) に他の対象がなく、単独で音を数えられる物
+function findIsolatedCrate() {
+  const eds = edibles();
+  for (const e of eds) {
+    // 移動体 (歩行者等) は kind が 'prop' でも対象にしない (静止物のみ)
+    if (e.kind !== 'prop' || (e.type !== 'obj' && e.type !== 'inst') || e.height > 1.8) continue;
+    const f = fpOf(e.key, e.x, e.z);
+    if (!f || f.fpW < 0.7 || f.fpW > 1.5 || f.fpL > f.fpW * 1.7) continue;
+    let clear = true;
+    for (const o of eds) {
+      if (o === e) continue;
+      if (o.type === 'car' || o.type === 'walker' || o.type === 'animal') continue; // 移動体は一時的障害にしない
+      if (Math.abs(o.z - e.z) <= 1.6 && Math.abs(o.x - e.x) <= 7) { clear = false; break; }
+    }
+    if (clear) return { ...e, fpW: f.fpW, fpL: f.fpL };
+  }
+  return null;
+}
+// ---- S31 (v15.4): 小さい穴×小物の高速通過: 傾くが沈まない・鳴らない ----
+{
+  let ok = false, detail = '';
+  try {
+    // 音声を有効化しておく (鳴らない理由が「音声無効」でないように)
+    const zone = G().document.getElementById('joy-zone');
+    zone.dispatchEvent(new (G().PointerEvent)('pointerdown', { bubbles: true, pointerId: 31, clientX: 100, clientY: 100 }));
+    await sleep(500);
+    const crate = findIsolatedCrate();
+    if (!crate) throw new Error('対象の小物が見つからない');
+    const D = +(crate.fpW / (0.86 * 0.7)).toFixed(2); // 接触の濃さは中程度
+    const runs = [];
+    for (const [spd, off] of [[6, 0], [9, 0], [12, 0], [9, 0.45]]) {
+      reset();
+      G().__setHoleDiameter(D);
+      const played0 = G().__sfxDebug().suck.played;
+      let hx = crate.x - 6, baseWy = null, minWy = 1e9, maxTilt = 0, maxVisSink = 0;
+      let committed = false, sounded = false;
+      for (let t = 0; t < 2.5; t += 1 / 30) {
+        hx += spd / 30;
+        G().__setHolePos(hx, crate.z + off);
+        G().__stepSim(1 / 30);
+        const pr = probeNear(crate.x, crate.z, crate.key);
+        if (pr) {
+          if (baseWy === null) baseWy = pr.wy;
+          if (pr.wy < minWy) minWy = pr.wy;
+          if (pr.tiltNow > maxTilt) maxTilt = pr.tiltNow;
+        }
+        const fp = fpNear154(crate.key, crate.x, crate.z);
+        if (fp) {
+          maxVisSink = Math.max(maxVisSink, fp.vertSink - fp.restLift);
+          if (fp.sinkCommit) committed = true;
+          if (fp.sinkSounded) sounded = true;
+        }
+      }
+      const st = stateNear(crate.key, crate.x, crate.z);
+      runs.push({
+        spd, off, gone: !!(st && st.state === 'gone'),
+        played: G().__sfxDebug().suck.played - played0, // 参考: 町全体の発音 (他の物の分を含む)
+        sink: baseWy === null ? 0 : +(baseWy - minWy).toFixed(3),
+        vis: +maxVisSink.toFixed(3), tilt: +maxTilt.toFixed(2),
+        committed, sounded,
+        end: st ? st.state : '?',
+      });
+    }
+    // 判定は対象自身に帰属させる: 沈降の確定が起きず、音も鳴らず、
+    // 内部の可視沈み (vertSink - 静置リフト) がゼロであること。
+    // 変換原点の沈み (wy) は支点回転で最大傾き 0.24rad 時に数cm
+    // 生じる幾何分を含むため 0.10m を上限とする
+    ok = runs.every(r => !r.gone && !r.committed && !r.sounded && r.sink <= 0.10 && r.vis <= 0.02);
+    detail = `対象=${crate.key} fpW=${crate.fpW.toFixed(2)} D=${D} / ` +
+      runs.map(r => `${r.spd}m/s off${r.off}: 終状態=${r.end} 確定=${r.committed} 対象の音=${r.sounded} 原点沈み=${r.sink}m 内部可視沈み=${r.vis}m 最大傾き=${r.tilt}rad (町全体の音=${r.played})`).join(' / ');
+  } catch (err) { detail = '例外: ' + err.message; }
+  record('S31', '小さい穴×小物の高速通過: 沈まない・鳴らない (傾きのみ)', ok ? 'PASS' : 'FAIL', detail);
+}
+// ---- S32 (v15.4): 覆い切れば通常時間で落ち切り、音は沈降開始と同期して1回 ----
+{
+  let ok = false, detail = '';
+  try {
+    reset();
+    const crate = findIsolatedCrate();
+    if (!crate) throw new Error('対象の小物が見つからない');
+    const D = +(crate.fpW / (0.86 * 0.7)).toFixed(2);
+    G().__setHoleDiameter(D);
+    G().__setHolePos(crate.x, crate.z);
+    const played0 = G().__sfxDebug().suck.played;
+    let tSink = null, tSound = null, goneT = null;
+    for (let t = 0; t < 5; t += 1 / 30) {
+      G().__stepSim(1 / 30);
+      const fp = fpNear154(crate.key, crate.x, crate.z);
+      if (tSink === null && fp && fp.vertSink > 0.02) tSink = t;
+      if (tSound === null && G().__sfxDebug().suck.played > played0) tSound = t;
+      const st = stateNear(crate.key, crate.x, crate.z);
+      if (st && st.state === 'gone') { goneT = t; break; }
+    }
+    const played = G().__sfxDebug().suck.played - played0;
+    ok = goneT !== null && played === 1 && tSink !== null && tSound !== null
+      && Math.abs(tSound - tSink) <= 2 / 30 + 1e-9 && goneT >= 0.3 && goneT <= 2.5;
+    detail = `対象=${crate.key} D=${D} 消滅=${goneT !== null ? goneT.toFixed(2) : '-'}秒 音回数=${played} 沈降開始=${tSink !== null ? tSink.toFixed(2) : '-'} 発音=${tSound !== null ? tSound.toFixed(2) : '-'}`;
+  } catch (err) { detail = '例外: ' + err.message; }
+  record('S32', '覆い切った小物: 通常時間で落ち切り、音は沈降開始と同期して1回だけ', ok ? 'PASS' : 'FAIL', detail);
+}
+// ---- S33 (v15.4): 高速通過で鳴らなかった物が、次に覆うと音つきで落ちる ----
+{
+  let ok = false, detail = '';
+  try {
+    reset();
+    const crate = findIsolatedCrate();
+    if (!crate) throw new Error('対象の小物が見つからない');
+    const D = +(crate.fpW / (0.86 * 0.7)).toFixed(2);
+    G().__setHoleDiameter(D);
+    const played0 = G().__sfxDebug().suck.played;
+    // 1回目: 9m/s で通過
+    let hx = crate.x - 6, sounded1 = false;
+    for (let t = 0; t < 2.5; t += 1 / 30) {
+      hx += 9 / 30;
+      G().__setHolePos(hx, crate.z);
+      G().__stepSim(1 / 30);
+      const fp = fpNear154(crate.key, crate.x, crate.z);
+      if (fp && fp.sinkSounded) sounded1 = true;
+    }
+    const st1 = stateNear(crate.key, crate.x, crate.z);
+    const played1 = G().__sfxDebug().suck.played - played0;
+    const gone1 = !!(st1 && st1.state === 'gone');
+    // 2回目: 中心に停めて覆う
+    G().__setHolePos(crate.x, crate.z);
+    let gone2 = false, sounded2 = false;
+    for (let t = 0; t < 5; t += 1 / 30) {
+      G().__stepSim(1 / 30);
+      const fp = fpNear154(crate.key, crate.x, crate.z);
+      if (fp && fp.sinkSounded) sounded2 = true;
+      const st = stateNear(crate.key, crate.x, crate.z);
+      if (st && st.state === 'gone') { gone2 = true; break; }
+    }
+    const played2 = G().__sfxDebug().suck.played - played0 - played1;
+    ok = !gone1 && !sounded1 && gone2 && sounded2 && played2 === 1;
+    detail = `対象=${crate.key} D=${D} 1回目: 状態=${st1 ? st1.state : '?'} 対象の音=${sounded1} (町全体=${played1}) / 2回目: 消滅=${gone2} 対象の音=${sounded2} 音=${played2}`;
+  } catch (err) { detail = '例外: ' + err.message; }
+  record('S33', '高速通過で鳴らなかった物が、次に覆うと音つきで落ちる', ok ? 'PASS' : 'FAIL', detail);
+}
+// ---- S34 (v15.4): 近接した小物を同時に飲む: 全ての完了落下に音がつく ----
+{
+  let ok = false, detail = '';
+  try {
+    reset();
+    // 1.6m 以内に小さい prop が3つ以上集まる場所 (市場の小物の列など)
+    const smalls = [];
+    for (const e of edibles()) {
+      if (e.kind !== 'prop' || (e.type !== 'obj' && e.type !== 'inst')) continue;
+      const f = fpOf(e.key, e.x, e.z);
+      if (f && f.fpW <= 1.6 && f.fpL <= 4.0) smalls.push({ ...e, fpW: f.fpW, fpL: f.fpL });
+    }
+    let cluster = null;
+    for (const e of smalls) {
+      const grp = smalls.filter(o => Math.hypot(o.x - e.x, o.z - e.z) <= 1.6);
+      if (grp.length >= 3) { cluster = { cx: e.x, cz: e.z, grp }; break; }
+    }
+    if (!cluster) throw new Error('小物の集まりが見つからない');
+    G().__setHoleDiameter(4.2);
+    G().__setHolePos(cluster.cx, cluster.cz);
+    const played0 = G().__sfxDebug().suck.played;
+    const log0 = G().__swallowLog.length ? G().__swallowLog[G().__swallowLog.length - 1].t : -1;
+    // 集まりが落ち切り、中心 4m 内に落下中の物がなくなるまで回す
+    // (通りかかった移動体の落下も、完了イベントと発音の両側で数える)
+    for (let t = 0; t < 15; t += 1 / 30) {
+      G().__stepSim(1 / 30);
+      const grpGone = cluster.grp.every(tg => {
+        const st = stateNear(tg.key, tg.x, tg.z);
+        return st && st.state === 'gone';
+      });
+      const inflight = (G().__fallProbe() || [])
+        .some(p => Math.hypot(p.x - cluster.cx, p.z - cluster.cz) <= 4);
+      if (t > 2 && grpGone && !inflight) break;
+    }
+    const gone = (G().__swallowLog || []).filter(ev => ev.ev === 'gone' && ev.t > log0).length;
+    const played = G().__sfxDebug().suck.played - played0;
+    ok = gone >= 3 && played === gone;
+    detail = `中心=(${cluster.cx.toFixed(0)},${cluster.cz.toFixed(0)}) 集まり=${cluster.grp.length}件 完了(goneイベント)=${gone} 発音=${played}`;
+  } catch (err) { detail = '例外: ' + err.message; }
+  record('S34', '近接した小物を同時に飲む: 完了した落下数と発音回数が一致', ok ? 'PASS' : 'FAIL', detail);
+}
+
 const fails = results.filter(r => r.status === 'FAIL').length;
 log(`\n=== 完了: PASS=${results.filter(r => r.status === 'PASS').length} FAIL=${fails} SKIP=${results.filter(r => r.status === 'SKIP').length} ===`,
   fails ? 'fail' : 'pass');

@@ -2905,18 +2905,20 @@ function sfxPlaySuck(P, dur, att = 1) {
   o3.start(gt); o3.stop(gt + 0.16);
   return D;
 }
+// v15.4: 戻り値 = 実際に発音できたか。呼び出し側が成否を知ることで、
+// 取りこぼした音を沈降中に再試行できる
 function sfxDrop(e) {
   try {
-    if (!AC) return;
+    if (!AC) return false;
     // v15.1 (項目2): 停止中ならまず resume を試みる (設計書 6.1 の
-    // getPlayableAudio と同じ型)。この呼び出し自体は遮断されるが、
-    // 次の落下 (≥70ms 後) から鳴らせる
-    if (AC.state !== 'running') { try { AC.resume(); } catch (_) { } return; }
-    if (performance.now() < sfxGraceUntil) return; // v14: 復旧直後の猶予
-    const now = sfxNow();
-    if (now - sfxLastDropT < 0.07) return; // 間引き: 連続落下で煩くしない
-    if (sfxActiveDrops >= 3) return;       // 同時発音数の上限
-    sfxLastDropT = now; sfxActiveDrops++;
+    // getPlayableAudio と同じ型)
+    if (AC.state !== 'running') { try { AC.resume(); } catch (_) { } return false; }
+    if (performance.now() < sfxGraceUntil) return false; // v14: 復旧直後の猶予
+    // v15.4: 旧スロットル (70ms 間引き) と同時発音上限 (3件) は廃止
+    // した。どちらも「落ち切ったのに音が鳴らない」経路だった (市場の
+    // 小物を短い間隔で連続して飲むと後発の音が潰れる)。同時発音時の
+    // 音量は下の減衰テーブルとコンプレッサで抑える
+    sfxLastDropT = sfxNow(); sfxActiveDrops++;
     const P = SUCK_PARAM[e.kind] || SUCK_PARAM.mid;
     // 音の長さは実際の落下時間に合わせる
     let dur;
@@ -2934,7 +2936,8 @@ function sfxDrop(e) {
     const D = sfxPlaySuck(P, dur, att);
     sfxSuckPlayed++; sfxSuckLastKind = e.kind; sfxSuckLastDur = +D.toFixed(2); sfxSuckLastAtt = att;
     setTimeout(() => { sfxActiveDrops = Math.max(0, sfxActiveDrops - 1); }, D * 1000 + 60);
-  } catch (_) { /* 音が出なくてもゲームは続行 */ }
+    return true;
+  } catch (_) { /* 音が出なくてもゲームは続行 */ return false; }
 }
 // v14: 倒れた物が着地する音。低いサイン下降＋ノイズのバーストで「ドサッ」
 let sfxLastToppleT = -1e9;
@@ -3178,6 +3181,8 @@ function startSwallow(e, catchMode = false, vertical = false) {
   e.restLift = 0; // v15.2: 静置リフト (穴が離れた間に地面へ残す補正量)
   e.supPrev = true; e.unsupT = 0; e.rebasedAway = false; // v15.3: 支持喪失の精算用
   e.tipSinkT = 0; e.dropSinkT = 0; // v15.3: 沈降時計 (傾き時計とは分離)
+  e.sinkCommit = false; e.sinkSounded = false; // v15.4: 沈降の確定と発音 (1落下につき1回)
+  e.tipSinkDur = 0; // v15.4: vertTip の沈降時計の長さ (確定時に決める)
   e.committed = false; e.startTilt = undefined; // v14 (方式c): commitLean が立てる
   e.t = 0;
   e.holeStartX = holeState.pos.x; // v6: フェーズBの穴追従ドラッグの基準
@@ -3319,6 +3324,9 @@ function cancelSwallow(e) {
   }
 }
 function finishSwallow(e) {
+  // v15.4: 確定した落下の音は完了時にも最終試行する (沈降中の
+  // 再試行でも鳴らせなかった場合の保険。それ以外では鳴らない)
+  if (e.sinkCommit && !e.sinkSounded) sinkSoundTry(e);
   logSwallow(e, 'gone', { tIn: +(simTime - (e.__t0 || simTime)).toFixed(2) });
   e.state = 'gone';
   // 成長: 面積に (size/2)^EAT_P × EAT_C を加算（最大径でクランプ）
@@ -3847,6 +3855,7 @@ window.__fallProbe = () => edibles
     x: +e.pos.x.toFixed(1), z: +e.pos.z.toFixed(1),
     vertPhase: e.vertPhase || null,
     vertSink: +(e.vertSink || 0).toFixed(2), vertVel: +(e.vertVel || 0).toFixed(2),
+    sinkCommit: !!e.sinkCommit, sinkSounded: !!e.sinkSounded, // v15.4: 確定と発音の対応確認用
     sinkTotal: +(e.sinkTotal || 0).toFixed(2),
     phaseT: +(e.phaseT || 0).toFixed(2),
     dropT: +(e.dropT || 0).toFixed(2), dropDur: +(e.dropDur || 0).toFixed(2),
@@ -4369,6 +4378,25 @@ function holeSupports(e) {
   const reach = 0.5 * Math.hypot(e.fpEx || e.fpL || e.len || e.size, e.fpEz || e.fpW || e.size);
   return Math.hypot(dx, dz) <= hr + reach;
 }
+// v15.4: 沈降の「確定」判定。傾きフェーズ (hang/contact/tip) が
+// 終わる瞬間に、穴が対象を覆い切っているかを見る。条件は lean の
+// 確定条件と揃える (重心が開口内 or 覆い率が COV_FULL 以上)。
+// 確定した落下だけが沈み始め、音もその時点で1回だけ鳴る。高速
+// 通過では傾きフェーズが終わる頃には穴が進んでいて確定せず、
+// 物は傾くだけで沈まない (実機指摘の中途半端な沈みの解消)
+function sinkCovered(e) {
+  const jp = judgePos(e);
+  const dx = jp.x - holeState.pos.x, dz = jp.z - holeState.pos.z;
+  if (Math.hypot(dx, dz) <= (holeState.displayD / 2) * RIM_IN) return true;
+  return coverageOf(e) >= COV_FULL;
+}
+// v15.4: 落下音は「沈降が確定した落下」にちょうど1回だけ紐付ける。
+// 発音できなかった場合 (復旧グレース・Context 未起動) は
+// sinkSounded を立てず、沈降中の再試行で取りこぼしを防ぐ
+function sinkSoundTry(e) {
+  if (e.sinkSounded) return;
+  if (sfxDrop(e)) e.sinkSounded = true;
+}
 const REST_LIFT_RATE = 6; // m/s: 静置リフトの追従速度 (一瞬で跳ね上げない)
 // 穴が離れている間、沈みかけの姿勢を現在の表面 (穴が無い場所では
 // 地面) に静置させるための持ち上げ量を、速度制限付きで追従させる。
@@ -4394,14 +4422,14 @@ const REST_LIFT_RATE = 6; // m/s: 静置リフトの追従速度 (一瞬で跳�
  * いる姿勢・深さから通常の所要時間で落ちる (瞬間完了はしない) */
 function tipSinkAt(e, u) {
   const prof = e.fallProf || FALL_PROFILE.prop;
-  const T = e.tipDurV, tt = u * T, g = DROP_G * (prof.gScale || 1), v0 = prof.v0 || 0.7;
+  const T = e.tipSinkDur || e.tipDurV, tt = u * T, g = DROP_G * (prof.gScale || 1), v0 = prof.v0 || 0.7;
   const denom = v0 * T + 0.5 * g * T * T;
   return Math.min(e.sinkTotal, (v0 * tt + 0.5 * g * tt * tt) / Math.max(1e-6, denom) * e.sinkTotal);
 }
 function tipTimeForSink(e, s) {
   if (!(s > 0)) return 0;
   const prof = e.fallProf || FALL_PROFILE.prop;
-  const T = e.tipDurV, g = DROP_G * (prof.gScale || 1), v0 = prof.v0 || 0.7;
+  const T = e.tipSinkDur || e.tipDurV, g = DROP_G * (prof.gScale || 1), v0 = prof.v0 || 0.7;
   const denom = v0 * T + 0.5 * g * T * T;
   const y = Math.min(1, s / Math.max(1e-6, e.sinkTotal)) * denom; // = v0*tt + (g/2)*tt^2
   const tt = (-v0 + Math.sqrt(v0 * v0 + 2 * g * y)) / g;
@@ -4657,7 +4685,9 @@ function poseVerticalContact(e, tilt, sink) {
 function startVerticalDrop(e) {
   e.vertVel = e.fallProf ? e.fallProf.v0 : 1.0;
   e.dropStarted = true;
-  sfxDrop(e);
+  // v15.4: ここでは鳴らさない。発音は沈降の確定 (sinkCommit) に
+  // ちょうど1回だけ紐付ける。確定せず終わる落下で音だけ鳴る
+  // 経路を断つため
 }
 function updateSwallowVertical(e, dt) {
   e.t += dt;
@@ -4684,17 +4714,43 @@ function updateSwallowVertical(e, dt) {
       if (e.vertTip) {
         e.vertPhase = 'tip';
         e.vertSink = 0;
-        e.tipSinkT = 0; // v15.3: 沈降時計もここから
-        startVerticalDrop(e);
+        e.tipSinkT = 0; // v15.3: 沈降時計 (v15.4: 確定するまで進めない)
+        // v15.4: 発音は tip の確定時まで遅らせる (旧実装は tip 開始で
+        // 鳴らしていたため、沈まなかった落下でも音だけが聞こえた)
       } else if (e.contactDur > 0) {
         e.vertPhase = 'contact';
         if (!e.contactBase) e.contactBase = new THREE.Vector3();
         e.contactBase.copy(edibleTransform(e).position);
-      } else {
+      } else if (sinkCovered(e)) {
+        // v15.4: 覆い切っている場合だけ沈降を確定する
+        e.sinkCommit = true;
         e.vertPhase = 'drop';
         e.vertSink = 0;
         startVerticalDrop(e);
+        sinkSoundTry(e);
+      } else {
+        // v15.4: 傾きは見せたが覆い切っていない → 沈まずに確定待ち
+        e.vertPhase = 'wait';
       }
+    }
+    return;
+  }
+  if (e.vertPhase === 'wait') {
+    // v15.4: 傾きフェーズは終わったが穴が覆い切っておらず、沈降を
+    // 確定できない状態。見えるのは傾き (vertLean) だけで沈みはゼロ。
+    // 覆い直せば確定して通常の沈降が始まり、穴が遠く離れたら
+    // 取りやめる
+    poseVertical(e, 0, e.vertLean);
+    fadeBySink(e, 0);
+    if (sinkCovered(e)) {
+      e.sinkCommit = true;
+      e.vertPhase = 'drop';
+      e.vertSink = 0;
+      startVerticalDrop(e);
+      sinkSoundTry(e);
+    } else {
+      const dn = Math.hypot(e.fromPos.x - holeState.pos.x, e.fromPos.z - holeState.pos.z);
+      if (dn > hr * 1.35 + e.size * 0.5) cancelSwallow(e);
     }
     return;
   }
@@ -4710,6 +4766,30 @@ function updateSwallowVertical(e, dt) {
     // tipSinkT から差し引いて精算する (傾きは見えている姿勢なので
     // 保持する)。完了判定も沈降時計で行う
     const supTip = holeSupports(e);
+    const hT = prof.hangTilt || 0.2, fT = prof.tipFinal || 0.6;
+    if (!e.sinkCommit) {
+      // v15.4: 沈降は未確定。傾き時計 (phaseT) だけを支持がある間
+      // 進め、沈降時計は 0 のままにする → 見える沈みはゼロ。
+      // 傾きが半分を過ぎた時点で穴が覆い切っていれば確定し、
+      // そこから沈降時計が残りの傾きと並行して進み始める
+      if (supTip) {
+        e.phaseT += dt; e.unsupT = 0; e.rebasedAway = false; e.supPrev = true;
+        if (e.phaseT / e.tipDurV >= 0.5 && sinkCovered(e)) {
+          e.sinkCommit = true;
+          e.tipSinkDur = e.tipDurV; // 沈降時計は従来どおりの長さで回す
+          e.dropStarted = true;
+          sinkSoundTry(e);
+        }
+      } else { e.unsupT = (e.unsupT || 0) + dt; e.supPrev = false; }
+      const u0 = Math.min(1, e.phaseT / e.tipDurV);
+      e.vertSink = 0;
+      poseVerticalContact(e, hT + (fT - hT) * Math.pow(u0, 1.7), 0);
+      fadeBySink(e, 0);
+      return;
+    }
+    // v15.4: 確定後。支持ゲートと v15.3 の精算はそのまま使う
+    // (沈降時計の長さは確定時に決めた tipSinkDur)
+    const sinkDur = e.tipSinkDur || e.tipDurV;
     if (supTip) {
       e.phaseT += dt; e.tipSinkT = (e.tipSinkT ?? 0) + dt;
       e.unsupT = 0; e.rebasedAway = false; e.supPrev = true;
@@ -4717,45 +4797,49 @@ function updateSwallowVertical(e, dt) {
       e.unsupT = (e.unsupT || 0) + dt; e.supPrev = false;
       if (e.unsupT > 0.2 && !e.rebasedAway) {
         e.tipSinkT = tipTimeForSink(e,
-          restVisibleSink(e, tipSinkAt(e, Math.min(1, (e.tipSinkT ?? 0) / e.tipDurV))));
+          restVisibleSink(e, tipSinkAt(e, Math.min(1, (e.tipSinkT ?? 0) / sinkDur))));
         e.restLift = 0; e.rebasedAway = true;
       }
     }
     const u = Math.min(1, e.phaseT / e.tipDurV);
-    const hT = prof.hangTilt || 0.2, fT = prof.tipFinal || 0.6;
     const tilt = hT + (fT - hT) * Math.pow(u, 1.7);
-    e.vertSink = tipSinkAt(e, Math.min(1, (e.tipSinkT ?? 0) / e.tipDurV));
+    e.vertSink = tipSinkAt(e, Math.min(1, (e.tipSinkT ?? 0) / sinkDur));
     poseVerticalContact(e, tilt, e.vertSink);
     fadeBySink(e, e.vertSink);
     applyRestLift(e, dt, supTip); // v15.2: 離れている間は地面に静置
-    if (supTip && (e.tipSinkT ?? 0) >= e.tipDurV) finishSwallow(e);
+    sinkSoundTry(e); // v15.4: 発音の取りこぼしを沈降中に拾う
+    if (supTip && (e.tipSinkT ?? 0) >= sinkDur) finishSwallow(e);
     return;
   }
   if (e.vertPhase === 'contact') {
-    // v15.2: 穴が物の下にいない間は進行を止める (沈降の穴支持ゲート)
-    // v15.3: 支持喪失が続いたら沈降分を精算する (rebaseContact)
+    // v15.2: 穴が物の下にいない間は進行を止める (接触時計の支持ゲート)
     const supCon = holeSupports(e);
     if (supCon) { e.phaseT += dt; e.unsupT = 0; e.rebasedAway = false; e.supPrev = true; }
-    else {
-      e.unsupT = (e.unsupT || 0) + dt; e.supPrev = false;
-      if (e.unsupT > 0.2 && !e.rebasedAway) { rebaseContact(e); e.rebasedAway = true; }
-    }
+    else { e.unsupT = (e.unsupT || 0) + dt; e.supPrev = false; }
     const u = Math.min(1, e.phaseT / e.contactDur);
     // 傾きは盛り上がって戻る (縁に当たる→こすれて入る→直立へ戻る)。
     // 細かな震えを重ねて「引っかかっている」手触りを出す
     const tilt = e.vertLean + (e.contactTilt - e.vertLean) * Math.sin(Math.PI * u)
       + Math.sin(e.phaseT * 34) * 0.018 * e.contactC * (1 - u);
-    const sink = e.contactSink * (u * u * (3 - 2 * u));
-    poseVerticalContact(e, tilt, sink);
-    fadeBySink(e, sink);
-    applyRestLift(e, dt, supCon); // v15.2: 離れている間は地面に静置
+    // v15.4: 接触フェーズで見えるのは傾きだけ (沈みはゼロ)。旧実装は
+    // 接触の濃さに応じて最大 0.16×vertH まで沈ませており、確定しな
+    // かった落下でも「沈んで戻る」動きが見えていた
+    poseVerticalContact(e, tilt, 0);
+    fadeBySink(e, 0);
     if (supCon && u >= 1) {
-      e.vertPhase = 'drop';
-      // 落下の開始位置を現在姿勢に合わせる (フェーズ切替のポップ防止)
-      const o = edibleTransform(e);
-      e.vertAnchor.x = o.position.x; e.vertAnchor.z = o.position.z;
-      e.vertSink = sink;
-      startVerticalDrop(e);
+      if (sinkCovered(e)) {
+        // v15.4: 覆い切っている場合だけ沈降を確定する
+        e.sinkCommit = true;
+        e.vertPhase = 'drop';
+        // 落下の開始位置を現在姿勢に合わせる (フェーズ切替のポップ防止)
+        const o = edibleTransform(e);
+        e.vertAnchor.x = o.position.x; e.vertAnchor.z = o.position.z;
+        e.vertSink = 0;
+        startVerticalDrop(e);
+        sinkSoundTry(e);
+      } else {
+        e.vertPhase = 'wait'; // v15.4: 傾きのまま確定待ち (沈みゼロ)
+      }
     }
     return;
   }
@@ -4798,6 +4882,7 @@ function updateSwallowVertical(e, dt) {
   poseVertical(e, e.vertSink, dropTiltAbs * tiltGrow);
   fadeBySink(e, e.vertSink);
   applyRestLift(e, dt, supDrop); // v15.2: 離れている間は地面に静置
+  sinkSoundTry(e); // v15.4: 発音の取りこぼしを沈降中に拾う
   if (supDrop && e.vertSink >= e.sinkTotal) finishSwallow(e);
 }
 function updateSwallow(dt) {
@@ -5023,7 +5108,10 @@ function updateSwallow(dt) {
         e.dropT = 0;
         e.dropSinkT = 0; // v15.3: 沈降時計 (傾き時計 dropT と分離)
         e.held = false; e.holdT = 0; e.extraTip = 0;
-        sfxDrop(e);
+        // v15.4: 発音は沈降の確定に紐付ける。lean で確定済みの物は
+        // 倒れ込み全体が確定しているためここで鳴らす。未確定の物は
+        // 沈降時計が実際に進み始めたフレームで鳴らす (下の進行分岐)
+        if (e.committed) { e.sinkCommit = true; sinkSoundTry(e); }
       }
       // v15.2: 穴が物の下にいない間は沈降を進めない (沈降の穴支持
       // ゲート)。倒れ込み (B1) は従来どおりその場で完走するが、
@@ -5072,12 +5160,16 @@ function updateSwallow(dt) {
         e.extraTip = Math.min(tipCap, (e.extraTip || 0) + dt * tipRate);
         e.holdT += dt;
         const awayB2 = Math.hypot(e.pos.x - holeState.pos.x, e.pos.z - holeState.pos.z);
-        if (awayB2 > hr + e.len * 0.9 + 2.0) { cancelSwallow(e); continue; }
+        if (awayB2 > hr + e.len * 0.9 + 2.0 && !e.sinkCommit) { cancelSwallow(e); continue; } // v15.4: 沈降が確定した物は取りやめない
       } else {
         // v14 (方式c): committed な落下はゲートで止めない。バランス
         // ポイントを越えた物は、穴が離れてもその場で倒れ切る
         e.dropT += dt;
         e.dropSinkT = (e.dropSinkT ?? e.dropT) + dt; // v15.3: 沈降時計も同時に進める
+        // v15.4: 沈降時計が進み始めた = 沈降の確定。以後の取りやめは
+        // せず、音もここでちょうど1回鳴らす
+        e.sinkCommit = true;
+        sinkSoundTry(e);
         e.holdT = Math.max(0, (e.holdT || 0) - dt * 1.5); // v14: ちらつきリセット廃止 (累積式)
       }
       const du = Math.min(1, e.dropT / e.dropDur);
