@@ -287,7 +287,7 @@ let s7target = null;
   reset();
   const lm = findEdible(e => e.key === 'skyD', 'landmark');
   const f = fpOf(lm.key, lm.x, lm.z); lm.fpW = f.fpW; lm.fpL = f.fpL;
-  const r = runFall(lm, { D: 26, pos: { x: lm.x - 5, z: lm.z }, maxSec: 25 });
+  const r = runFall(lm, { D: 29, pos: { x: lm.x - 5, z: lm.z }, maxSec: 25 }); // v16.1: 最大径は 29
   const rim = maxOf(r.series, 'rimPen');
   const ok = r.gone && rim <= 0.35;
   record('S7b', `ランドマーク塔 (高さ約105m) を最大の穴で飲む [fpW=${lm.fpW.toFixed(1)}]`,
@@ -1104,7 +1104,7 @@ function findIsolatedCrate() {
   }
   return null;
 }
-// ---- S31 (v15.4): 小さい穴×小物の高速通過: 傾くが沈まない・鳴らない ----
+// ---- S31 (v15.4→v16.1): 小さい穴×小物の通過: 中心を通過すれば吸い込み切る ----
 {
   let ok = false, detail = '';
   try {
@@ -1115,13 +1115,18 @@ function findIsolatedCrate() {
     const crate = findIsolatedCrate();
     if (!crate) throw new Error('対象の小物が見つからない');
     const D = +(crate.fpW / (0.86 * 0.7)).toFixed(2); // 接触の濃さは中程度
+    // v16.1: 縁かすりは「中心が開口 (表示半径) に入らない」場合のみ
+    // 無反応が正しい。オフセットは rim の 0.95 倍 (捕捉半径 0.86R の外)。
+    // D は最小径 1.6 にクランプされるため、実効径で計算する
+    const grazeOff = +(Math.max(D, 1.6) / 2 * 0.95).toFixed(2);
     const runs = [];
-    for (const [spd, off] of [[6, 0], [9, 0], [12, 0], [9, 0.45]]) {
+    for (const [spd, off] of [[6, 0], [9, 0], [12, 0], [9, grazeOff]]) {
       reset();
       G().__setHoleDiameter(D);
       const played0 = G().__sfxDebug().suck.played;
       let hx = crate.x - 6, baseWy = null, minWy = 1e9, maxTilt = 0, maxVisSink = 0;
       let committed = false, sounded = false;
+      let prevVis = 0, rewound = false, sawSwallow = false, wentBack = false;
       for (let t = 0; t < 2.5; t += 1 / 30) {
         hx += spd / 30;
         G().__setHolePos(hx, crate.z + off);
@@ -1134,10 +1139,17 @@ function findIsolatedCrate() {
         }
         const fp = fpNear154(crate.key, crate.x, crate.z);
         if (fp) {
-          maxVisSink = Math.max(maxVisSink, fp.vertSink - fp.restLift);
+          const vis = fp.vertSink - fp.restLift;
+          if (vis > maxVisSink) maxVisSink = vis;
+          // v16.1: 一度見えた沈みが減る = 「落ちかけて戻る」見た目。その検出
+          if (prevVis > 0.05 && vis < prevVis - 0.02) rewound = true;
+          prevVis = vis;
           if (fp.sinkCommit) committed = true;
           if (fp.sinkSounded) sounded = true;
         }
+        const stR = stateNear(crate.key, crate.x, crate.z);
+        if (stR && stR.state === 'swallowing') sawSwallow = true;
+        if (sawSwallow && stR && stR.state === 'idle') wentBack = true; // 落下開始後に直立へ戻った
       }
       const st = stateNear(crate.key, crate.x, crate.z);
       runs.push({
@@ -1145,25 +1157,24 @@ function findIsolatedCrate() {
         played: G().__sfxDebug().suck.played - played0, // 参考: 町全体の発音 (他の物の分を含む)
         sink: baseWy === null ? 0 : +(baseWy - minWy).toFixed(3),
         vis: +maxVisSink.toFixed(3), tilt: +maxTilt.toFixed(2),
-        committed, sounded,
+        committed, sounded, rewound, wentBack,
         end: st ? st.state : '?',
       });
     }
-    // v16 の判定 (落下時間のクラス別総時間に合わせた仕様変更):
-    // 小物 (総時間 0.32 秒) は、穴が下を通る間に覆われ続ければ落ち切る
-    // のが正しい挙動 (ユーザーの v16 指示: 小さい物は通った瞬間に
-    // 吸い込まれるくらい速く)。一方で、速すぎる通過では落ち切らず、
-    // 縁かすりでは確定も発音も起きないこと。変換原点の沈み (wy) は
-    // 支点回転の幾何分を含むため、未確定ケースでは 0.10m を上限とする
+    // v16.1 の判定 (ユーザー実機FB 2026-12-24 で仕様変更): 小物は
+    // 「穴が真下に来た瞬間にもう吸い込まれていないと、変に戻って
+    // 違和感しか残らない」。中心を通過する限り速度によらず通過中に
+    // 吸い込み切り、沈みの巻き戻し (rewound) も、傾いて直立へ戻る
+    // (wentBack) も一切起きないこと。縁かすりは中心が開口に入らない
+    // 場合のみ無反応 (縁の傾きが残るのは方式c の設計どおりで不問)
     const [r6, r9, r12, r9o] = runs;
-    ok = (r6.gone && r6.committed && r6.sounded)          // 6m/s: 覆われ続けて落ち切り、音も1回鳴る
-      && !r9.gone                                          // 9m/s: 境界。落ち切りはしない (開始・発音は総時間との兼ね合いで不問)
-      && (!r12.gone && !r12.committed && !r12.sounded && r12.vis <= 0.02) // 12m/s: 反応なし
+    const swallowedClean = r => r.gone && r.committed && r.sounded && !r.rewound && !r.wentBack;
+    ok = swallowedClean(r6) && swallowedClean(r9) && swallowedClean(r12)
       && (!r9o.gone && !r9o.committed && !r9o.sounded && r9o.vis <= 0.02); // 縁かすり: 反応なし
     detail = `対象=${crate.key} fpW=${crate.fpW.toFixed(2)} D=${D} / ` +
-      runs.map(r => `${r.spd}m/s off${r.off}: 終状態=${r.end} 確定=${r.committed} 対象の音=${r.sounded} 原点沈み=${r.sink}m 内部可視沈み=${r.vis}m 最大傾き=${r.tilt}rad (町全体の音=${r.played})`).join(' / ');
+      runs.map(r => `${r.spd}m/s off${r.off}: 終状態=${r.end} 確定=${r.committed} 対象の音=${r.sounded} 巻き戻し=${r.rewound} 直立復帰=${r.wentBack} 原点沈み=${r.sink}m 内部可視沈み=${r.vis}m 最大傾き=${r.tilt}rad (町全体の音=${r.played})`).join(' / ');
   } catch (err) { detail = '例外: ' + err.message; }
-  record('S31', '小さい穴×小物の通過: 低速は落ち切り+音 / 境界は落ち切らない / 高速・縁かすりは無反応', ok ? 'PASS' : 'FAIL', detail);
+  record('S31', '小さい穴×小物の通過: 中心を通過すれば速度によらず吸い込み切る (巻き戻し・復帰なし) / 開口外の縁かすりは無反応', ok ? 'PASS' : 'FAIL', detail);
 }
 // ---- S32 (v15.4): 覆い切れば通常時間で落ち切り、音は沈降開始と同期して1回 ----
 {
@@ -1187,25 +1198,30 @@ function findIsolatedCrate() {
     }
     const played = G().__sfxDebug().suck.played - played0;
     ok = goneT !== null && played === 1 && tSink !== null && tSound !== null
-      && Math.abs(tSound - tSink) <= 2 / 30 + 1e-9 && goneT >= 0.3 && goneT <= 2.5;
+      && Math.abs(tSound - tSink) <= 2 / 30 + 1e-9 && goneT >= 0.2 && goneT <= 2.5; // v16.1: 小物は接触フェーズを挟まないため hang 0.05 + drop 0.18 ≈ 0.23〜0.30s が通常時間
     detail = `対象=${crate.key} D=${D} 消滅=${goneT !== null ? goneT.toFixed(2) : '-'}秒 音回数=${played} 沈降開始=${tSink !== null ? tSink.toFixed(2) : '-'} 発音=${tSound !== null ? tSound.toFixed(2) : '-'}`;
   } catch (err) { detail = '例外: ' + err.message; }
   record('S32', '覆い切った小物: 通常時間で落ち切り、音は沈降開始と同期して1回だけ', ok ? 'PASS' : 'FAIL', detail);
 }
-// ---- S33 (v15.4): 高速通過で鳴らなかった物が、次に覆うと音つきで落ちる ----
+// ---- S33 (v15.4→v16.1): 高速通過で落ち切らなかった物が、次に覆うと音つきで落ちる ----
+// v16.1: 小物は高速通過でも吸い込み切る仕様になったため、この検証
+// (落ち切らない → 精算 → 再接近で音つきで落ちる) の対象は家へ移した。
+// 1回目の通過は 16m/s・帯2 の D (fpW×1.15): 覆われ窓が短く、傾きが
+// 蓄積するだけで落ち切らない (帯1 の D では支持窓が長く 16m/s でも
+// 落ち切ったため帯2 にした。実測で確認済み)
 {
   let ok = false, detail = '';
   try {
     reset();
-    const crate = findIsolatedCrate();
-    if (!crate) throw new Error('対象の小物が見つからない');
-    const D = +(crate.fpW / (0.86 * 0.7)).toFixed(2);
+    const crate = findEdible(e => e.kind === 'house', 'house S33');
+    const f33 = fpOf(crate.key, crate.x, crate.z); crate.fpW = f33.fpW; crate.fpL = f33.fpL;
+    const D = +(crate.fpW * 1.15).toFixed(2); // 帯2 (傾き蓄積→倒れ込み)
     G().__setHoleDiameter(D);
     const played0 = G().__sfxDebug().suck.played;
-    // 1回目: 9m/s で通過
-    let hx = crate.x - 6, sounded1 = false;
+    // 1回目: 16m/s で通過
+    let hx = crate.x - 14, sounded1 = false;
     for (let t = 0; t < 2.5; t += 1 / 30) {
-      hx += 9 / 30;
+      hx += 16 / 30;
       G().__setHolePos(hx, crate.z);
       G().__stepSim(1 / 30);
       const fp = fpNear154(crate.key, crate.x, crate.z);
@@ -1410,13 +1426,18 @@ function findIsolatedCrate() {
   } catch (err) { detail = '例外: ' + err.message; }
   record('S38', '落下中のリセット: 状態が残らず、再落下で音が鳴る', ok ? 'PASS' : 'FAIL', detail);
 }
-// ---- S39 (v16): probe5 回帰 — 発音→引き離し→5秒→再接近で再発音する ----
+// ---- S39 (v16→v16.1): probe5 回帰 — 発音→引き離し→5秒→再接近で再発音する ----
+// v16.1: 小物は確定後に穴が離れても吸い込み切る仕様になり「沈降途中で
+// 引き離す」状態自体が小物では作れないため、対象をポール類 (支持
+// ゲートで沈降が止まり精算が走る経路) へ移した。発音フラグ精算の
+// 回帰確認という目的は対象の sinkSounded で厳密に見る (町全体の音は
+// 近傍の落下分を含みうるため >= 1 とする)
 {
   let ok = false, detail = '';
   try {
     reset();
-    const crate = findIsolatedCrate();
-    if (!crate) throw new Error('対象の小物が見つからない');
+    const crate = findEdible(e => e.kind === 'prop' && e.height >= 2.5 && e.height / Math.max(0.3, e.size) >= 3, 'pole');
+    const f39 = fpOf(crate.key, crate.x, crate.z); crate.fpW = f39.fpW; crate.fpL = f39.fpL;
     const D = +(crate.fpW / (0.86 * 0.7)).toFixed(2);
     G().__setHoleDiameter(D);
     // 1回目: 中心に停めて発音させる (沈降が始まったら即座に引き離す)
@@ -1447,10 +1468,104 @@ function findIsolatedCrate() {
       if (st && st.state === 'gone') { gone2 = true; break; }
     }
     const played2 = G().__sfxDebug().suck.played - played1;
-    ok = sounded1 && !goneMid && soundedReset && gone2 && sounded2 && played2 === 1;
+    ok = sounded1 && !goneMid && soundedReset && gone2 && sounded2 && played2 >= 1; // v16.1: 対象はポール類 (隔離保証なし) のため町全体の音は >= 1
     detail = `対象=${crate.key} D=${D} 1回目発音=${sounded1} 引き離し後: 消滅=${goneMid} 発音フラグ復帰=${soundedReset} (状態=${stMid ? stMid.state : '?'}) / 2回目: 消滅=${gone2} 再発音=${sounded2} 音=${played2}`;
   } catch (err) { detail = '例外: ' + err.message; }
   record('S39', 'probe5回帰: 発音→引き離し→5秒→再接近で再発音する', ok ? 'PASS' : 'FAIL', detail);
+}
+
+// ---- S40 (v16.1): 小物の並びを高速で通過 → 全て吸い込まれ、戻らない ----
+// ユーザー実機FB (2026-12-24) の直接検証。町に自然な「列」は無い
+// (小物は散在) ため、離れた小物 5 件を最近傍チェーンで結んだ経路を
+// 実プレイ上限を超える 11m/s で通過し、各対象の真上を高速で抜ける
+// 状況を連続で作る。フレーム単位で「一度見えた沈みが減らない」
+// 「落下開始後に直立へ戻らない」「消滅後に再出現しない」ことを
+// 全対象で確認する
+{
+  let ok = false, detail = '';
+  try {
+    reset();
+    // 対象: 小物 (prop クラス相当・静止・高さ 2m 以下・fpW 0.7〜1.6・
+    // 縦横比で flat 類に落ちない物)。互いに 8m 以上離して 5 件選ぶ
+    const eds = edibles();
+    const cands = [];
+    for (const e of eds) {
+      if (e.kind !== 'prop' || (e.type !== 'obj' && e.type !== 'inst') || e.height > 2.0) continue;
+      if (/tree|sapling|driveway|path|safety|tile/i.test(e.key)) continue;
+      const f = fpOf(e.key, e.x, e.z);
+      if (!f || f.fpW < 0.7 || f.fpW > 1.6 || f.fpL > f.fpW * 1.8) continue;
+      if (e.height / f.fpW < 0.65) continue; // flat クラス相当を除外
+      cands.push({ ...e, fpW: f.fpW, fpL: f.fpL });
+    }
+    const picked = [];
+    for (const c of cands) {
+      if (picked.length >= 5) break;
+      if (picked.every(p => Math.hypot(p.x - c.x, p.z - c.z) >= 8)) picked.push(c);
+    }
+    if (picked.length < 4) throw new Error('対象の小物が不足: ' + picked.length);
+    // 最近傍チェーンで訪問順を決め、経路 (折れ線) を作る
+    const chain = [picked[0]];
+    const rest = picked.slice(1);
+    while (rest.length) {
+      const last = chain[chain.length - 1];
+      let bi = 0, bd = 1e18;
+      rest.forEach((o, i) => { const d = (o.x - last.x) ** 2 + (o.z - last.z) ** 2; if (d < bd) { bd = d; bi = i; } });
+      chain.push(rest.splice(bi, 1)[0]);
+    }
+    // 全員が帯1 (縦落ち) になる穴径: 短辺は開口に収まり、長辺も収まる
+    const D = Math.max(2.6, Math.min(6, Math.max(
+      Math.max(...chain.map(o => o.fpW)) / (0.86 * 0.75),
+      Math.max(...chain.map(o => o.fpL)) * 1.05)));
+    G().__setHoleDiameter(D);
+    const track = new Map();
+    for (const o of chain) track.set(o.key + '@' + o.x.toFixed(1) + ',' + o.z.toFixed(1),
+      { o, prevVis: 0, rewound: false, sawSwallow: false, wentBack: false, gone: false, reappeared: false });
+    const watch = () => {
+      for (const tr of track.values()) {
+        const st = stateNear(tr.o.key, tr.o.x, tr.o.z);
+        if (tr.gone && st && st.state !== 'gone') tr.reappeared = true;
+        if (st && st.state === 'gone') tr.gone = true;
+        if (st && st.state === 'swallowing') tr.sawSwallow = true;
+        if (tr.sawSwallow && st && st.state === 'idle') tr.wentBack = true;
+        // 沈みの追跡は対象が落下中の間だけ (消滅後に同キーの別個体の
+        // エントリを拾うと、沈みが減ったように見えてしまうため)
+        if (st && st.state === 'swallowing') {
+          const fp = fpNear154(tr.o.key, tr.o.x, tr.o.z);
+          if (fp && Math.hypot(fp.x - tr.o.x, fp.z - tr.o.z) <= 2) {
+            const vis = fp.vertSink - fp.restLift;
+            if (tr.prevVis > 0.05 && vis < tr.prevVis - 0.02) tr.rewound = true;
+            tr.prevVis = vis;
+          }
+        }
+      }
+    };
+    // 経路駆動: 最初の対象の手前 6m から、最後の対象の先 6m まで 11m/s
+    const pts = chain.map(o => ({ x: o.x, z: o.z }));
+    const ext = (a, b, d) => { const L = Math.hypot(b.x - a.x, b.z - a.z) || 1; return { x: a.x + (a.x - b.x) / L * d, z: a.z + (a.z - b.z) / L * d }; };
+    const route = [ext(pts[0], pts[1], 6), ...pts, ext(pts[pts.length - 1], pts[pts.length - 2], 6)];
+    const segs = [];
+    let total = 0;
+    for (let i = 0; i + 1 < route.length; i++) {
+      const L = Math.hypot(route[i + 1].x - route[i].x, route[i + 1].z - route[i].z);
+      segs.push({ a: route[i], b: route[i + 1], L, s0: total }); total += L;
+    }
+    const spd = 11;
+    for (let s = 0; s <= total; s += spd / 30) {
+      const sg = segs.find(g => s <= g.s0 + g.L) || segs[segs.length - 1];
+      const u = sg.L ? Math.min(1, (s - sg.s0) / sg.L) : 0;
+      G().__setHolePos(sg.a.x + (sg.b.x - sg.a.x) * u, sg.a.z + (sg.b.z - sg.a.z) * u);
+      G().__stepSim(1 / 30);
+      watch();
+    }
+    // 通過後 1.5 秒は様子を見る (吸い込み切りの完了と再出現の有無)
+    for (let t = 0; t < 1.5; t += 1 / 30) { G().__stepSim(1 / 30); watch(); }
+    const list = [...track.values()];
+    const allGone = list.every(tr => tr.gone);
+    const clean = list.every(tr => !tr.rewound && !tr.wentBack && !tr.reappeared);
+    ok = allGone && clean && list.length >= 4;
+    detail = `対象=${list.length}件 (${chain.map(o => o.key).join('→')}) D=${D.toFixed(2)} 経路長=${total.toFixed(0)}m 速度=${spd}m/s / 全消滅=${allGone} 巻き戻し=${list.filter(tr => tr.rewound).length}件 直立復帰=${list.filter(tr => tr.wentBack).length}件 再出現=${list.filter(tr => tr.reappeared).length}件`;
+  } catch (err) { detail = '例外: ' + err.message; }
+  record('S40', '小物の並びを高速 (11m/s) で通過: 全て吸い込まれ、巻き戻し・復帰・再出現なし', ok ? 'PASS' : 'FAIL', detail);
 }
 
 const fails = results.filter(r => r.status === 'FAIL').length;

@@ -2563,7 +2563,10 @@ window.__animalDebug = () => animals.map(a => ({
 // 家(6.8m) +8.7 (約2/11) / ビル(12.8m) +40 (約1/7)。
 // シード固定の貪欲計測（従来 → 本調整）: 車 3→12 / 家 52→101 / ビル 62→227 / 最大 80→361。
 // v16 (監査 D-低1): その後の調整で現在の EAT_C は 0.46 (下の実値が正)。
-const HOLE_D0 = 1.6, HOLE_DMAX = 26, EAT_C = 0.46, EAT_P = 2.4;
+// v16.1 (ユーザーFB 2026-12-24): 最終サイズを控えめに拡大 26 → 29
+// (+11.5%)。最大到達に必要な面積は 529 → 659 (+24.5%) だが、町の
+// 吸い込み価値の総和は約 169,000 で到達可能性に余裕がある (実測)
+const HOLE_D0 = 1.6, HOLE_DMAX = 29, EAT_C = 0.46, EAT_P = 2.4;
 const holeState = {
   // スポーンは交差点の中心（四方向とも開けていて、起動直後から穴が主役として見える場所）
   // v7: 旧スポーン (16,16) はダウンタウンの高層群の影に入り開始画面が暗かった。
@@ -3424,6 +3427,7 @@ function startSwallow(e, catchMode = false, vertical = false) {
   e.edgeLean = 0; // v15 (項目3): 縁接触の蓄積傾きは落下側が引き継ぐ (fromQuat に含まれる)
   e.catchMode = catchMode; // v11: 引っかかり帯 (比率 1.0〜1.3) の落下か
   e.vertical = !!vertical; // v13: 帯1は縦落ちパス (updateSwallowVertical)
+  e.smallProp = false; // v16.1: 縦落ちブロック内で再判定する
   e.held = false; e.holdT = 0; e.extraTip = 0; e.penNow = 0;
   e.restLift = 0; // v15.2: 静置リフト (穴が離れた間に地面へ残す補正量)
   e.supPrev = true; e.unsupT = 0; e.rebasedAway = false; // v15.3: 支持喪失の精算用
@@ -3550,6 +3554,14 @@ function startSwallow(e, catchMode = false, vertical = false) {
       // という説明とも実挙動 (約1.5倍) が食い違っていた。監査 F-低1)
       e.tipDurV = THREE.MathUtils.clamp((fallTotalOf(e) - e.hangDur) / 1.5, 0.35, 2.4);
     }
+    // v16.1 (ユーザー実機FB 2026-12-24): 小物は「穴が真下に来た瞬間に
+    // 吸い込まれている」のが正しい姿で、半分落ちかけて元に戻る動きは
+    // 違和感しか残らない。対象は prop クラス・高さ 2m 以下 (FALL_TOTAL
+    // の高さ延長が付かない基礎値 0.32s 級) ・幅 1.6m 以下の物に限り、
+    // 接触/傾き待ちを挟まず、確定したら通過中でも吸い込み切る
+    // (updateSwallowVertical の hang/wait/drop で分岐)
+    e.smallProp = !e.vertTip && fallClassOf(e) === 'prop'
+      && (e.height || 0) <= 2.0 && (e.fpW ?? e.size ?? 99) <= 1.6;
   }
   logSwallow(e, 'start', { D: +holeState.displayD.toFixed(2) });
 }
@@ -4648,6 +4660,15 @@ function sinkCovered(e) {
   if (Math.hypot(dx, dz) <= (holeState.displayD / 2) * RIM_IN) return true;
   return coverageOf(e) >= COV_FULL;
 }
+// v16.1: 小物専用の確定条件。sinkCovered の縁側を表示半径 (rim) まで
+// 広げたもの — 中心が開口内に入っていれば確定する。通過中の小物は
+// hang 終了時点でこの条件を満たし、そのまま吸い込み切る
+function smallPropCovered(e) {
+  if (sinkCovered(e)) return true;
+  const jp = judgePos(e);
+  const hr = holeState.displayD / 2;
+  return Math.hypot(jp.x - holeState.pos.x, jp.z - holeState.pos.z) <= hr;
+}
 // v15.4: 落下音は「沈降が確定した落下」にちょうど1回だけ紐付ける。
 // 発音できなかった場合 (復旧グレース・Context 未起動) は
 // sinkSounded を立てず、沈降中の再試行で取りこぼしを防ぐ
@@ -4973,7 +4994,7 @@ function updateSwallowVertical(e, dt) {
       // v15 (項目2): 家・ビルは自中心でなく縁の支点を軸に傾け始める
       poseVerticalContact(e, (prof.hangTilt || 0.2) * sm, 0);
     } else {
-      poseVertical(e, 0, e.vertLean * sm); // smoothstep で傾き切る
+      poseVertical(e, 0, e.smallProp ? 0 : e.vertLean * sm); // smoothstep で傾き切る (v16.1: 小物は予備傾きを見せない)
     }
     fadeBySink(e, 0);
     if (u >= 1) {
@@ -4984,12 +5005,13 @@ function updateSwallowVertical(e, dt) {
         e.tipSinkT = 0; // v15.3: 沈降時計 (v15.4: 確定するまで進めない)
         // v15.4: 発音は tip の確定時まで遅らせる (旧実装は tip 開始で
         // 鳴らしていたため、沈まなかった落下でも音だけが聞こえた)
-      } else if (e.contactDur > 0) {
+      } else if (e.contactDur > 0 && !e.smallProp) {
         e.vertPhase = 'contact';
         if (!e.contactBase) e.contactBase = new THREE.Vector3();
         e.contactBase.copy(edibleTransform(e).position);
-      } else if (sinkCovered(e)) {
+      } else if (e.smallProp ? smallPropCovered(e) : sinkCovered(e)) {
         // v15.4: 覆い切っている場合だけ沈降を確定する
+        // (v16.1: 小物は中心が開口内なら確定。接触フェーズは挟まない)
         e.sinkCommit = true;
         e.vertPhase = 'drop';
         e.vertSink = 0;
@@ -5007,9 +5029,9 @@ function updateSwallowVertical(e, dt) {
     // 確定できない状態。見えるのは傾き (vertLean) だけで沈みはゼロ。
     // 覆い直せば確定して通常の沈降が始まり、穴が遠く離れたら
     // 取りやめる
-    poseVertical(e, 0, e.vertLean);
+    poseVertical(e, 0, e.smallProp ? 0 : e.vertLean); // v16.1: 小物の wait は無姿勢 (傾いて戻る姿を作らない)
     fadeBySink(e, 0);
-    if (sinkCovered(e)) {
+    if (e.smallProp ? smallPropCovered(e) : sinkCovered(e)) {
       e.sinkCommit = true;
       e.vertPhase = 'drop';
       e.vertSink = 0;
@@ -5129,7 +5151,9 @@ function updateSwallowVertical(e, dt) {
   // いる間に積算され、静置リフトに隠れて保持されるため、再接近で
   // 残りが一気に完走した。支持喪失が 0.2 秒を超えたら、隠れて
   // いた沈降を差し引き、速度も開始速度へ戻して精算する
-  const supDrop = holeSupports(e);
+  // v16.1: 小物は確定した時点で「もう吸い込まれている」扱い。通過中に
+  // 穴が離れても沈降を止めず・巻き戻さず、その場で吸い込み切る
+  const supDrop = e.smallProp ? true : holeSupports(e);
   if (!supDrop) {
     e.unsupT = (e.unsupT || 0) + dt; e.supPrev = false;
     if (e.unsupT > 0.2 && !e.rebasedAway) {
@@ -5849,7 +5873,12 @@ function stepFrame(dt) {
     // 推奨の ×1.1 に着地: v6 カーブを一律 1.1 倍し、最大径時は
     // 6.86 → 7.55 m/s。9.68×(1-0.22g): 9.68 (D=1.6) / 9.12 (D=8) /
     // 8.68 (D=13) / 8.08 (D=20) / 7.55 m/s (D=26)。blend は v6 のまま
-    const maxSpeed = 9.68 * (1 - 0.22 * growthSmooth);
+    // v16.1 (ユーザーFB 2026-12-24): 全体を控えめに底上げし、大型時の
+    // 低下も緩める。10.3×(1-0.18g): 10.30 (D=1.6, +6%) / 9.87 (D=8) /
+    // 9.39 (D=15) / 9.05 (D=20) / 8.45 m/s (D=29 最大, 旧最大比 +12%)。
+    // v7 の検討 (現行速度で消化率約89%、×1.2 で取り切る側) に対し、
+    // v16 で町が約344m四方・対象 5,216 件へ増えた分の余裕の範囲内
+    const maxSpeed = 10.3 * (1 - 0.18 * growthSmooth);
     const tvx = x * mag * maxSpeed, tvz = y * mag * maxSpeed;
     const blend = 1 - Math.exp(-dt * (mag > 0.01 ? 7.5 : 10)); // 離したときは速めに止まる
     holeState.vel.x += (tvx - holeState.vel.x) * blend;
