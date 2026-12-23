@@ -1,4 +1,4 @@
-// City Prototype v4.3 — CC0アセットで作る街並み試作（Hole.io 風ゲームの土台）
+// City Prototype v16 — CC0アセットで作る街並み試作（Hole.io 風ゲームの土台）
 // v6 (素材パック取り込み): /tmp/citydl の4パック (全て CC0) から28モデルを追加。
 //   猫・犬 (Kenney Cube Pets、アニメ付き) を動物に、スーパー/ショッピング
 //   (kayquer kit-cidade) をショッピング区画のアンカーに、高層ビル
@@ -68,7 +68,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 
 const TILE = 8;
-const WORLD = { x: 130, z: 130 }; // playable bounds (half extents) — v5: マップ4倍 (約272m四方)
+const WORLD = { x: 170, z: 170 }; // playable bounds (half extents) — v16: マップ拡張 (約344m四方)
 const params = new URLSearchParams(location.search);
 const AUTOTEST = params.has('autotest');
 const TOPVIEW = params.has('topview');
@@ -374,8 +374,18 @@ async function loadGltf(path) {
   return loader.parseAsync(bytes.buffer.slice(0, off), '');
 }
 const cache = new Map();
+window.__loadFailures = []; // v16 (監査 L-中2): 読込失敗を記録し、検証から見えるようにする
 async function loadModel(path) {
-  if (!cache.has(path)) cache.set(path, (await loadGltf(path)).scene);
+  if (!cache.has(path)) {
+    try { cache.set(path, (await loadGltf(path)).scene); }
+    catch (err) {
+      // v16: 従来は失敗が握り潰され、欠けたモデルが空グループとして
+      // 静かに配置されていた。記録した上で空グループで継続する
+      window.__loadFailures.push(path);
+      console.warn('loadModel failed:', path, err);
+      cache.set(path, new THREE.Group());
+    }
+  }
   return cache.get(path);
 }
 function place(model, x, z, rotY = 0, scale = TILE, shadow = true) {
@@ -492,6 +502,12 @@ function defEdibles(M) {
   B('hN', 1.38, 'house', 1.78); B('hR', 1.02, 'house', 1.03); B('hU', 1.09, 'house', 1.43);
   B('aoGas', 1.0, 'house', 1.0);
   for (const k of ['indK', 'indL', 'indM', 'indN', 'indQ', 'indR']) B(k, 2.0);
+  // v16: 工業バリエーション追加 (Kenney industrial o/p/s/t、CC0) と
+  // 新規タワー (kit-cidade predio_alto / kit-predios torre_alta、CC0)
+  B('indO', 1.1, 'building', 1.24); B('indP', 1.7, 'building', 1.7);
+  B('indS', 2.1, 'building', 2.1); B('indT', 1.7, 'building', 1.72);
+  B('kcPredioAlto', 1.9, 'building', 1.9);
+  B('megaTorre', 19, 'building', 20);
   B('cafe', 4.6, 'house'); B('bookshop', 4.2, 'house'); B('townhouse', 3.6, 'house');
   for (const k of ['hA', 'hB', 'hC', 'hD', 'hE', 'hF']) B(k, 1.1, 'house');
   for (const k of ['indA', 'indB', 'indC', 'indD', 'indE', 'indF', 'indG', 'indH', 'indI', 'indJ']) B(k, 2.0);
@@ -511,67 +527,99 @@ const indivQueue = [];       // buildings etc: placed as individual objects afte
 function placeI(model, x, z, rotY = 0, scale = 1, opts = {}) {
   const def = EDIBLE_DEFS.get(model);
   if (def && def.indiv) { indivQueue.push({ model, x, y: opts.y || 0, z, rotY, scale, sy: opts.sy || 1, def }); return; }
+  // v16 (監査 D-中2): cast は配置ごとに効かせる。InstancedMesh はモデル
+  // 単位で castShadow を1つしか持てないため、cast の値 (true/false/
+  // 未指定=高さで自動) ごとにバケツを分ける。従来はモデル単位で
+  // 「初回の呼び出し勝ち」になっており、同じモデルの後続配置の指定が
+  // 無視されていた
+  const castKey = opts.cast === undefined ? 'a' : (opts.cast ? 'c' : 'n');
   let e = instLists.get(model);
-  if (!e) { e = { list: [], cast: opts.cast !== false }; instLists.set(model, e); }
-  e.list.push({ x, y: opts.y || 0, z, rotY, scale });
+  if (!e) { e = { buckets: new Map() }; instLists.set(model, e); }
+  let b = e.buckets.get(castKey);
+  if (!b) { b = { list: [], cast: opts.cast }; b.list.isBucket = true; e.buckets.set(castKey, b); }
+  b.list.push({ x, y: opts.y || 0, z, rotY, scale });
 }
 const _zeroM4 = new THREE.Matrix4().makeScale(0, 0, 0);
 function modelKeyOf(model) {
   for (const [k, v] of Object.entries(M)) if (v === model) return k;
   return '?';
 }
+/* v16 (監査 P-高1): インスタンスを 6x6 セクター (約58m四方) ごとに
+ * 分割し、frustumCulled を有効にする。従来は全 InstancedMesh が
+ * frustumCulled=false で、どのズームでも町全体 (約104万 tris) を
+ * 描いていた。セクター分割で視野外のセクターは丸ごと落ちる。
+ * 吸い込み対象の登録はセクター単位の parts/index で行うため、
+ * 落下中の行列更新・深度フェードは従来どおり個体単位で効く */
+const SECT_N = 6, SECT_SIZE = 58, SECT_ORG = -174;
+const sectOf = (x, z) =>
+  Math.min(SECT_N - 1, Math.max(0, Math.floor((x - SECT_ORG) / SECT_SIZE))) +
+  SECT_N * Math.min(SECT_N - 1, Math.max(0, Math.floor((z - SECT_ORG) / SECT_SIZE)));
 function flushInstanced() {
   const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler();
   const pv = new THREE.Vector3(), sv = new THREE.Vector3();
-  for (const [model, { list, cast }] of instLists) {
-    if (!list.length) continue;
+  for (const [model, entry] of instLists) {
     model.updateMatrixWorld(true);
     const meshes = [];
     model.traverse(n => { if (n.isMesh && !n.isSkinnedMesh) meshes.push(n); });
     const def = EDIBLE_DEFS.get(model);
-    const parts = []; // [{ im, world }] — サブメッシュごとの InstancedMesh と局所行列
-    for (const mesh of meshes) {
-      const im = new THREE.InstancedMesh(mesh.geometry, mesh.material, list.length);
-      list.forEach((t, i) => {
-        q.setFromEuler(e.set(0, t.rotY, 0));
-        m4.compose(pv.set(t.x, t.y, t.z), q, sv.set(t.scale, t.scale, t.scale));
-        m4.multiply(mesh.matrixWorld);
-        im.setMatrixAt(i, m4);
-      });
-      // v14 (項目1): 個体別深度フェードの setColorAt は instanceColor
-      // バッファを 0 埋めで作るため、色未設定の個体が全部真っ黒になる
-      // (three.js の仕様)。生成時に全個体を白で初期化しておき、フェード
-      // 対象の個体だけを後から書き換える
-      { const wcol = new THREE.Color(1, 1, 1); for (let i = 0; i < list.length; i++) im.setColorAt(i, wcol); }
-      im.castShadow = cast;
-      im.receiveShadow = true;
-      im.frustumCulled = false;
-      scene.add(im);
-      parts.push({ im, world: mesh.matrixWorld.clone() });
-    }
-    // 吸い込み対象はインスタンス単位で登録（吸い込み中はダミー姿勢で全 part を更新）
-    if (def) {
-      const mbox = new THREE.Box3().setFromObject(model);
-      const mH = Math.max(0.1, (mbox.max.y - mbox.min.y));
-      list.forEach((t, i) => {
-        q.setFromEuler(e.set(0, t.rotY, 0));
-        const dummy = new THREE.Object3D();
-        dummy.position.set(t.x, t.y, t.z);
-        dummy.quaternion.copy(q);
-        dummy.scale.setScalar(t.scale);
-        dummy.updateMatrix();
-        regEdible(modelKeyOf(model), def.size * t.scale, def.kind, {
-          type: 'inst', parts, index: i, dummy, dummyBaseScale: t.scale,
-          len: (def.len || def.size) * t.scale, height: mH * t.scale,
-          baseQuat: q.clone(),
-          pos: new THREE.Vector3(t.x, t.y, t.z),
-        });
-      });
+    const modelH = mHBox(model);
+    for (const { list, cast } of entry.buckets.values()) {
+      if (!list.length) continue;
+      // セクターごとに振り分ける
+      const sectors = new Map();
+      for (const t of list) {
+        const sk = sectOf(t.x, t.z);
+        let arr = sectors.get(sk);
+        if (!arr) { arr = []; sectors.set(sk, arr); }
+        arr.push(t);
+      }
+      for (const slist of sectors.values()) {
+        const parts = []; // [{ im, world }] — サブメッシュごとの InstancedMesh と局所行列
+        for (const mesh of meshes) {
+          const im = new THREE.InstancedMesh(mesh.geometry, mesh.material, slist.length);
+          slist.forEach((t, i) => {
+            q.setFromEuler(e.set(0, t.rotY, 0));
+            m4.compose(pv.set(t.x, t.y, t.z), q, sv.set(t.scale, t.scale, t.scale));
+            m4.multiply(mesh.matrixWorld);
+            im.setMatrixAt(i, m4);
+          });
+          // v14 (項目1): 個体別深度フェードの setColorAt は instanceColor
+          // バッファを 0 埋めで作るため、色未設定の個体が全部真っ黒になる
+          // (three.js の仕様)。生成時に全個体を白で初期化しておき、フェード
+          // 対象の個体だけを後から書き換える
+          { const wcol = new THREE.Color(1, 1, 1); for (let i = 0; i < slist.length; i++) im.setColorAt(i, wcol); }
+          // cast 未指定バケツは従来どおり高さで自動判定する
+          im.castShadow = cast !== undefined ? cast : modelH >= 2.2;
+          im.receiveShadow = true;
+          im.frustumCulled = true; // v16: セクター単位で視錐カリングする
+          im.computeBoundingSphere();
+          scene.add(im);
+          parts.push({ im, world: mesh.matrixWorld.clone() });
+        }
+        // 吸い込み対象はインスタンス単位で登録（吸い込み中はダミー姿勢で全 part を更新）
+        if (def) {
+          slist.forEach((t, i) => {
+            q.setFromEuler(e.set(0, t.rotY, 0));
+            const dummy = new THREE.Object3D();
+            dummy.position.set(t.x, t.y, t.z);
+            dummy.quaternion.copy(q);
+            dummy.scale.setScalar(t.scale);
+            dummy.updateMatrix();
+            regEdible(modelKeyOf(model), def.size * t.scale, def.kind, {
+              type: 'inst', parts, index: i, dummy, dummyBaseScale: t.scale,
+              len: (def.len || def.size) * t.scale, height: modelH * t.scale,
+              baseQuat: q.clone(),
+              pos: new THREE.Vector3(t.x, t.y, t.z),
+            });
+          });
+        }
+      }
     }
   }
   instLists.clear();
   buildIndiv();
 }
+function mHBox(model) { const b = new THREE.Box3().setFromObject(model); return Math.max(0.1, b.max.y - b.min.y); }
 // 建物など: ジオメトリ/マテリアルを共有する個別オブジェクトとして配置する。
 // (clone はジオメトリ・マテリアル参照を共有するため描画コール増は棟数のみ)
 function buildIndiv() {
@@ -607,12 +655,13 @@ function buildIndiv() {
 }
 
 /* ---------- road network & blocks ---------- */
-const ROAD_T = [-14, -10, -6, -2, 2, 6, 10, 14];     // road tile coords (both axes) — v5: 8x8 交差点
+const ROAD_T = [-18, -14, -10, -6, -2, 2, 6, 10, 14, 18]; // road tile coords — v16: 外周道路を追加し 10x10 交差点へ
+const TILE_MIN = -21, TILE_MAX = 21; // v16: タイル座標の範囲 (ブロック端 +-21)
 const ROAD_XS = ROAD_T.map(t => t * TILE);           // [-112,-80,-48,-16,16,48,80,112]
 const ROAD_ZS = ROAD_T.map(t => t * TILE);
 const isRoadT = t => ROAD_T.includes(t);
 // block tile ranges between roads (index 0..8, west->east / north->south)
-const BLOCKS = [[-16, -15], [-13, -11], [-9, -7], [-5, -3], [-1, 1], [3, 5], [7, 9], [11, 13], [15, 16]];
+const BLOCKS = [[-21, -19], [-17, -15], [-13, -11], [-9, -7], [-5, -3], [-1, 1], [3, 5], [7, 9], [11, 13], [15, 17], [19, 21]]; // v16: 11x11 ブロック (内側9x9のタイル範囲は従来と同一で、添字だけ +1 ずれる)
 // zones per block [row][col] — v5: 区画ごとに特色を持たせた 9x9 設計。
 //   T=ダウンタウン（高層タワー。中心ほど高いスカイラインのグラデーション）
 //   C=商業（中層オフィス・店舗） S=ショッピング（商店・スーパー）
@@ -623,18 +672,24 @@ const BLOCKS = [[-16, -15], [-13, -11], [-9, -7], [-5, -3], [-1, 1], [3, 5], [7,
 //   T の高さにも北ほど高い勾配を付けた。塔は町の北〜外周側の背景に
 //   なり、中心〜南のプレイ域は見通しが開ける。影も南側が軽くなる
 const ZONES = [
-  ['R', 'R', 'C', 'C', 'S', 'S', 'C', 'R', 'R'],
-  ['R', 'R', 'C', 'T', 'T', 'C', 'S', 'R', 'R'],
-  ['C', 'C', 'T', 'T', 'T', 'T', 'C', 'C', 'R'],
-  ['R', 'C', 'T', 'T', 'T', 'T', 'S', 'M', 'R'],
-  ['R', 'P', 'C', 'C', 'C', 'C', 'S', 'M', 'I'], // v13: 南端のタワー列を中層へ (下記)
-  ['R', 'R', 'C', 'C', 'S', 'C', 'M', 'I', 'I'],
-  ['R', 'R', 'R', 'P', 'R', 'C', 'I', 'I', 'I'],
-  ['R', 'R', 'R', 'R', 'C', 'C', 'I', 'I', 'I'],
-  ['R', 'R', 'C', 'R', 'R', 'C', 'I', 'I', 'I'],
+  // v16: 11x11。内側 9x9 は従来の区画割りをそのまま (+1/+1 に移行)。
+  // 外周リングは西・北=住宅、東・南東=工業を広げ、'X' は大きなビルが
+  // 1棟だけ立つ単独区画 (北・東・西・南の端に点在)。南側の外周は
+  // 低い住宅中心にし、視界の抜けを保つ
+  ['R', 'C', 'C', 'T', 'X', 'T', 'C', 'C', 'R', 'R', 'R'],
+  ['R', 'R', 'R', 'C', 'C', 'S', 'S', 'C', 'R', 'R', 'R'],
+  ['R', 'R', 'R', 'C', 'T', 'T', 'C', 'S', 'R', 'R', 'R'],
+  ['C', 'C', 'C', 'T', 'T', 'T', 'T', 'C', 'C', 'R', 'R'],
+  ['R', 'R', 'C', 'T', 'T', 'T', 'T', 'S', 'M', 'R', 'M'],
+  ['R', 'R', 'P', 'C', 'C', 'C', 'C', 'S', 'M', 'I', 'X'],
+  ['X', 'R', 'R', 'C', 'C', 'S', 'C', 'M', 'I', 'I', 'I'],
+  ['R', 'R', 'R', 'R', 'P', 'R', 'C', 'I', 'I', 'I', 'I'],
+  ['R', 'R', 'R', 'R', 'R', 'C', 'C', 'I', 'I', 'I', 'I'],
+  ['R', 'R', 'R', 'C', 'R', 'R', 'C', 'I', 'I', 'I', 'I'],
+  ['R', 'R', 'C', 'R', 'X', 'R', 'C', 'I', 'I', 'I', 'I'],
 ];
 // ダウンタウンの中心ブロック（高さグラデーションの基準）
-const DT_CENTER = { bc: 4, br: 3 };
+const DT_CENTER = { bc: 5, br: 4 }; // v16: 添字 +1/+1
 const blockOf = (tx, tz) => {
   const bc = BLOCKS.findIndex(([a, b]) => tx >= a && tx <= b);
   const br = BLOCKS.findIndex(([a, b]) => tz >= a && tz <= b);
@@ -883,6 +938,9 @@ async function buildCity() {
     // 配置から外したため読み込み自体も廃止 (ao-tower は ao-sky の複製で
     // 二重取得になっていた分も含め約2.6MB の取得削減)
     aoGas: 'assets/town/ao-gas.glb',
+    megaTorre: 'assets/buildings/mega-torre.glb', kcPredioAlto: 'assets/buildings/kc-predio-alto.glb',
+    indO: 'assets/industrial/building-o.glb', indP: 'assets/industrial/building-p.glb',
+    indS: 'assets/industrial/building-s.glb', indT: 'assets/industrial/building-t.glb',
     indK: 'assets/industrial/building-k.glb', indL: 'assets/industrial/building-l.glb',
     indM: 'assets/industrial/building-m.glb', indN: 'assets/industrial/building-n.glb',
     indQ: 'assets/industrial/building-q.glb', indR: 'assets/industrial/building-r.glb',
@@ -1070,7 +1128,7 @@ async function buildCity() {
 
 /* ----- road + pavement tiles ----- */
 function buildTiles() {
-  for (let tx = -16; tx <= 16; tx++) for (let tz = -16; tz <= 16; tz++) {
+  for (let tx = TILE_MIN; tx <= TILE_MAX; tx++) for (let tz = TILE_MIN; tz <= TILE_MAX; tz++) {
     const x = tx * TILE, z = tz * TILE;
     const vRoad = isRoadT(tx), hRoad = isRoadT(tz);
     const [bc, br] = blockOf(tx, tz);
@@ -1094,7 +1152,7 @@ const commercialPool = [
   ['bA', 8], ['bF', 8], ['bB', 8], ['bD', 8],
   ['cafe', 1.3], ['bookshop', 1.35], ['townhouse', 1.25],
   // v6: Kenney commercial 追加棟 + kit-cidade 中層 + retro オフィス
-  ['bG', 8], ['bH', 8], ['bL', 8], ['kcMisto', 8], ['rtOffice', 0.75],
+  ['bG', 8], ['bH', 8], ['bL', 8], ['kcMisto', 4.6], ['rtOffice', 0.5], // v16: kc 系は実測 1.9 グリッド寸法に対し scale 8 では幅 15.2m になり 8m ピッチで重なっていた (監査 T-中1)。kc は 4.6、rtOffice は 0.5 へ
 ];
 // v6: [key, scale] 形式に統一。kit-cidade の家は実測 1.9 グリッド寸法なので
 // scale 3.4 で従来の家 (scale 6.2、実効 ~6.5m) と同等の大きさにする
@@ -1111,12 +1169,13 @@ const housePool = [
 const towerPool = [
   // v11: vinApt1/2 は実機で壁面がちらつくため除外。同じ高さ帯の kit-cidade 棟に
   // 置換 (第3要素 = sy 固定値。kcHotel 27.8×0.85≒23.6m / kcApt 22.7×0.9≒20.4m)
-  ['skyA', 8], ['skyC', 8], ['skyE', 8], ['kcHotel', 8, 0.85], ['skyA', 8], ['skyC', 8],
-  ['skyB', 8], ['kcApt', 8, 0.9], ['kcApt', 8], ['bF', 8], ['bB', 8], ['bM', 8],
+  ['skyA', 8], ['skyC', 8], ['skyE', 8], ['kcHotel', 4.4, 1.55], ['skyA', 8], ['skyC', 8],
+  ['skyB', 8], ['kcApt', 4.4, 1.63], ['kcApt', 4.4], ['bF', 8], ['bB', 8], ['bM', 8],
+  ['kcPredioAlto', 4.4], ['kcPredioAlto', 4.4], // v16: 新規タワー (predio_alto)
   // v6: 高層バリエーション追加 (Kenney skyscraper-b/d/e、kit-cidade 高層3種、
   // Kenney building-m (細高)、retro-town ハイライズ (実寸 33m を 0.55 倍で配置))
-  ['skyB', 8], ['skyD', 8], ['skyE', 8], ['kcPredio', 8], ['kcHotel', 8],
-  ['kcApt', 8], ['bM', 8], ['rtTower', 0.55],
+  ['skyB', 8], ['skyD', 8], ['skyE', 8], ['kcPredio', 4.4], ['kcHotel', 4.4],
+  ['kcApt', 4.4], ['bM', 8], ['rtTower', 0.55], // v16: kc 系 scale 8→4.4 (重なり対策。syFix は高さ維持のため再計算済み)
 ];
 // v5: ショッピング用プール (店舗棟。新規の商店/スーパーはここへ追加する)
 const shopPool = [
@@ -1126,15 +1185,15 @@ const shopPool = [
   // shopping は実測 3.9 グリッド寸法なので scale 4 で ~15.6m 幅のモール棟にする
   // v11: kcMercado は実機で壁面がちらつくため除外し、同クラス (幅15.6m・
   // building 種) の kcShopping に置換
-  ['kcShopping', 4], ['kcShopping', 4], ['kcShopping', 4], ['kcRest', 8], ['kcLoja', 8],
+  ['kcShopping', 3.4], ['kcShopping', 3.4], ['kcShopping', 3.4], ['kcRest', 4.4], ['kcLoja', 4.4], // v16: 重なり対策
 ];
 const indPool = ['indA', 'indB', 'indC', 'indD', 'indE', 'indF', 'indG', 'indH', 'indI', 'indJ',
-  'indK', 'indL', 'indM', 'indN', 'indQ', 'indR'];
+  'indK', 'indL', 'indM', 'indN', 'indQ', 'indR', 'indO', 'indP', 'indS', 'indT'];
 let poolIdx = 0;
 const pickFrom = (pool, a, b) => pool[Math.floor(hash2(a * 1.7 + poolIdx++ * 0.13, b * 2.3) * pool.length) % pool.length];
 
 function buildBlocks() {
-  for (let br = 0; br < 9; br++) for (let bc = 0; bc < 9; bc++) {
+  for (let br = 0; br < ZONES.length; br++) for (let bc = 0; bc < ZONES.length; bc++) {
     const zone = ZONES[br][bc];
     if (zone === 'P') continue;
     const [tx0, tx1] = BLOCKS[bc], [tz0, tz1] = BLOCKS[br];
@@ -1147,7 +1206,7 @@ function buildBlocks() {
       // 病院=商業寄り、学校=住宅地の公園近く、消防署・警察署・映画館=商業、
       // 遊園地=ショッピング区画1ブロック全体を専有するレジャーアンカー
       const isCenterTile = tx === (tx0 + tx1) / 2 && tz === (tz0 + tz1) / 2;
-      if (bc === 6 && br === 4) { // 遊園地ブロック (S 区画をレジャー化)
+      if (bc === 7 && br === 5) { // 遊園地ブロック (S 区画をレジャー化)
         if (isCenterTile) {
           // v7 追加B: 一体物モデルを廃し、地面ベース (静的・開口カット対象) +
           // アトラクション単位の個別対象に分解。相対位置は分割時の実測中心
@@ -1166,15 +1225,38 @@ function buildBlocks() {
         continue;
       }
       if (isCenterTile) {
-        if (bc === 2 && br === 5) { placeI(M.kcHospital, x, z, faceRoad, 4.2); continue; }
-        if (bc === 1 && br === 6) { placeI(M.kcSchool, x, z, faceRoad, 4.2); continue; }
-        if (bc === 5 && br === 1) { placeI(M.kcFireSt, x, z, faceRoad, 6); continue; }
-        if (bc === 7 && br === 2) { placeI(M.kcPolice, x, z, faceRoad, 6); continue; }
-        if (bc === 5 && br === 5) { placeI(M.kcCinema, x, z, faceRoad, 13); continue; }
+        if (bc === 3 && br === 6) { placeI(M.kcHospital, x, z, faceRoad, 3.6); continue; } // v16: 重なり対策で scale を 4.2→3.6 に
+        if (bc === 2 && br === 7) { placeI(M.kcSchool, x, z, faceRoad, 3.6); continue; } // v16: 同上
+        if (bc === 6 && br === 2) { placeI(M.kcFireSt, x, z, faceRoad, 5); continue; } // v16: 6→5
+        if (bc === 8 && br === 3) { placeI(M.kcPolice, x, z, faceRoad, 5); continue; } // v16: 6→5
+        if (bc === 6 && br === 6) { placeI(M.kcCinema, x, z, faceRoad, 10); continue; } // v16: 13→10
         // スーパーとショッピング棟もアンカーとして固定 (プールの抽選任せだと
         // 配置カウンタのずれで不在になることがあるため)
-        if (bc === 5 && br === 4) { placeI(M.kcShopping, x, z, faceRoad, 4); continue; } // v11: kcMercado 除外に伴い置換
-        if (bc === 4 && br === 0) { placeI(M.kcShopping, x, z, faceRoad, 4); continue; }
+        if (bc === 6 && br === 5) { placeI(M.kcShopping, x, z, faceRoad, 3.4); continue; } // v16: 4→3.4 (重なり対策)
+        if (bc === 5 && br === 1) { placeI(M.kcShopping, x, z, faceRoad, 3.4); continue; } // v16: 4→3.4
+      }
+      if (zone === 'X') {
+        // v16: 大きなビルが1棟だけ立つ単独区画。ブロック中央に超高層を
+        // 1棟だけ置き、周囲は広場として開ける (小物は縁に少しだけ)。
+        // 高さは現在のランドマーク塔 (約105m) を超える 108〜126m 級。
+        // megaTorre = kit-predios torre_alta (CC0、原寸 1.27x4.13x1.22)
+        if (isCenterTile) {
+          const variants = [
+            [M.megaTorre, 15, 1.75],   // 約108m
+            [M.megaTorre, 16, 1.80],   // 約119m
+            [M.skyD, 13, 1.75],        // 約124m (既存ランドマークと同モデル・大型版)
+            [M.megaTorre, 17, 1.55],   // 約109m
+          ];
+          const [mm, msc, msy] = variants[(bc + br * 3) % variants.length];
+          placeI(mm, x, z, hash2(bc * 3.3, br * 7.1) * Math.PI * 2, msc, { sy: msy });
+          for (const [ox, oz] of [[-9.5, -9.5], [9.5, -9.5], [-9.5, 9.5], [9.5, 9.5]])
+            placeI(M.planter, x + ox, z + oz, 0, 1.2, { cast: false });
+          for (const [ox, oz] of [[-9.5, 0], [9.5, 0], [0, -9.5], [0, 9.5]])
+            placeI(M.pLamp, x + ox, z + oz, 0, 1, { cast: false });
+        } else if ((tx + tz) % 3 === 0) {
+          placeI(M.pBench, x, z, faceRoad, 1, { cast: false });
+        }
+        continue;
       }
       if (zone === 'T') {
         // ダウンタウン: 高層タワーのみ。中心ブロックほど高い (sy = 縦バリエーション)
@@ -1223,7 +1305,7 @@ function buildBlocks() {
           continue;
         }
         const [mk, ms] = pickFrom(shopPool, tx, tz);
-        const rot = ms === 8 ? faceRoad + Math.PI : faceRoad;
+        const rot = (ms === 8 || mk === 'kcRest' || mk === 'kcLoja') ? faceRoad + Math.PI : faceRoad; // v16: kc 店舗は scale 変更後も従来の向きを保つ
         placeI(M[mk], x, z, rot, ms, { sy: 0.85 + hash2(tx * 4.9, tz * 8.3) * 0.3 });
         const fx = x + dx * 4.4, fz = z + dz * 4.4;
         const fh = hash2(tx * 7.7, tz * 3.9);
@@ -1275,7 +1357,7 @@ function buildBlocks() {
         }
         const [mk, ms] = pickFrom(commercialPool, tx, tz);
         // Kenney buildings: native front is -Z; town buildings: front is +Z
-        const rot = ms === 8 ? faceRoad + Math.PI : faceRoad;
+        const rot = (ms === 8 || mk === 'kcMisto') ? faceRoad + Math.PI : faceRoad; // v16: kcMisto も従来の向きを保つ
         placeI(M[mk], x, z, rot, ms);
         // small props in front of the shopfront
         const fx = x + dx * 4.4, fz = z + dz * 4.4;
@@ -1285,7 +1367,7 @@ function buildBlocks() {
         else if (fh < 0.38) placeI(M.trashBin, fx, fz, faceRoad, 1, { cast: false });
       } else if (zone === 'R') {
         const frontage = isRoadT(tx - 1) || isRoadT(tx + 1) || isRoadT(tz - 1) || isRoadT(tz + 1) ||
-          tx === -16 || tx === 16 || tz === -16 || tz === 16;
+          tx === TILE_MIN || tx === TILE_MAX || tz === TILE_MIN || tz === TILE_MAX;
         if (frontage) {
           const hx = x - dx * 0.8, hz = z - dz * 0.8; // house sits back from the road
           const [hk, hs] = pickFrom(housePool, tx, tz);
@@ -1296,7 +1378,7 @@ function buildBlocks() {
           // (skip any that would land on a road tile or outside the map)
           const fenceOK = (fx, fz) => {
             const ftx = Math.round(fx / TILE), ftz = Math.round(fz / TILE);
-            return ftx >= -16 && ftx <= 16 && ftz >= -16 && ftz <= 16 && !isRoadT(ftx) && !isRoadT(ftz);
+            return ftx >= TILE_MIN && ftx <= TILE_MAX && ftz >= TILE_MIN && ftz <= TILE_MAX && !isRoadT(ftx) && !isRoadT(ftz);
           };
           if (dz !== 0) {
             if (fenceOK(hx - 4.4, hz)) placeI(M.fence, hx - 4.4, hz, Math.PI / 2, TILE, { cast: false });
@@ -1355,7 +1437,7 @@ function buildBlocks() {
 }
 
 /* ----- park blocks: local u,v in [-12,12] (3-tile block = 24m) ----- */
-const PARK_BLOCKS = [[1, 4], [3, 6]]; // [bc, br] — ZONES の 'P' と一致させる
+const PARK_BLOCKS = [[2, 5], [4, 7]]; // [bc, br] — ZONES の 'P' と一致させる (v16: 添字 +1/+1。タイル範囲は従来と同一)
 const parkCenter = (bc, br) => {
   const [tx0, tx1] = BLOCKS[bc], [tz0, tz1] = BLOCKS[br];
   return [(tx0 + tx1) / 2 * TILE, (tz0 + tz1) / 2 * TILE];
@@ -1371,7 +1453,7 @@ function buildPark(bc, br) {
     P(M.pathTile, 10.9, t, 0, 1, { cast: false, y: 0.02 });
   }
   // v6 追加7: 非グリッド要素 (交通グリッドと干渉しない公園内に設計)
-  if (bc === 3 && br === 6) {
+  if (bc === 4 && br === 7) {
     // 公園2: バンドスタンドを中心とする円形ロータリー広場。
     // リング園路 (14枚) + 斜め4方向の放射路で円形プラザを構成する
     for (let k = 0; k < 14; k++) {
@@ -1384,7 +1466,7 @@ function buildPark(bc, br) {
       }
     }
   }
-  if (bc === 1 && br === 4) {
+  if (bc === 2 && br === 5) {
     // 公園1: バンドスタンドから南東入口へ抜ける斜めプロムナード (45°)。
     // 園路タイルを45°に回して帯状に敷き、碁盤の目を崩す
     for (const [u, v] of [[1.5, 3], [3.5, 5], [5.5, 7], [7.5, 9], [9.3, 10.7]]) {
@@ -1465,7 +1547,7 @@ function buildPark(bc, br) {
 /* ----- street props along sidewalks, shelters, corners ----- */
 function buildStreetProps() {
   const SW = 3.82; // sidewalk prop offset from road centre
-  for (let tx = -16; tx <= 16; tx++) for (let tz = -16; tz <= 16; tz++) {
+  for (let tx = TILE_MIN; tx <= TILE_MAX; tx++) for (let tz = TILE_MIN; tz <= TILE_MAX; tz++) {
     const vRoad = isRoadT(tx) && !isRoadT(tz), hRoad = isRoadT(tz) && !isRoadT(tx);
     if (!vRoad && !hRoad) continue;
     const nearCross = isRoadT(tz - 1) || isRoadT(tz + 1) || isRoadT(tx - 1) || isRoadT(tx + 1);
@@ -1559,12 +1641,12 @@ function buildStreetProps() {
 
 /* ----- street lights + traffic lights ----- */
 function buildLights() {
-  for (const X of ROAD_XS) for (let z = -124; z <= 124; z += 16) {
+  for (const X of ROAD_XS) for (let z = -164; z <= 164; z += 16) {
     if (ROAD_ZS.some(nz => Math.abs(z - nz) < 9)) continue;
     const side = (Math.round(z / 16) % 2 === 0) ? -1 : 1;
     placeI(M.lightSq, X + side * 3.6, z, side < 0 ? -Math.PI / 2 : Math.PI / 2, TILE, { cast: false });
   }
-  for (const Z of ROAD_ZS) for (let x = -124; x <= 124; x += 16) {
+  for (const Z of ROAD_ZS) for (let x = -164; x <= 164; x += 16) {
     if (ROAD_XS.some(nx => Math.abs(x - nx) < 9)) continue;
     const side = (Math.round(x / 16) % 2 === 0) ? -1 : 1;
     placeI(M.lightCv, x, Z + side * 3.6, side < 0 ? Math.PI : 0, TILE, { cast: false });
@@ -1654,14 +1736,14 @@ function buildParked() {
   const carModels = [M.sedan, M.taxi, M.suv, M.van, M.hatch, M.police, M.delivery];
   let ci = 0;
   const park = (x, z, rotY) => placeI(carModels[ci++ % carModels.length], x, z, rotY, 1.45, { cast: true });
-  for (const X of ROAD_XS) for (let z = -122; z <= 122; z += 15) {
+  for (const X of ROAD_XS) for (let z = -162; z <= 162; z += 15) {
     if (ROAD_ZS.some(nz => Math.abs(z - nz) < 8)) continue;
     const h = hash2(X * 1.3, z * 2.9);
     if (h < 0.42) continue;
     const side = h > 0.71 ? 1 : -1;
     park(X + side * 2.8, z, side < 0 ? Math.PI : 0); // v6: 沿道 jitter を廃し等間隔に整列
   }
-  for (const Z of ROAD_ZS) for (let x = -122; x <= 122; x += 15) {
+  for (const Z of ROAD_ZS) for (let x = -162; x <= 162; x += 15) {
     if (ROAD_XS.some(nx => Math.abs(x - nx) < 8)) continue;
     const h = hash2(x * 2.9, Z * 1.3);
     if (h < 0.42) continue;
@@ -1917,12 +1999,17 @@ const PEOPLE = [
   { path: 'assets/people/kq-oldwoman.glb', clip: 'andar', phi: 0, scale: 1.08 },
   { path: 'assets/people/kq-beard.glb', clip: 'andar', phi: 0, scale: 0.93 },
   { path: 'assets/people/kq-worker.glb', clip: 'andar', phi: 0, scale: 1.0 },
+  // v16: 種ごとに1回パース+clone 化したため、種類の追加が安くなった。
+  // 未使用在庫の Kayque crowd (CC0) から marshal を追加。なお pink2 /
+  // suit2 / scarf と名付けた在庫は既存の woman-pink / suit / oldwoman と
+  // バイト単位で同一だったため採用しない (重複アセットを持たない)
+  { path: 'assets/people/kq-marshal.glb', clip: 'andar', phi: 0, scale: 1.0 },
 ];
 const walkers = [];
 function blockRing(bc, br) {
   const [tx0, tx1] = BLOCKS[bc], [tz0, tz1] = BLOCKS[br];
-  const x0 = Math.max(tx0 * TILE - 4.7, -133), x1 = Math.min(tx1 * TILE + 4.7, 133);
-  const z0 = Math.max(tz0 * TILE - 4.7, -133), z1 = Math.min(tz1 * TILE + 4.7, 133);
+  const x0 = Math.max(tx0 * TILE - 4.7, -173), x1 = Math.min(tx1 * TILE + 4.7, 173);
+  const z0 = Math.max(tz0 * TILE - 4.7, -173), z1 = Math.min(tz1 * TILE + 4.7, 173);
   return [[x0, z0], [x1, z0], [x1, z1], [x0, z1]];
 }
 // v15.1 (項目6): 移動体 (人・動物) のテクスチャも自転車と同じ条件
@@ -1944,84 +2031,153 @@ function smoothGltfTextures(root) {
     });
   });
 }
+/* ---------- v16: スキン付きモデルの clone (種ごとに1回パース) ----------
+ * 従来は歩行者・動物の個体ごとに GLB をパースし直しており (歩行者64回
+ * +動物46回)、パース回数がロード時間の主因の1つだった (監査 L-高1)。
+ * 種ごとに1回だけパースし、個体はこの clone で複製する。ジオメトリと
+ * マテリアルは共有し、骨 (Skeleton) だけ個体ごとに作り直すことで、
+ * 個体ごとに独立したアニメーション再生ができる */
+function cloneSkinned(source) {
+  const clone = source.clone(true);
+  const srcNodes = [], clnNodes = [];
+  source.traverse(o => srcNodes.push(o));
+  clone.traverse(o => clnNodes.push(o));
+  const nodeMap = new Map();
+  srcNodes.forEach((n, i) => nodeMap.set(n, clnNodes[i]));
+  const srcSM = srcNodes.filter(o => o.isSkinnedMesh);
+  const clnSM = clnNodes.filter(o => o.isSkinnedMesh);
+  for (let i = 0; i < srcSM.length && i < clnSM.length; i++) {
+    const src = srcSM[i], sm = clnSM[i];
+    if (!src.skeleton) continue;
+    const bones = src.skeleton.bones.map(b => nodeMap.get(b) || b);
+    sm.skeleton = new THREE.Skeleton(bones, src.skeleton.boneInverses);
+    sm.bindMatrix.copy(src.bindMatrix);
+    sm.bindMatrixInverse.copy(src.bindMatrixInverse);
+  }
+  return clone;
+}
 async function buildWalkers() {
   // [personIdx, corners, dir(1=cw order / -1=reverse), speed, phase]
   const jobs = [
-    [0, blockRing(4, 4), 1, 1.35, 0.0],    // downtown
-    [1, blockRing(3, 3), -1, 1.5, 0.3],    // downtown
-    [2, blockRing(1, 4), 1, 1.3, 0.5],     // around park 1
-    [7, blockRing(6, 3), -1, 1.45, 0.1],   // shopping
-    [4, blockRing(5, 0), 1, 0.95, 0.6],    // shopping north
-    [8, blockRing(7, 4), -1, 1.6, 0.2],    // market
+    [0, blockRing(5, 5), 1, 1.35, 0.0],    // downtown
+    [1, blockRing(4, 4), -1, 1.5, 0.3],    // downtown
+    [2, blockRing(2, 5), 1, 1.3, 0.5],     // around park 1
+    [7, blockRing(7, 4), -1, 1.45, 0.1],   // shopping
+    [4, blockRing(6, 1), 1, 0.95, 0.6],    // shopping north
+    [8, blockRing(8, 5), -1, 1.6, 0.2],    // market
     [6, [[-106.2, -10.2], [-85.8, -10.2], [-85.8, 10.2], [-106.2, 10.2]], 1, 1.7, 0.0], // park 1 inner loop
-    [1, blockRing(2, 6), -1, 1.4, 0.45],   // residential SW
-    [5, blockRing(0, 1), 1, 1.5, 0.7],     // residential NW
-    [9, blockRing(8, 2), -1, 1.35, 0.15],  // east edge
-    [0, blockRing(3, 6), 1, 1.25, 0.35],   // around park 2
+    [1, blockRing(3, 7), -1, 1.4, 0.45],   // residential SW
+    [5, blockRing(1, 2), 1, 1.5, 0.7],     // residential NW
+    [9, blockRing(9, 3), -1, 1.35, 0.15],  // east edge
+    [0, blockRing(4, 7), 1, 1.25, 0.35],   // around park 2
     [6, [[-42.2, 53.8], [-21.8, 53.8], [-21.8, 74.2], [-42.2, 74.2]], -1, 1.55, 0.2], // park 2 inner loop (kid)
-    [10, blockRing(6, 5), 1, 1.45, 0.55],  // market south
-    [4, blockRing(2, 2), -1, 1.3, 0.8],    // commercial NW
-    [11, blockRing(7, 7), 1, 1.5, 0.25],   // industrial edge
-    [1, blockRing(4, 7), -1, 1.4, 0.65],   // south central
-    [12, blockRing(0, 5), 1, 1.35, 0.9],   // residential W
-    [0, blockRing(5, 2), -1, 1.5, 0.05],   // downtown fringe
+    [10, blockRing(7, 6), 1, 1.45, 0.55],  // market south
+    [4, blockRing(3, 3), -1, 1.3, 0.8],    // commercial NW
+    [11, blockRing(8, 8), 1, 1.5, 0.25],   // industrial edge
+    [1, blockRing(5, 8), -1, 1.4, 0.65],   // south central
+    [12, blockRing(1, 6), 1, 1.35, 0.9],   // residential W
+    [0, blockRing(6, 3), -1, 1.5, 0.05],   // downtown fringe
     // v6: 賑わい追加 (18→38体)。既存ルートと重ならない区画・位相で増員
-    [3, blockRing(5, 5), 1, 1.4, 0.15],    // market east
-    [5, blockRing(1, 1), -1, 1.45, 0.5],   // NW residential
-    [9, blockRing(7, 1), 1, 1.3, 0.75],    // NE commercial
-    [2, blockRing(2, 4), -1, 1.5, 0.05],   // park 1 south
-    [11, blockRing(6, 6), 1, 1.35, 0.4],   // SE shopping
-    [7, blockRing(0, 3), -1, 1.55, 0.6],   // W commercial
-    [4, blockRing(8, 5), 1, 1.25, 0.3],    // E market
-    [10, blockRing(3, 1), -1, 1.4, 0.85],  // N downtown fringe
-    [6, blockRing(5, 7), 1, 1.5, 0.2],     // S industrial edge
-    [1, blockRing(1, 6), -1, 1.35, 0.55],  // park 2 west
-    [8, blockRing(7, 3), 1, 1.45, 0.1],    // E downtown
-    [12, blockRing(4, 1), -1, 1.3, 0.45],  // N central
-    [3, blockRing(6, 1), 1, 1.5, 0.7],     // NE
-    [5, blockRing(2, 7), -1, 1.4, 0.25],   // S residential
-    [9, blockRing(8, 7), 1, 1.35, 0.9],    // SE corner
-    [0, blockRing(0, 7), -1, 1.45, 0.35],  // SW corner
-    [7, blockRing(3, 4), 1, 1.3, 0.65],    // park 1 east
-    [11, blockRing(5, 4), -1, 1.5, 0.5],   // market west
-    [2, blockRing(7, 5), 1, 1.4, 0.8],     // E market south
-    [6, blockRing(4, 5), -1, 1.35, 0.28],  // center south
+    [3, blockRing(6, 6), 1, 1.4, 0.15],    // market east
+    [5, blockRing(2, 2), -1, 1.45, 0.5],   // NW residential
+    [9, blockRing(8, 2), 1, 1.3, 0.75],    // NE commercial
+    [2, blockRing(3, 5), -1, 1.5, 0.05],   // park 1 south
+    [11, blockRing(7, 7), 1, 1.35, 0.4],   // SE shopping
+    [7, blockRing(1, 4), -1, 1.55, 0.6],   // W commercial
+    [4, blockRing(9, 6), 1, 1.25, 0.3],    // E market
+    [10, blockRing(4, 2), -1, 1.4, 0.85],  // N downtown fringe
+    [6, blockRing(6, 8), 1, 1.5, 0.2],     // S industrial edge
+    [1, blockRing(2, 7), -1, 1.35, 0.55],  // park 2 west
+    [8, blockRing(8, 4), 1, 1.45, 0.1],    // E downtown
+    [12, blockRing(5, 2), -1, 1.3, 0.45],  // N central
+    [3, blockRing(7, 2), 1, 1.5, 0.7],     // NE
+    [5, blockRing(3, 8), -1, 1.4, 0.25],   // S residential
+    [9, blockRing(9, 8), 1, 1.35, 0.9],    // SE corner
+    [0, blockRing(1, 8), -1, 1.45, 0.35],  // SW corner
+    [7, blockRing(4, 5), 1, 1.3, 0.65],    // park 1 east
+    [11, blockRing(6, 5), -1, 1.5, 0.5],   // market west
+    [2, blockRing(8, 6), 1, 1.4, 0.8],     // E market south
+    [6, blockRing(5, 6), -1, 1.35, 0.28],  // center south
     // v11: 増員 (38→64体)。未使用の区画リングへ広く分布させ、賑わいの
     // 偏りをなくす。増量根拠と負荷計測は v11 レポート参照
-    [3, blockRing(2, 0), 1, 1.4, 0.2],     // NW commercial
-    [5, blockRing(3, 0), -1, 1.5, 0.55],   // N commercial
-    [9, blockRing(6, 0), 1, 1.3, 0.8],     // NE commercial
-    [11, blockRing(2, 1), -1, 1.45, 0.35], // NW commercial 2
-    [7, blockRing(0, 2), 1, 1.35, 0.6],    // W commercial
-    [12, blockRing(1, 2), -1, 1.5, 0.1],   // W commercial 2
-    [4, blockRing(7, 2), 1, 1.25, 0.45],   // police block
-    [10, blockRing(6, 2), -1, 1.4, 0.7],   // E commercial
-    [2, blockRing(1, 3), 1, 1.55, 0.25],   // W residential/commercial
-    [8, blockRing(2, 3), -1, 1.35, 0.5],   // downtown W
-    [0, blockRing(5, 3), 1, 1.45, 0.85],   // downtown E
-    [6, blockRing(4, 2), -1, 1.3, 0.15],   // downtown N
-    [1, blockRing(4, 3), 1, 1.5, 0.4],     // center
-    [9, blockRing(3, 2), -1, 1.4, 0.65],   // downtown NW
-    [7, blockRing(3, 5), 1, 1.35, 0.3],    // shopping S
-    [3, blockRing(2, 5), -1, 1.45, 0.75],  // center W commercial
-    [5, blockRing(1, 5), 1, 1.25, 0.05],   // W residential
-    [11, blockRing(0, 4), -1, 1.4, 0.5],   // park 1 west residential
-    [12, blockRing(0, 6), 1, 1.3, 0.2],    // SW residential
-    [4, blockRing(5, 6), -1, 1.5, 0.6],    // S commercial
-    [10, blockRing(4, 6), 1, 1.35, 0.85],  // S residential
-    [2, blockRing(8, 3), -1, 1.45, 0.35],  // E residential
-    [8, blockRing(8, 1), 1, 1.25, 0.7],    // NE residential
-    [0, blockRing(7, 0), -1, 1.4, 0.15],   // NE edge residential
-    [6, blockRing(2, 8), 1, 1.5, 0.45],    // S commercial edge
-    [1, blockRing(5, 8), -1, 1.35, 0.9],   // S commercial edge 2
+    [3, blockRing(3, 1), 1, 1.4, 0.2],     // NW commercial
+    [5, blockRing(4, 1), -1, 1.5, 0.55],   // N commercial
+    [9, blockRing(7, 1), 1, 1.3, 0.8],     // NE commercial
+    [11, blockRing(3, 2), -1, 1.45, 0.35], // NW commercial 2
+    [7, blockRing(1, 3), 1, 1.35, 0.6],    // W commercial
+    [12, blockRing(2, 3), -1, 1.5, 0.1],   // W commercial 2
+    [4, blockRing(8, 3), 1, 1.25, 0.45],   // police block
+    [10, blockRing(7, 3), -1, 1.4, 0.7],   // E commercial
+    [2, blockRing(2, 4), 1, 1.55, 0.25],   // W residential/commercial
+    [8, blockRing(3, 4), -1, 1.35, 0.5],   // downtown W
+    [0, blockRing(6, 4), 1, 1.45, 0.85],   // downtown E
+    [6, blockRing(5, 3), -1, 1.3, 0.15],   // downtown N
+    [1, blockRing(5, 4), 1, 1.5, 0.4],     // center
+    [9, blockRing(4, 3), -1, 1.4, 0.65],   // downtown NW
+    [7, blockRing(4, 6), 1, 1.35, 0.3],    // shopping S
+    [3, blockRing(3, 6), -1, 1.45, 0.75],  // center W commercial
+    [5, blockRing(2, 6), 1, 1.25, 0.05],   // W residential
+    [11, blockRing(1, 5), -1, 1.4, 0.5],   // park 1 west residential
+    [12, blockRing(1, 7), 1, 1.3, 0.2],    // SW residential
+    [4, blockRing(6, 7), -1, 1.5, 0.6],    // S commercial
+    [10, blockRing(5, 7), 1, 1.35, 0.85],  // S residential
+    [2, blockRing(9, 4), -1, 1.45, 0.35],  // E residential
+    [8, blockRing(9, 2), 1, 1.25, 0.7],    // NE residential
+    [0, blockRing(8, 1), -1, 1.4, 0.15],   // NE edge residential
+    [6, blockRing(3, 9), 1, 1.5, 0.45],    // S commercial edge
+    [1, blockRing(6, 9), -1, 1.35, 0.9],   // S commercial edge 2
+    // v16: 増員 (64→100体)。拡張した外周リングの区画へ歩行を広げ、
+    // 新種 (index 13〜16) も混ぜる。静止ポーズは入れず全員が歩行
+    [8, blockRing(1, 0), 1, 1.4, 0.1],    // N edge commercial
+    [7, blockRing(3, 0), -1, 1.3, 0.5],   // N edge
+    [10, blockRing(7, 0), 1, 1.45, 0.3],   // N edge east
+    [13, blockRing(9, 1), -1, 1.35, 0.7],  // NE outer residential
+    [8, blockRing(10, 2), 1, 1.5, 0.2],   // E edge
+    [2, blockRing(10, 3), -1, 1.3, 0.6],   // E edge 2
+    [7, blockRing(10, 7), 1, 1.4, 0.4],   // E industrial edge
+    [5, blockRing(10, 9), -1, 1.35, 0.85], // SE outer
+    [10, blockRing(8, 10), 1, 1.45, 0.15], // S edge industrial
+    [13, blockRing(6, 10), -1, 1.3, 0.55], // S edge
+    [0, blockRing(2, 10), 1, 1.5, 0.35],   // S edge west
+    [8, blockRing(0, 9), -1, 1.35, 0.75], // SW outer
+    [3, blockRing(0, 7), 1, 1.4, 0.25],    // W outer
+    [7, blockRing(0, 4), -1, 1.3, 0.6],   // W outer 2
+    [10, blockRing(0, 2), 1, 1.45, 0.45],  // NW outer
+    [13, blockRing(1, 8), -1, 1.35, 0.9],  // SW residential outer
+    [7, blockRing(9, 5), 1, 1.5, 0.05],    // E market outer
+    [8, blockRing(5, 0), -1, 1.4, 0.65],  // N solo tower south
+    [9, blockRing(4, 1), 1, 1.3, 0.2],     // N downtown fringe 2
+    [7, blockRing(6, 9), -1, 1.45, 0.5],  // S commercial 3
+    [10, blockRing(3, 9), 1, 1.35, 0.3],   // S residential outer
+    [13, blockRing(9, 8), -1, 1.5, 0.7],   // SE industrial outer
+    [1, blockRing(8, 6), 1, 1.4, 0.12],    // market SE outer
+    [8, blockRing(2, 2), -1, 1.3, 0.48],  // NW commercial 3
+    [4, blockRing(8, 8), 1, 1.35, 0.22],   // SE
+    [10, blockRing(1, 5), -1, 1.45, 0.58], // park 1 west outer
+    [13, blockRing(5, 6), 1, 1.3, 0.33],   // cinema block
+    [6, blockRing(3, 7), -1, 1.55, 0.18],  // school block
+    [8, blockRing(7, 3), 1, 1.4, 0.77],   // police block 2
+    [2, blockRing(4, 5), -1, 1.5, 0.42],   // center 2
+    [7, blockRing(6, 4), 1, 1.35, 0.62],  // downtown S 2
+    [10, blockRing(5, 3), -1, 1.3, 0.27],  // downtown N 2
+    [13, blockRing(4, 4), 1, 1.45, 0.52],  // downtown center 2
+    [8, blockRing(7, 6), -1, 1.4, 0.88],   // market S 2
+    [8, blockRing(2, 6), 1, 1.35, 0.06],  // hospital block
+    [10, blockRing(9, 4), -1, 1.5, 0.38],  // E residential outer
   ];
+  // v16: 種ごとに1回だけパースし、個体は cloneSkinned で複製する
+  const parsedPeople = new Map();
+  for (const spec of PEOPLE) {
+    const g = await loadGltf(spec.path);
+    smoothGltfTextures(g.scene); // v15.1 (項目6): 人も NEAREST 系 (細い手足)
+    parsedPeople.set(spec.path, g);
+  }
   let walkersDone = 0; // v13: ロード進捗 (歩行者 = 78〜88%)
   for (const [pi, corners, dir, speed, phase] of jobs) {
     const spec = PEOPLE[pi];
-    const gltf = await loadGltf(spec.path);
-    smoothGltfTextures(gltf.scene); // v15.1 (項目6): 人も NEAREST 系 (細い手足)
+    const gltf = parsedPeople.get(spec.path);
     walkersDone++; setLoadProgress(0.78 + 0.10 * walkersDone / jobs.length);
-    const o = gltf.scene;
+    const o = cloneSkinned(gltf.scene);
     o.scale.setScalar(spec.scale);
     o.traverse(n => { if (n.isMesh) { n.castShadow = true; } });
     scene.add(o);
@@ -2062,7 +2218,7 @@ function respawnWalker(w) {
   w.dead = false; w.swallowing = false;
   if (w.action) w.action.paused = false; // 落下中に止めた歩行アニメを再開
   // v4.2: 補充時に edible の state を idle へ戻す（監査 H1、車と同じバグ）
-  if (w.edible) { w.edible.state = 'idle'; w.edible.t = 0; }
+  if (w.edible) { w.edible.state = 'idle'; w.edible.t = 0; clearFallFlags(w.edible); } // v16 (F-中8)
 }
 /* ---------- v15.1 (項目4): 移動体の軽量回避 ----------
  * 監査 (修正前 120 秒サンプリング) で、歩行者・動物・車が静止物の
@@ -2256,15 +2412,23 @@ window.__obbsAt = (x, z) => {
 const ANIMALS = [
   // v6: 賑わい追加で増員 (合計 19→30体)
   // v11: 増員 (合計 30→46体)。公園2か所への交互配置は従来どおり
-  { path: 'assets/animals/corgi.glb', h: 0.55, speed: 1.15, size: 0.8, count: 5 },
-  { path: 'assets/animals/chihuahua.glb', h: 0.35, speed: 1.3, size: 0.55, count: 4 },
-  { path: 'assets/animals/fox.glb', h: 0.6, speed: 1.5, size: 0.85, count: 4 },
-  { path: 'assets/animals/duck.glb', h: 0.4, speed: 0.55, size: 0.5, count: 6 },
-  { path: 'assets/animals/pigeon.glb', h: 0.3, speed: 0.7, size: 0.4, count: 9 },
-  { path: 'assets/animals/chick.glb', h: 0.25, speed: 0.6, size: 0.35, count: 7 },
+  // v16: 増員 (46→66体) + 新種4種 (Gobkit CC0: ディンゴ/リス/ノウサギ/
+  // ガチョウ)。種ごとに1回パース+clone 化したため増員してもパース
+  // 回数は増えない。数は「余裕を持った」範囲に留める (2026-12-24 方針)
+  { path: 'assets/animals/corgi.glb', h: 0.55, speed: 1.15, size: 0.8, count: 6 },
+  { path: 'assets/animals/chihuahua.glb', h: 0.35, speed: 1.3, size: 0.55, count: 5 },
+  { path: 'assets/animals/fox.glb', h: 0.6, speed: 1.5, size: 0.85, count: 5 },
+  { path: 'assets/animals/duck.glb', h: 0.4, speed: 0.55, size: 0.5, count: 8 },
+  { path: 'assets/animals/pigeon.glb', h: 0.3, speed: 0.7, size: 0.4, count: 12 },
+  { path: 'assets/animals/chick.glb', h: 0.25, speed: 0.6, size: 0.35, count: 9 },
   // v6: Kenney Cube Pets (CC0、walk/idle アニメ付き)。猫は前回入れられなかった動物
   { path: 'assets/animals/cat.glb', h: 0.5, speed: 0.95, size: 0.55, count: 6 },
   { path: 'assets/animals/dog.glb', h: 0.62, speed: 1.1, size: 0.75, count: 5 },
+  // v16 新種 (Gobkit、CC0、walk/idle アニメ付き)
+  { path: 'assets/animals/dingo.glb', h: 0.62, speed: 1.6, size: 0.8, count: 2 },
+  { path: 'assets/animals/squirrel.glb', h: 0.28, speed: 2.2, size: 0.3, count: 3 },
+  { path: 'assets/animals/hare.glb', h: 0.45, speed: 2.0, size: 0.5, count: 2 },
+  { path: 'assets/animals/goose.glb', h: 0.55, speed: 0.8, size: 0.55, count: 3 },
 ];
 const ANIMAL_PHI = 0; // Gobkit 動物の前方オフセット (検証で必要なら調整)
 const animals = [];
@@ -2292,11 +2456,12 @@ async function buildAnimals() {
   let animalsDone = 0;
   for (const spec of ANIMALS) {
     const count = spec.count || ((spec.path.includes('pigeon') || spec.path.includes('chick')) ? 3 : 2);
+    // v16: 種ごとに1回だけパースし、個体は cloneSkinned で複製する
+    const gltf = await loadGltf(spec.path);
+    smoothGltfTextures(gltf.scene); // v15.1 (項目6): 小さい動物の縮小表示対策 (主に異方性)
     for (let n = 0; n < count; n++, ai++) {
-      const gltf = await loadGltf(spec.path);
-      smoothGltfTextures(gltf.scene); // v15.1 (項目6): 小さい動物の縮小表示対策 (主に異方性)
       animalsDone++; setLoadProgress(0.88 + 0.09 * animalsDone / Math.max(1, animalsTotal));
-      const o = gltf.scene;
+      const o = cloneSkinned(gltf.scene);
       const mixer = new THREE.AnimationMixer(o);
       const walkClip = gltf.animations.find(a => /walk/i.test(a.name)) || gltf.animations[0];
       const idleClip = gltf.animations.find(a => /idle/i.test(a.name));
@@ -2341,7 +2506,7 @@ function respawnAnimal(a) {
   a.dead = false; a.swallowing = false; a.pauseT = 0; a.mode = 'walk';
   if (a.walkAct) a.walkAct.paused = false;
   if (a.idleAct) a.idleAct.paused = false;
-  if (a.edible) { a.edible.state = 'idle'; a.edible.t = 0; }
+  if (a.edible) { a.edible.state = 'idle'; a.edible.t = 0; clearFallFlags(a.edible); } // v16 (F-中8)
 }
 function updateAnimals(dt) {
   for (const a of animals) {
@@ -2397,6 +2562,7 @@ window.__animalDebug = () => animals.map(a => ({
 // 増分の目安（従来比）: 小物(0.7m) +0.037 (約2/5) / 車(2.2m) +0.58 (約1/4) /
 // 家(6.8m) +8.7 (約2/11) / ビル(12.8m) +40 (約1/7)。
 // シード固定の貪欲計測（従来 → 本調整）: 車 3→12 / 家 52→101 / ビル 62→227 / 最大 80→361。
+// v16 (監査 D-低1): その後の調整で現在の EAT_C は 0.46 (下の実値が正)。
 const HOLE_D0 = 1.6, HOLE_DMAX = 26, EAT_C = 0.46, EAT_P = 2.4;
 const holeState = {
   // スポーンは交差点の中心（四方向とも開けていて、起動直後から穴が主役として見える場所）
@@ -2449,8 +2615,10 @@ function groundYAt(x, z) {
 function holeCutYAt(x, z, r) {
   let m = groundYAt(x, z);
   const R = Math.max(r, 0.8) * 0.97;
-  for (let i = 0; i < 8; i++) {
-    const a = i / 8 * Math.PI * 2;
+  // v16 (監査 V-中2): リムのサンプルを 8 点から 16 点へ増やす。8 点では
+  // 盛り土の角を踏み外し、カット面の高さが低く出る場合があった
+  for (let i = 0; i < 16; i++) {
+    const a = i / 16 * Math.PI * 2;
     const v = groundYAt(x + Math.cos(a) * R, z + Math.sin(a) * R);
     if (v > m) m = v;
   }
@@ -2569,12 +2737,14 @@ function segHitsBox(ox, oy, oz, dx, dy, dz, ex, ey, ez) {
   return t1 > 0.02 && t0 < 0.97;
 }
 let xrayOccluder = null; // v14 検証用: 遮蔽と判定した建物
+let _occluders = null; // v16 (監査 P-中3): 遮蔽候補 (建物・住宅の obj) を事前に絞る
 function holeOccluded() {
   xrayOccluder = null;
+  if (!_occluders) _occluders = edibles.filter(e => e.type === 'obj' && (e.kind === 'building' || e.kind === 'house') && e.height >= 1.5);
   const hx = holeState.pos.x, hz = holeState.pos.z;
   const cx = camera.position.x, cy = camera.position.y, cz = camera.position.z;
   const tx = hx - cx, ty = (holeGroundY + 0.3) - cy, tz = hz - cz;
-  for (const e of edibles) {
+  for (const e of _occluders) {
     if (e.type !== 'obj' || e.toppled) continue;
     if (e.state === 'gone' || e.state === 'swallowing' || e.state === 'toppling') continue;
     if ((e.kind !== 'building' && e.kind !== 'house') || e.height < 1.5) continue;
@@ -2711,14 +2881,16 @@ function sfxBuildContext() {
   return true;
 }
 async function hardInitAudio(opts = {}) {
-  if (sfxHardInitBusy) return; // capture 復旧とボタン側の二重起動を防ぐ
+  if (sfxHardInitBusy) return false; // capture 復旧とボタン側の二重起動を防ぐ
   sfxHardInitBusy = true;
+  let builtOk = false;
   sfxGraceUntil = performance.now() + 300; // 生成直後の状態遷移も抑止対象に含める
   try {
     const old = AC;
     AC = null; sfxMaster = null;
     if (old) { try { await old.close(); } catch (_) { /* 閉じられなくても作り直す */ } }
-    if (!sfxBuildContext()) return;
+    if (!sfxBuildContext()) return false;
+    builtOk = true;
     sfxHardInits++;
     needsAudioRecovery = false;
     // v15.1 (項目2): 間引きタイムスタンプをリセットする (時計基準は
@@ -2752,6 +2924,7 @@ async function hardInitAudio(opts = {}) {
     } catch (_) { /* 失敗しても次の操作で再試行される */ }
   } catch (_) { /* 音が出なくてもゲームは続行 */ }
   finally { sfxHardInitBusy = false; }
+  return builtOk;
 }
 let sfxConfirmPlayed = 0;
 function sfxUnlock() {
@@ -2770,7 +2943,10 @@ function sfxUnlock() {
     else tryResumeOnly(); // 復帰時は resume のみ。フラグは消さない
   });
   addEventListener('pagehide', markLeave);
-  addEventListener('blur', markLeave);
+  // v16 (監査 A-中2): blur では復旧フラグを立てない。GRAVITY アプリ内
+  // UI の操作でも blur が発火し得て、通常プレイ中にフラグが立ったまま
+  // 次のタッチがハード初期化 (一瞬の無音) に化ける経路があった。
+  // 離脱の検出は visibilitychange / pagehide に任せる
   addEventListener('pageshow', tryResumeOnly);
   addEventListener('focus', tryResumeOnly);
   // v15 (項目5): 復旧は設計書 6.2 の 2 段構え (capture: ゲーム入力より先)
@@ -2780,9 +2956,14 @@ function sfxUnlock() {
   // 1 段目: ハード初期化を実行し、2 段目のダメ押しを予約する
   const recoverStage1 = e => {
     if (isVolumeBtn(e) || !needsAudioRecovery) return;
-    hardInitAudio();
+    // v16 (監査 A-中1): ハード初期化が実行中 (busy) の間はフラグを
+    // 消費しない。旧実装は busy で no-op の初期化でもフラグを落とし、
+    // 状態遷移が生成直後の猶予に隠れて復旧が最大で数秒遅れた
+    if (sfxHardInitBusy) return;
     needsAudioRecovery = false; // 消費を同期的に確定 (多重起動防止)
     pendingTouchendUnlock = true;
+    // 初期化に失敗したらフラグを立て直し、次の操作でやり直せるようにする
+    hardInitAudio().then(ok => { if (!ok) needsAudioRecovery = true; });
   };
   addEventListener('touchstart', recoverStage1, { capture: true, passive: true });
   addEventListener('mousedown', recoverStage1, true);
@@ -2804,6 +2985,25 @@ function sfxUnlock() {
   };
   addEventListener('touchend', recoverStage2, true);
   addEventListener('click', recoverStage2, true);
+  addEventListener('pointerup', recoverStage2, true);
+  // v16 (監査 A-高1): ジョイスティックのドラッグ中 (指を離さない間) は
+  // touchend/click が来ず、2 段目が永遠に発火しなかった。ドラッグ中の
+  // pointermove でも (間引いて) ダメ押しを試みる。ここでは予約を
+  // 消費せず、離した瞬間の本処理に委ねる
+  let lastStage2MoveTry = 0;
+  addEventListener('pointermove', e => {
+    if (isVolumeBtn(e) || !pendingTouchendUnlock) return;
+    const now = performance.now();
+    if (now - lastStage2MoveTry < 300) return;
+    lastStage2MoveTry = now;
+    try {
+      if (AC) {
+        if (AC.state !== 'running') AC.resume();
+        const b = AC.createBuffer(1, 1, AC.sampleRate);
+        const src = AC.createBufferSource(); src.buffer = b; src.connect(AC.destination); src.start(0);
+      }
+    } catch (_) { /* 音が出なくてもゲームは続行 */ }
+  }, true);
   // ゾンビ監視: running 表示なのに currentTime が進まない状態を検出する
   setInterval(() => {
     if (!AC || AC.state !== 'running' || document.visibilityState === 'hidden') return;
@@ -2848,6 +3048,8 @@ window.__sfxDebug = () => ({
 // sfxDrop 側で発音数減衰を掛け、最終段はコンプレッサが天井になる。
 // 目標 (マスタ 0.5 込み・単発の到達ピーク): 小物 ≈0.09 / 建物 ≈0.27
 const SUCK_PARAM = {
+  walker:   { vol: 0.21, bodyMix: 0.55, whooshMix: 0.50, fBody: 320, fHi: 1500, fLo: 310 },
+  animal:   { vol: 0.19, bodyMix: 0.50, whooshMix: 0.50, fBody: 350, fHi: 1650, fLo: 330 },
   prop:     { vol: 0.20, bodyMix: 0.55, whooshMix: 0.50, fBody: 340, fHi: 1600, fLo: 320 },
   mid:      { vol: 0.24, bodyMix: 0.65, whooshMix: 0.48, fBody: 290, fHi: 1400, fLo: 300 },
   car:      { vol: 0.28, bodyMix: 0.75, whooshMix: 0.46, fBody: 235, fHi: 1150, fLo: 260 },
@@ -2913,24 +3115,23 @@ function sfxDrop(e) {
     // v15.1 (項目2): 停止中ならまず resume を試みる (設計書 6.1 の
     // getPlayableAudio と同じ型)
     if (AC.state !== 'running') { try { AC.resume(); } catch (_) { } return false; }
-    if (performance.now() < sfxGraceUntil) return false; // v14: 復旧直後の猶予
+    // v16 (原因報告の方針A): 落下音は復旧直後の 300ms 猶予の対象外に
+    // する。猶予は「復旧直後の不安定な窓で鳴らさない」ためのものだが、
+    // 落下音は sinkSoundTry の再試行でも次フレーム以降にずれ込み、
+    // 「落ちたのに無音」の一因になっていた。落下音だけは猶予を
+    // 見ず、鳴らせなければ sinkSounded を立てない再試行に任せる
     // v15.4: 旧スロットル (70ms 間引き) と同時発音上限 (3件) は廃止
     // した。どちらも「落ち切ったのに音が鳴らない」経路だった (市場の
     // 小物を短い間隔で連続して飲むと後発の音が潰れる)。同時発音時の
     // 音量は下の減衰テーブルとコンプレッサで抑える
     sfxLastDropT = sfxNow(); sfxActiveDrops++;
-    const P = SUCK_PARAM[e.kind] || SUCK_PARAM.mid;
-    // 音の長さは実際の落下時間に合わせる
-    let dur;
-    if (e.vertical) {
-      const prof = e.fallProf || FALL_PROFILE.prop;
-      const rem = Math.max(0.2, (e.sinkTotal || 1) - (e.vertSink || 0));
-      const v0 = prof.v0 || 1, g = DROP_G * (prof.gScale || 1);
-      dur = (Math.sqrt(v0 * v0 + 2 * g * rem) - v0) / g;
-    } else {
-      dur = e.dropDur || 0.5;
-    }
-    dur = THREE.MathUtils.clamp(dur, 0.25, 1.9);
+    // v16 (監査 D-中3): 歩行者・動物の edible kind は 'prop' のため、
+    // 従来は walker/animal 専用パラメータに届かなかった。type で引く
+    const P = SUCK_PARAM[e.type === 'walker' ? 'walker' : e.type === 'animal' ? 'animal' : e.kind] || SUCK_PARAM.mid;
+    // v16 (監査 A-中3): 音の長さも FALL_TOTAL (クラス別総時間) から
+    // 決める。旧実装は経路ごとに別式 (縦落ちは自由落下式、B2 は
+    // dropDur) で、見えている沈降時間と音の長さが食い違っていた
+    const dur = THREE.MathUtils.clamp(fallTotalOf(e) * 0.85, 0.22, 2.2);
     // v15 (項目1): 同時発音数に応じた減衰 (重なるほど個別を下げる)
     const att = [1, 0.82, 0.68, 0.58][Math.min(3, sfxActiveDrops)];
     const D = sfxPlaySuck(P, dur, att);
@@ -3046,6 +3247,41 @@ const TIP_DUR = { prop: 0.26, mid: 0.36, car: 0.44, house: 0.68, building: 0.95 
 // v9 のような瞬間移動では「消えた」になる。その中間で「目で追える加速」
 // になる値。初速との合成は startSwallow/updateSwallow 参照
 const DROP_G = 60;
+/* ---------- v16: 落下総時間の単一定義 (監査 F-中3 / F-中7 / A-中3) ----------
+ * v15.4 までは落下時間の出所が経路ごとにバラバラだった (帯1は自由落下
+ * 物理、帯2は重力解、vertTip は高さ比例式、lean は別表、音は自由落下式)
+ * ため、同じ物でも経路で 0.4s〜10.6s と変わり、音の長さも見た目と
+ * 合わなかった。v16 では「クラスごとの総時間」をここ1箇所で定義し、
+ * 全経路・全フェーズ・音の長さがこの値を参照する。配分 (hang/tip/drop)
+ * もここで決め、穴の直径や物の高さで総時間が勝手に変わらないよう、
+ * 直径・高さ依存は配分の中で吸収する (ビルだけ高さボーナスを総時間
+ * 自体に明示的に持つ)。
+ * 値の考え方 (ユーザー指示 2026-12-24): 小物は穴が下を通った瞬間に
+ * 吸い込まれるくらい速く (0.3s級)。街灯級 (pole) は傾き倒れる過程が
+ * 見える長さ。家・ビルは傾きと沈降の両方が見て取れる長さ */
+const FALL_TOTAL = { prop: 0.32, vehicle: 0.85, walker: 0.55, animal: 0.45, pole: 0.95, flat: 0.38, house: 1.40, building: 1.90 };
+const FALL_SPLIT = { // hang (縁での引っかかり) / tip (傾き・倒れ込み) / drop (沈降) の配分
+  prop:     { hang: 0.15, tip: 0.30, drop: 0.55 },
+  vehicle:  { hang: 0.18, tip: 0.32, drop: 0.50 },
+  walker:   { hang: 0.15, tip: 0.30, drop: 0.55 },
+  animal:   { hang: 0.15, tip: 0.30, drop: 0.55 },
+  pole:     { hang: 0.20, tip: 0.45, drop: 0.35 },
+  flat:     { hang: 0.20, tip: 0.30, drop: 0.50 },
+  house:    { hang: 0.22, tip: 0.38, drop: 0.40 },
+  building: { hang: 0.24, tip: 0.40, drop: 0.36 },
+};
+function fallTotalOf(e) {
+  const c = fallClassOf(e);
+  let t = FALL_TOTAL[c] || FALL_TOTAL.prop;
+  // ビルだけは高さによる延長を総時間そのものへ明示的に持つ (旧実装の
+  // 「vertTip だけ高さ比例で他経路と食い違う」形をやめ、全経路共通にする)
+  if (c === 'building') t += THREE.MathUtils.clamp(((e.height || 0) - 25) * 0.006, 0, 0.5);
+  // prop でも背の高い物 (街路樹など) は小物と同じ 0.32 秒では速すぎて、
+  // 高速通過でも落ち切ってしまう。高さに応じて総時間を引き上げる
+  if (c === 'prop') t = Math.min(1.2, t + Math.max(0, (e.height || 0) - 2) * 0.22);
+  return t;
+}
+function fallSplitOf(e) { return FALL_SPLIT[fallClassOf(e)] || FALL_SPLIT.prop; }
 // v7 修正1: 傾倒が強すぎて「横に倒れ込む」見た目になり、吸い込まれる感じが
 // 薄いと実機で指摘。沈下支配に戻す: 傾きは穴側への軽い傾斜に大幅に弱め、
 // 主体は「中心へ滑りながら真下へ沈む」動きにした
@@ -3153,11 +3389,22 @@ function fallClassOf(e) {
   if (e.type === 'car') return 'vehicle';
   if (e.type === 'walker') return 'walker';
   if (e.type === 'animal') return 'animal';
-  const a = (e.height || 1) / Math.max(0.3, e.fpW ?? e.size);
-  if (a >= 3) return 'pole';
-  if (a <= 0.55) return 'flat';
+  // v16 (監査 F-中4): 駐車車両は type が 'inst' のため従来 prop に落ちて
+  // いた。kind が car の物は移動体と同じ vehicle クラスにする
+  if (e.kind === 'car') return 'vehicle';
+  // v16 (監査 F-中5): 形状比は短辺 (min 側) で測る。信号機は腕の張り出し
+  // を含む長辺で測ると pole にならず prop 扱いだった。また幅広低層の
+  // 建物が flat に落ちるのを防ぐため、建物・住宅は形状比だけで flat に
+  // しない (h 4m 以上の建物は building クラスを保つ)
+  // 建物・住宅は形状比では分類しない (高層ビルは細長くても pole では
+  // ない。v16 初版は aspect を先に見たため 43m 級タワーが pole 扱いに
+  // なり、ビルの落下が約1秒に潰れていた)
   if (e.kind === 'building') return 'building';
   if (e.kind === 'house') return 'house';
+  const shortSide = Math.max(0.3, Math.min(e.fpEx ?? e.fpW ?? e.size, e.fpEz ?? e.fpW ?? e.size));
+  const a = (e.height || 1) / shortSide;
+  if (a >= 2.6 && (e.height || 0) >= 2.6) return 'pole';
+  if (a <= 0.55) return 'flat';
   return 'prop';
 }
 
@@ -3182,26 +3429,21 @@ function startSwallow(e, catchMode = false, vertical = false) {
   e.supPrev = true; e.unsupT = 0; e.rebasedAway = false; // v15.3: 支持喪失の精算用
   e.tipSinkT = 0; e.dropSinkT = 0; // v15.3: 沈降時計 (傾き時計とは分離)
   e.sinkCommit = false; e.sinkSounded = false; // v15.4: 沈降の確定と発音 (1落下につき1回)
+  e.phaseT = 0; // v16 (監査 F-中8): フェーズ時計の初期化漏れ (前回の落下の残値で contact/tip が途中から始まる経路があった)
+  e.fallProf = FALL_PROFILE[fallClassOf(e)] || FALL_PROFILE.prop; // v16 (F-中8): クラスを落下開始時に確定し全経路で共有する (従来は縦落ち分岐でしか設定されず、帯2 の tipSinkAt が前回値/既定値を引いていた)
   e.tipSinkDur = 0; // v15.4: vertTip の沈降時計の長さ (確定時に決める)
   e.committed = false; e.startTilt = undefined; // v14 (方式c): commitLean が立てる
   e.t = 0;
   e.holeStartX = holeState.pos.x; // v6: フェーズBの穴追従ドラッグの基準
   e.holeStartZ = holeState.pos.z;
   if (e.kind === 'house' || e.kind === 'building') lastLargeSwallowT = simTime;
-  const ratio = e.size / holeState.displayD; // v13: 見た目の穴で判定する
-  // v10: フェーズ時間を秒で直接決める。比率 (縁への近さ) と中心ボーナスは
-  // A (引っかかり) と B1 (倒れ込み) にだけ効かせ、B2 (落下) は重力モデル
-  // (updateSwallow) が決める。高層ビルは倒れ込み自体も少し長くする
-  let hangDur = HANG_DUR[e.kind] ?? 0.15;
-  let tipDur = (TIP_DUR[e.kind] ?? 0.24) +
-    (e.kind === 'building' ? THREE.MathUtils.clamp((e.height - 25) * 0.006, 0, 0.3) : 0);
-  if (ratio > 0.7) { // 縁に近いほど引っかかりと倒れ込みが長い
-    const m = 1 + (ratio - 0.7) / 0.3 * 0.3;
-    hangDur *= m; tipDur *= m;
-  }
-  const d0 = Math.hypot(e.pos.x - holeState.pos.x, e.pos.z - holeState.pos.z);
-  if (d0 < holeState.displayD * 0.25) { hangDur *= 0.65; tipDur *= 0.65; } // 中心合わせは速い
-  if (catchMode) { hangDur *= 1.5; tipDur *= 1.25; } // v11: 引っかかり帯は縁に長く掛かる
+  // v16: フェーズ時間は FALL_TOTAL (クラス別総時間) の配分から割り当てる。
+  // 旧実装の「比率 (size/D)・中心ボーナス・catchMode による増減」は、
+  // 同じ物でも穴の直径で総時間が勝手に変わる原因だったため廃止した
+  // (直径依存は配分の中で吸収する。監査 F-中3/F-中7)
+  const FT16 = fallTotalOf(e), FS16 = fallSplitOf(e);
+  let hangDur = FT16 * FS16.hang;
+  let tipDur = FT16 * FS16.tip;
   e.hangDur = hangDur;
   e.tipDur = tipDur;
   // v13: 落下加速度はクラス別の倍率 (軽い物は速く、重い物は重く)
@@ -3270,7 +3512,10 @@ function startSwallow(e, catchMode = false, vertical = false) {
     const cRaw = THREE.MathUtils.clamp((vratio - 0.5) / 0.45, 0, 1);
     const bandScale = D0 < 3.5 ? 1.15 : D0 > 9 ? 0.85 : 1; // 穴サイズ帯補正
     e.contactC = Math.min(1, cRaw * prof.contact * bandScale);
-    e.contactDur = e.contactC > 0.02 ? 0.10 + prof.contactDur * e.contactC : 0;
+    // v16: 接触フェーズの長さも FALL_TOTAL の tip 配分から決める (旧式は
+    // プロファイル係数の独立式で、総時間と無関係に長くなり、移動する
+    // 穴では確定判定の時点で穴が進みすぎて小物が落ち切らなかった)
+    e.contactDur = e.contactC > 0.02 ? Math.max(0.03, fallTotalOf(e) * fallSplitOf(e).tip * (0.35 + 0.65 * e.contactC)) : 0;
     e.contactTilt = prof.contactTilt * (0.35 + 0.65 * e.contactC);
     e.contactSink = e.contactC * 0.16 * e.vertH;
     e.vertLean = prof.lean;
@@ -3297,7 +3542,13 @@ function startSwallow(e, catchMode = false, vertical = false) {
     if (e.vertTip) {
       if (!e.contactBase) e.contactBase = new THREE.Vector3();
       e.contactBase.copy(e.fromPos);
-      e.tipDurV = THREE.MathUtils.clamp(0.85 + (e.vertH || e.height || 3) * 0.06, 1.0, 1.6);
+      // v16: vertTip の所要時間も FALL_TOTAL から割り当てる。vertTip は
+      // 「傾きながら沈む」一体の動きで、確定 (phaseT が半分) から沈降
+      // 時計が tipDurV だけ回るため、全体は hang + 1.5 x tipDurV に
+      // なる。総時間が fallTotalOf に一致するよう逆算する (旧式は
+      // 高さ比例の独立式で、コメントの「tipDurV ちょうどで沈み切る」
+      // という説明とも実挙動 (約1.5倍) が食い違っていた。監査 F-低1)
+      e.tipDurV = THREE.MathUtils.clamp((fallTotalOf(e) - e.hangDur) / 1.5, 0.35, 2.4);
     }
   }
   logSwallow(e, 'start', { D: +holeState.displayD.toFixed(2) });
@@ -3306,6 +3557,7 @@ function startSwallow(e, catchMode = false, vertical = false) {
 // 対象だけが沈む違和感の対策）
 function cancelSwallow(e) {
   logSwallow(e, 'cancel', { tIn: +(simTime - (e.__t0 || simTime)).toFixed(2) });
+  e.sinkSounded = false; e.sinkCommit = false; // v16: 取りやめた落下の発音状態は残さない
   e.state = 'idle';
   e.t = 0;
   e.restLift = 0; // v15.2
@@ -4344,7 +4596,10 @@ const COV_FULL = 0.65;  // 覆われ率がこれ以上で最速進行
 function judgePos(e) { return (e.toppled && e.standPos) ? e.standPos : e.pos; }
 function coverageOf(e) {
   const ex = (e.fpEx || e.fpL || e.size) / 2, ez = (e.fpEz || e.fpW || e.size) / 2;
-  const q = e.baseQuat;
+  // v16: 移動体 (車・歩行者・動物) の対象は baseQuat を持たない。従来は
+  // ここで例外になり、中心が開口内円から外れた移動体の確定判定が
+  // 落ちていた。移動体は現在姿勢の yaw で測る
+  const q = e.baseQuat || edibleTransform(e).quaternion;
   const yaw = Math.atan2(2 * (q.w * q.y + q.x * q.z), 1 - 2 * (q.y * q.y + q.x * q.x));
   const c = Math.cos(yaw), s = Math.sin(yaw);
   const hr = holeState.displayD / 2 * RIM_IN;
@@ -4372,7 +4627,10 @@ function coverageOf(e) {
 // 物の下にいない。通常プレイの追従 (穴が少し動く程度) では
 // ゲートは開いたままになり、従来の落下は止まらない
 function holeSupports(e) {
-  const jp = e.fromPos || judgePos(e);
+  // v16 (監査 F-中6): 判定中心を coverageOf / sinkCovered と同じ judgePos
+  // に統一する。従来は fromPos (落下開始位置。倒れた物では横倒しの
+  // 見た目中心) を使っており、覆われ率側と基準がずれていた
+  const jp = judgePos(e);
   const dx = jp.x - holeState.pos.x, dz = jp.z - holeState.pos.z;
   const hr = holeState.displayD / 2;
   const reach = 0.5 * Math.hypot(e.fpEx || e.fpL || e.len || e.size, e.fpEz || e.fpW || e.size);
@@ -4544,7 +4802,12 @@ function updateLean(e, dt) {
   }
   let rate = 0;
   if (facing > 0.25) {
-    rate = THREE.MathUtils.clamp((cov - COV_ENTER) / (COV_FULL - COV_ENTER), 0, 1);
+    // v16: 進行速度に下限 (0.5) を設ける。旧実装は覆われ率が閾値付近
+    // だと rate が 0 近くまで落ち、ビルの傾きが 10 秒級になる経路が
+    // あった (監査の実測)。下限により最悪でも LEAN_TIME の 2 倍で
+    // バランス点に達する (ビルで 2.8 秒が上限)
+    const rawRate = (cov - COV_ENTER) / (COV_FULL - COV_ENTER);
+    rate = rawRate <= 0 ? 0 : 0.5 + 0.5 * Math.min(1, rawRate);
   }
   if (rate > 0 && e.leanProg < 1) {
     if (facing < 0.55 && (e.leanProg || 0) > 0.02) aimLean(e, false); // 穴が横へ回り込んだら照準し直す
@@ -4685,6 +4948,10 @@ function poseVerticalContact(e, tilt, sink) {
 function startVerticalDrop(e) {
   e.vertVel = e.fallProf ? e.fallProf.v0 : 1.0;
   e.dropStarted = true;
+  // v16: 沈降の所要時間は FALL_TOTAL の drop 配分で決める (従来は自由
+  // 落下物理で、物の高さ=沈下距離から時間が決まっていた)
+  e.dropDurV = Math.max(0.1, fallTotalOf(e) * fallSplitOf(e).drop);
+  e.dropT = 0;
   // v15.4: ここでは鳴らさない。発音は沈降の確定 (sinkCommit) に
   // ちょうど1回だけ紐付ける。確定せず終わる落下で音だけ鳴る
   // 経路を断つため
@@ -4776,9 +5043,10 @@ function updateSwallowVertical(e, dt) {
         e.phaseT += dt; e.unsupT = 0; e.rebasedAway = false; e.supPrev = true;
         if (e.phaseT / e.tipDurV >= 0.5 && sinkCovered(e)) {
           e.sinkCommit = true;
-          e.tipSinkDur = e.tipDurV; // 沈降時計は従来どおりの長さで回す
+          e.tipSinkDur = e.tipDurV; // 沈降時計の長さ (FALL_TOTAL から逆算済み)
           e.dropStarted = true;
-          sinkSoundTry(e);
+          // v16: ここでは鳴らさない。発音は確定後ブランチで沈降時計が
+          // 実際に進み始めたフレームに統一する (全経路共通の規則)
         }
       } else { e.unsupT = (e.unsupT || 0) + dt; e.supPrev = false; }
       const u0 = Math.min(1, e.phaseT / e.tipDurV);
@@ -4799,6 +5067,7 @@ function updateSwallowVertical(e, dt) {
         e.tipSinkT = tipTimeForSink(e,
           restVisibleSink(e, tipSinkAt(e, Math.min(1, (e.tipSinkT ?? 0) / sinkDur))));
         e.restLift = 0; e.rebasedAway = true;
+        e.sinkSounded = false; // v16: 沈降を巻き戻す精算では発音済みフラグも未消費へ戻す (主因対策。沈まなかった落下の音は「無かったこと」にする)
       }
     }
     const u = Math.min(1, e.phaseT / e.tipDurV);
@@ -4807,7 +5076,7 @@ function updateSwallowVertical(e, dt) {
     poseVerticalContact(e, tilt, e.vertSink);
     fadeBySink(e, e.vertSink);
     applyRestLift(e, dt, supTip); // v15.2: 離れている間は地面に静置
-    sinkSoundTry(e); // v15.4: 発音の取りこぼしを沈降中に拾う
+    if (supTip) sinkSoundTry(e); // v16: 再試行は沈降が進むフレームだけ (drop 経路と同規則)
     if (supTip && (e.tipSinkT ?? 0) >= sinkDur) finishSwallow(e);
     return;
   }
@@ -4815,7 +5084,14 @@ function updateSwallowVertical(e, dt) {
     // v15.2: 穴が物の下にいない間は進行を止める (接触時計の支持ゲート)
     const supCon = holeSupports(e);
     if (supCon) { e.phaseT += dt; e.unsupT = 0; e.rebasedAway = false; e.supPrev = true; }
-    else { e.unsupT = (e.unsupT || 0) + dt; e.supPrev = false; }
+    else {
+      e.unsupT = (e.unsupT || 0) + dt; e.supPrev = false;
+      // v16 (監査 F-高1): 支持を失ったまま contact に留まると、物が
+      // 傾いたまま swallowing 状態で無期限に固まっていた。0.35 秒を
+      // 超えたら確定待ち (wait) へ移し、wait 側の「覆えば確定 /
+      // 遠く離れたら取りやめ」で必ず決着させる
+      if (e.unsupT > 0.35) { e.vertPhase = 'wait'; return; }
+    }
     const u = Math.min(1, e.phaseT / e.contactDur);
     // 傾きは盛り上がって戻る (縁に当たる→こすれて入る→直立へ戻る)。
     // 細かな震えを重ねて「引っかかっている」手触りを出す
@@ -4860,6 +5136,8 @@ function updateSwallowVertical(e, dt) {
       e.vertSink = restVisibleSink(e, e.vertSink);
       e.vertVel = e.fallProf ? e.fallProf.v0 : 1.0;
       e.restLift = 0; e.rebasedAway = true;
+      e.sinkSounded = false; // v16: 精算と同時に発音済みフラグも戻す (主因対策)
+      e.dropT = (e.dropDurV || 0.3) * Math.pow(THREE.MathUtils.clamp(e.vertSink / Math.max(0.1, e.sinkTotal), 0, 1), 1 / 1.6); // v16: 時計も可視沈下へ巻き戻す
     }
   }
   if (supDrop) {
@@ -4871,8 +5149,13 @@ function updateSwallowVertical(e, dt) {
     const kk = Math.min(1, dt * 1.1);
     e.vertAnchor.x += (e.fromPos.x + dxw - e.vertAnchor.x) * kk;
     e.vertAnchor.z += (e.fromPos.z + dzw - e.vertAnchor.z) * kk;
-    e.vertVel = Math.min(60, (e.vertVel || 0) + DROP_G * (prof.gScale || 1) * dt);
-    e.vertSink += e.vertVel * dt;
+    // v16: 沈降は時計ベースの加速カーブ (u^1.6) で進める。所要時間は
+    // dropDurV (= FALL_TOTAL の drop 配分) ちょうど。自由落下物理だと
+    // 沈下距離 (物の高さ) で時間が決まり、クラス別総時間と合わない
+    e.dropT = (e.dropT || 0) + dt;
+    const du16 = Math.min(1, e.dropT / Math.max(0.05, e.dropDurV || 0.3));
+    e.vertSink = e.sinkTotal * Math.pow(du16, 1.6);
+    e.vertVel = e.sinkTotal * 1.6 * Math.pow(Math.max(du16, 0.001), 0.6) / Math.max(0.05, e.dropDurV || 0.3); // 瞬間速度 (参考値)
   }
   // v15 (項目2): 接触フェーズで得た傾きを落下中も大半残し、沈むにつれて
   // 僅かに増やす。従来は lean×dropTilt (家で 0.056rad) まで戻ってしまい、
@@ -4882,7 +5165,10 @@ function updateSwallowVertical(e, dt) {
   poseVertical(e, e.vertSink, dropTiltAbs * tiltGrow);
   fadeBySink(e, e.vertSink);
   applyRestLift(e, dt, supDrop); // v15.2: 離れている間は地面に静置
-  sinkSoundTry(e); // v15.4: 発音の取りこぼしを沈降中に拾う
+  // v16: 再試行は沈降が実際に進むフレーム (支持あり) だけ。支持が無い
+  // フレームで鳴らすと、精算で戻した発音フラグがその場で再消費され、
+  // 「沈んでいないのに音だけ鳴る」症状が再発する
+  if (supDrop) sinkSoundTry(e);
   if (supDrop && e.vertSink >= e.sinkTotal) finishSwallow(e);
 }
 function updateSwallow(dt) {
@@ -5097,9 +5383,13 @@ function updateSwallow(dt) {
         e.dropV0 = THREE.MathUtils.clamp(
           0.5 * (e.pivotDist || 0) * w1 * Math.cos(e.tiltMax), 0.5, 6.5);
         e.dropDist = Math.max(0.3, e.sinkTotal - e.settle);
-        // v0*T + (g/2)*T^2 = dropDist を解いた落下時間 (g はクラス別)
-        const gB = e.dropG || DROP_G;
-        e.dropDur = (Math.sqrt(e.dropV0 * e.dropV0 + 2 * gB * e.dropDist) - e.dropV0) / gB;
+        // v16: B2 の所要時間も FALL_TOTAL の drop 配分で決め、到達に
+        // 必要な重力を逆算する。旧実装は v0 と g から時間を解いており、
+        // 沈下距離 (= 物の高さ) で時間が変わっていた (帯1 の約0.4s に
+        // 対し帯2 は約1.1s など経路ごとの不一致。監査 F-中7)
+        e.dropDur = Math.max(0.08, fallTotalOf(e) * fallSplitOf(e).drop);
+        if (e.dropV0 * e.dropDur > e.dropDist * 0.9) e.dropV0 = e.dropDist * 0.45 / e.dropDur;
+        e.dropG = THREE.MathUtils.clamp(2 * (e.dropDist - e.dropV0 * e.dropDur) / (e.dropDur * e.dropDur), 6, 120);
         // 落下中の追加の傾き: 角速度の持続分を ease-out で (暴れない量に制限)
         e.dropExtraTilt = THREE.MathUtils.clamp(0.425 * w1 * e.dropDur, 0.04, e.tiltMax * 1.15);
         // v11: 引っかかり帯は支点が縁で回転が暴れやすいため追加傾きを抑える
@@ -5142,6 +5432,7 @@ function updateSwallow(dt) {
           const gB = e.dropG || DROP_G, v0B = e.dropV0 || 0;
           e.dropSinkT = gB > 0 ? Math.max(0, (-v0B + Math.sqrt(v0B * v0B + 2 * gB * vis)) / gB) : 0;
           e.restLift = 0; e.rebasedAway = true;
+          e.sinkSounded = false; // v16: 精算と同時に発音済みフラグも戻す (主因対策)
         }
         measureFall(e);
         continue;
@@ -5246,8 +5537,17 @@ function updateSwallow(dt) {
 // くねくねの initGame と同じ考え方: 「最初からやり直し」を1つの初期化に
 // 集約する。飲み込んだ物を全て復旧し、穴を初期スポーン・初期サイズへ戻す
 // (Phase 3 のタイマー/スコアはまだ無いので対象は町の状態と穴のみ)
+function clearFallFlags(e) {
+  // v16 (監査 F-中8): 落下まわりのフラグを一括で初期状態へ戻す。
+  // resetTown / respawn の各経路で掃除漏れがあった
+  e.sinkCommit = false; e.sinkSounded = false;
+  e.vertPhase = undefined; e.vertSink = 0; e.vertVel = 0; e.dropT = 0; e.dropSinkT = 0; e.tipSinkT = 0;
+  e.phaseT = 0; e.unsupT = 0; e.rebasedAway = false; e.supPrev = true; e.restLift = 0;
+  e.committed = false; e.held = false; e.holdT = 0;
+}
 function resetTown() {
   for (const e of edibles) {
+    clearFallFlags(e);
     // v12: 倒れた物は立った姿勢へ戻す (倒れは対局内の出来事として扱い、
     // リセットでは町の初期状態に揃える)
     if (e.toppled || e.state === 'toppling') {
@@ -5267,6 +5567,16 @@ function resetTown() {
     if (e.state === 'idle') {
       if (e.wobbling) resetWobble(e);
       if ((e.edgeLean || 0) > 0) clearEdgeLean(e, true); // v15 (項目3): 蓄積傾きも初期姿勢へ
+      else if ((e.type === 'obj' || e.type === 'inst') && e.baseQuat) {
+        // v16: 縁傾きが傾き状態へ引き継がれた (edgeLean は 0 に戻る) 後で
+        // 落下が取りやめになると、姿勢だけに傾きが残る経路があった
+        // (S16 で 0.04rad の残留を実測)。静止中の静止物は配置姿勢が正
+        const o = edibleTransform(e);
+        _probeQ.copy(o.quaternion).multiply(_qInv.copy(e.baseQuat).invert());
+        if (2 * Math.acos(Math.min(1, Math.abs(_probeQ.w))) > 0.001) {
+          applyEdiblePose(e, _pv.set(e.pos.x, o.position.y, e.pos.z), e.baseQuat);
+        }
+      }
       continue;
     }
     if (e.state === 'leaning') {
@@ -5314,7 +5624,12 @@ function resetTown() {
     if (e.fromPos && e.fromQuat) {
       if (e.type === 'obj') e.obj.visible = true;
       applyDepthFade(e, 1); // v13: inst の instanceColor フェードも戻す
-      applyEdiblePose(e, e.fromPos, e.fromQuat);
+      // v16: 縁接触の傾きを蓄積したまま落下が始まった物は fromQuat に
+      // その傾きが含まれている。リセットは町の初期状態へ揃えるため、
+      // 蓄積傾きがある物は baseQuat (配置時の姿勢) で戻し、蓄積も消す
+      const bankedLean = (e.edgeLean || 0) > 0.0005 && e.baseQuat;
+      applyEdiblePose(e, e.fromPos, bankedLean ? e.baseQuat : e.fromQuat);
+      if (bankedLean) { e.edgeLean = 0; e.edgeSnap = null; }
     }
     e.state = 'idle';
   }
@@ -5400,6 +5715,7 @@ const joy = { x: 0, y: 0, mag: 0 };
   const base = document.getElementById('joy-base');
   let activeId = null, cx = 0, cy = 0;
   let pointerAlive = false; // Pointer Events が実際に発火したら true（Touch 経路と二重化防止）
+  let lastPointerT = -1e9; // v16 (監査 C-中1): Pointer Events の最終発火時刻
   const R = 52; // この距離で最大倒し (mag=1)
   function start(id, x, y) {
     sfxUnlock(); // v9: AudioContext はユーザー操作を起点に開始/再開する
@@ -5428,29 +5744,35 @@ const joy = { x: 0, y: 0, mag: 0 };
   }
   // 第一経路: Pointer Events
   zone.addEventListener('pointerdown', e => {
-    pointerAlive = true;
+    pointerAlive = true; lastPointerT = performance.now();
     try { zone.setPointerCapture(e.pointerId); } catch (_) { /* 合成イベント等では失敗しうる */ }
     start(e.pointerId, e.clientX, e.clientY);
   });
-  zone.addEventListener('pointermove', e => move(e.pointerId, e.clientX, e.clientY));
-  zone.addEventListener('pointerup', e => end(e.pointerId));
-  zone.addEventListener('pointercancel', e => end(e.pointerId));
+  zone.addEventListener('pointermove', e => { lastPointerT = performance.now(); move(e.pointerId, e.clientX, e.clientY); });
+  zone.addEventListener('pointerup', e => { lastPointerT = performance.now(); end(e.pointerId); });
+  zone.addEventListener('pointercancel', e => { lastPointerT = performance.now(); end(e.pointerId); });
+  // v16 (監査 C-中1): pointerAlive は一度立つと二度と下りず、Pointer
+  // Events が途中から発火しなくなった環境で Touch フォールバックへ
+  // 永遠に戻れなかった。Pointer の最終発火から 2.5 秒を超えたら
+  // Touch 経路を再び有効にする (通常環境では Pointer が来続ける
+  // ため二重処理にはならない)
+  const pointerFresh = () => pointerAlive && performance.now() - lastPointerT < 2500;
   // フォールバック: Touch Events（Pointer Events が発火しない WebView 環境用）。
   // Pointer Events 対応ブラウザでは pointerdown が touchstart より先に発火する
   // ため、pointerAlive が立っていれば Touch 経路は無効化され二重処理にならない。
   zone.addEventListener('touchstart', e => {
-    if (pointerAlive) return;
+    if (pointerFresh()) return;
     if (e.cancelable) e.preventDefault();
     const t = e.changedTouches[0];
     if (t) start('t' + t.identifier, t.clientX, t.clientY);
   }, { passive: false });
   zone.addEventListener('touchmove', e => {
-    if (pointerAlive) return;
+    if (pointerFresh()) return;
     if (e.cancelable) e.preventDefault(); // スクロール/ズーム抑止
     for (const t of e.changedTouches) move('t' + t.identifier, t.clientX, t.clientY);
   }, { passive: false });
   const touchEnd = e => {
-    if (pointerAlive) return;
+    if (pointerFresh()) return;
     for (const t of e.changedTouches) end('t' + t.identifier);
   };
   zone.addEventListener('touchend', touchEnd);
@@ -5475,13 +5797,16 @@ function inputVector() {
 /* ---------- main loop ---------- */
 const clock = new THREE.Clock();
 const camTarget = new THREE.Vector3();
+const _camDesired = new THREE.Vector3();
 let frames = 0;
 window.__perf = { calls: 0, tris: 0 };
 window.__perfDebug = () => ({ ...window.__perf, cars: cars.length, walkers: walkers.length });
 
 function tick() {
   requestAnimationFrame(tick);
-  const frameDt = AUTOTEST ? 1 / 30 : Math.min(clock.getDelta(), 1.0);
+  // v16 (監査 C-中2): 復帰直後の大きな frameDt は 0.1s で頭打ちにする。
+  // 旧 1.0s では最大30サブステップが一括で進み、ヒッチと入力喪失が起きた
+  const frameDt = AUTOTEST ? 1 / 30 : Math.min(clock.getDelta(), 0.1);
   const steps = Math.max(1, Math.ceil(frameDt / (1 / 30)));
   const dt = frameDt / steps;
   for (let i = 0; i < steps; i++) stepFrame(dt);
@@ -5583,7 +5908,7 @@ function stepFrame(dt) {
     if (Math.abs(camera.fov - fov) > 0.01) { camera.fov = fov; camera.updateProjectionMatrix(); }
     const co = camOffset();
     camTarget.set(holeState.pos.x, 0, holeState.pos.z);
-    const desired = new THREE.Vector3(camTarget.x, co.height, camTarget.z + co.back);
+    const desired = _camDesired.set(camTarget.x, co.height, camTarget.z + co.back); // v16 (監査 P-低1): 毎フレームの新規 Vector3 をやめ使い回す
     if (camSnapPending) { camera.position.copy(desired); camSnapPending = false; }
     else camera.position.lerp(desired, 1 - Math.exp(-4 * dt));
     camera.lookAt(camTarget.x, 0.6, camTarget.z);
@@ -5596,6 +5921,21 @@ addEventListener('resize', () => {
   camera.updateProjectionMatrix();
   renderer.setSize(innerWidth, innerHeight);
 });
+
+/* ---------- v16 (監査 D-中1): デバッグフックの本番整理 ----------
+ * 検証用フック (window.__*) は ?autotest 時のみ残し、通常プレイでは
+ * 末尾で取り除く。__swallowLog のような常時記録も本番では作らない */
+if (!AUTOTEST) {
+  // 残すもの: ローダーが見る __protoReady/__protoError、毎フレーム
+  // 書き込む __perf、読込失敗の記録 __loadFailures (監査 L-中2)
+  const KEEP = new Set(['__protoReady', '__protoError', '__perf', '__loadFailures']);
+  for (const k of Object.keys(window)) {
+    if (k.startsWith('__') && !KEEP.has(k)) {
+      try { delete window[k]; } catch (_) { /* 消せないものは残す */ }
+    }
+  }
+  window.__swallowLog = null;
+}
 
 /* ---------- boot ---------- */
 (async () => {
@@ -5618,9 +5958,18 @@ addEventListener('resize', () => {
     if (splash) splash.remove();
     tick();
   } catch (err) {
-    // 画面に文字は出さない（診断は console / __protoError で行う）
+    // v16 (監査 L-中3): 起動失敗時はローダーのスプラッシュが回り続けて
+    // 「固まったまま」に見えた。スプラッシュを外し、エラー表示を出す
+    // (ゲーム画面の「余計な文字を入れない」方針の対象はプレイ画面で、
+    // 起動できない状態のエラー表示は別扱いとする)
     DOM.loading.remove();
+    const splash2 = document.getElementById('gravity-loader-splash');
+    if (splash2) splash2.remove();
     console.error(err);
     window.__protoError = String(err && err.stack || err);
+    const errDiv = document.createElement('div');
+    errDiv.style.cssText = 'position:fixed;inset:auto 12px 12px 12px;z-index:99;background:rgba(20,20,24,.92);color:#fff;font:13px/1.5 sans-serif;padding:10px 12px;border-radius:10px;white-space:pre-wrap;word-break:break-all;';
+    errDiv.textContent = '読み込みに失敗しました。再読み込みしてください。' + String(err && err.message || err);
+    document.body.appendChild(errDiv);
   }
 })();

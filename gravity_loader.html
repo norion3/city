@@ -12,10 +12,10 @@
  *     index.html と同一の importmap を <head> に追加（URL は <base> 基準で解決される）
  *   - 上記以外（AgentSDK v1.0.2 読込・iOS WebKit 完全マスク・5分キャッシュバスター＆
  *     即時フレッシュ再試行・安全タップ再読み込みUI・iframe 不使用）は bom v2.2 のまま維持
- * @known-gaps (後続フェーズで解消)
- *   - city 本体 main.js は index.html 側の DOM（#app / #hud / #joy-zone 等）を前提としており、
- *     ローダー経由の import では本体が起動しない。本体のローダー対応（DOM 自前生成化）は
- *     フェーズ2以降の本体改修で扱う。本ファイルはローダーの誘導機構までが範囲。
+ * @known-gaps
+ *   - (解消済み) フェーズ2で main.js は DOM 自前生成化され、ローダー経由でも
+ *     本体が起動する。旧フェーズ1時点の「ローダーでは起動しない」という
+ *     記述は v16 で実態に合わせて更新した (監査 D-低2)
  -->
 <!doctype html>
 <html lang="ja">
@@ -210,8 +210,10 @@
       isLoading = true;
       setLoadingUI();
 
-      // 初回は5分（300秒）キャッシュバスター、失敗後の再試行時は即時フレッシュパラメータで再取得
-      const cacheBuster = forceFresh ? Date.now() : Math.floor(Date.now() / 300000);
+      // v16 (監査 L-低1): 初回の版指定は index.html と同じ固定バージョンに
+      // 揃える (旧実装はローダーだけ5分バケットで、同じ公開でも取得する
+      // 版が経路でずれていた)。失敗後の再試行時は即時フレッシュ取得
+      const cacheBuster = forceFresh ? Date.now() : '16';
       const entryUrl = `${BASE_URL}main.js?v=${cacheBuster}`;
 
       import(entryUrl)
@@ -248,6 +250,19 @@
     }
 
     loadApp(false);
+
+    // v16 (監査 L-中3): 本体の非同期起動 (buildCity 等) が失敗すると
+    // import 自体は成功してしまい、スプラッシュが回り続けるだけに
+    // なっていた。__protoError を監視し、失敗時はエラー表示へ切り替える
+    const errWatch = setInterval(() => {
+      if (window.__protoError) {
+        clearInterval(errWatch);
+        const splashEl = document.getElementById('gravity-loader-splash');
+        if (splashEl) splashEl.remove();
+        showLoadError();
+      }
+    }, 500);
+    setTimeout(() => clearInterval(errWatch), 120000);
   </script>
 </body>
 </html>

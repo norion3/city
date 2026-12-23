@@ -156,3 +156,17 @@ ao-gas と同一作者・同一パック）。
 重複ポリゴン（別マテリアルの上面が重なり z-fighting でノイズ化）があり、
 tools/fix-dup-roof.mjs で隠れる側の重複三角形（各2枚）を除去した。
 見た目の色・形は変えていない。
+
+## v16 追加アセット（2026-12-24、マップ拡張・増員）
+
+全て無料・CC0（クレジット不要）。購入した素材はありません。
+
+| パック | 出所 | ライセンス | 使用モデル |
+|---|---|---|---|
+| Gobkit Free Animals | https://gobkit.com/ （公式無料配布） | **CC0** | Dingo / Squirrel / Hare / Goose（`assets/animals/`、walk/idle アニメ付き。新種として追加） |
+| Kayque Low Poly Characters | itch.io（Kayque） | **CC0** | crowd から marshal_man_orange_vest（`assets/people/kq-marshal.glb`）を追加。歩行クリップ `andar`。なお woman_pink_tshirt / man_navy_suit_tie / old_woman_headscarf は既存の kq-woman-pink / kq-suit / kq-oldwoman とバイト単位で同一だったため不採用（重複アセットを持たない） |
+| kit-predios-lowpoly | https://github.com/kayquer/kit-predios-lowpoly （作者: Kayque、同梱 LICENSE で確認） | **CC0** | torre_alta（`assets/buildings/mega-torre.glb`）。単独区画の超高層として拡大配置 |
+| kit-cidade-lowpoly | https://github.com/kayquer/kit-cidade-lowpoly （作者: Kayque） | **CC0** | predio_alto（`assets/buildings/kc-predio-alto.glb`）。タワーバリエーション追加 |
+| Kenney City Kit Industrial | https://kenney.nl （テクスチャ埋め込み変換版） | **CC0** | building-o / p / s / t（`assets/industrial/`）。工業区バリエーション追加 |
+
+- AgentOnAir City_48_Skyscraper は既存の `ao-sky.glb` と同一ファイルであり、v6 キュレーションで「質感が街に合わない」として配置から外された経緯があるため、v16 でも採用しません。
