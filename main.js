@@ -507,7 +507,7 @@ function defEdibles(M) {
   B('indO', 1.1, 'building', 1.24); B('indP', 1.7, 'building', 1.7);
   B('indS', 2.1, 'building', 2.1); B('indT', 1.7, 'building', 1.72);
   B('kcPredioAlto', 1.9, 'building', 1.9);
-  B('megaTorre', 19, 'building', 20);
+  B('megaTorre', 1.27, 'building', 1.22); // v17: def はモデル単位 (原寸 1.27x1.22m)。旧値 19/20 は実効メートルで書かれており、e.size が実寸の約15倍 (285〜304m) になって成長値 (1棟で上限超過) と到達判定が壊れていた。実測フットプリントは scale 15〜17 で 18.3〜20.3m
   B('cafe', 4.6, 'house'); B('bookshop', 4.2, 'house'); B('townhouse', 3.6, 'house');
   for (const k of ['hA', 'hB', 'hC', 'hD', 'hE', 'hF']) B(k, 1.1, 'house');
   for (const k of ['indA', 'indB', 'indC', 'indD', 'indE', 'indF', 'indG', 'indH', 'indI', 'indJ']) B(k, 2.0);
@@ -2566,7 +2566,11 @@ window.__animalDebug = () => animals.map(a => ({
 // v16.1 (ユーザーFB 2026-12-24): 最終サイズを控えめに拡大 26 → 29
 // (+11.5%)。最大到達に必要な面積は 529 → 659 (+24.5%) だが、町の
 // 吸い込み価値の総和は約 169,000 で到達可能性に余裕がある (実測)
-const HOLE_D0 = 1.6, HOLE_DMAX = 29, EAT_C = 0.46, EAT_P = 2.4;
+const HOLE_D0 = 1.6, HOLE_DMAX = 34, EAT_C = 0.46, EAT_P = 2.4;
+// v17 (FB項目6/8): 最大径 29 → 34。根拠は実測: 現行最大の建物
+// megaTorre のフットプリント長辺 20.3m (高さ 118.8m)、区画ピッチ
+// (道路中心間) 32m。34m は「最大建物の長辺以上」と「1区画ピッチ
+// 超え」の両条件を満たす最小水準に余裕を持たせた値
 const holeState = {
   // スポーンは交差点の中心（四方向とも開けていて、起動直後から穴が主役として見える場所）
   // v7: 旧スポーン (16,16) はダウンタウンの高層群の影に入り開始画面が暗かった。
@@ -2657,10 +2661,14 @@ function buildHole() {
   {
     const posA = wallGeo.attributes.position;
     const colors = [];
-    const topC = new THREE.Color(0x5b6a8c), botC = new THREE.Color(0x000000), tmpC = new THREE.Color();
+    const topC = new THREE.Color(0x20262f), botC = new THREE.Color(0x000000), tmpC = new THREE.Color();
     for (let i = 0; i < posA.count; i++) {
       const t = THREE.MathUtils.clamp(-posA.getY(i), 0, 1); // 0=上端, 1=下端
-      tmpC.copy(topC).lerp(botC, Math.pow(t, 1.6)); // v12: 上部は明るく保ち、深部で黒へ
+      tmpC.copy(topC).lerp(botC, Math.pow(t, 1.45));
+      // v17 (FB項目12): ピットの「器」化。旧上端色 #5b6a8c は水色の
+      // 浅いボウルに見え、沈む物が「地面に溶ける」絵になっていた。
+      // 上端から黒基調にし、縁直下にだけ細いグラデーション帯を残して
+      // 深さを読ませる (本家は真っ黒な開口、All in Hole は内壁+黒底)
       colors.push(tmpC.r, tmpC.g, tmpC.b);
     }
     wallGeo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
@@ -2783,7 +2791,7 @@ window.__xrayDebug = () => ({ occluded: xrayOccluded, opacity: +xrayOpacity.toFi
 // v12: ピットの深さ。v11 までは D×0.55 (最大 8.5m) で、物が底面に
 // 遮られて消えるのが早く「深さ」が読めなかった。係数を上げて深い縦穴に
 // し、物の沈下距離と暗転もこの深さに連動させる (startSwallow/fadeBySink)
-function pitDepthFor(d) { return THREE.MathUtils.clamp(d * 0.85, 2.2, 13); }
+function pitDepthFor(d) { return THREE.MathUtils.clamp(d * 0.85, 2.2, 15); } // v17: 器化に合わせ深さ上限を 13 → 15 (最大径 34 でも深さが頭打ちにならないように)
 function applyHoleScale() {
   // Y は拡縮しない（層の高さが直径で変わると、小さい穴が道路上面の下に
   // 埋もれて見えなくなるため）。拡縮には表示直径 (displayD) を使う
@@ -3478,6 +3486,7 @@ function startSwallow(e, catchMode = false, vertical = false) {
   // 演出は「開始時の姿勢からの絶対補間」で行う（増分積算だと姿勢が漂うため）
   const o = edibleTransform(e);
   e.fromPos = e.pos.clone();
+  e.holeBaseX = holeState.pos.x; e.holeBaseZ = holeState.pos.z; // v17: 壁クランプ書き戻しの凍結判定用
   e.fromQuat = o.quaternion.clone();
   e.fromY = o.position.y;
   computeBasePts(e); // v11: 静止姿勢のうちに接地輪郭を実測する
@@ -3490,7 +3499,7 @@ function startSwallow(e, catchMode = false, vertical = false) {
   // 垂直寸法 (toppleVert) を高さとして使う
   e.vertH = e.toppled ? (e.toppleVert || e.size) : e.height;
   const margin = SINK_MARGIN[e.kind] ?? 0.4;
-  e.fadeDepth = THREE.MathUtils.clamp(pitDepthFor(holeState.displayD) * 0.8, 1.2, 10);
+  e.fadeDepth = THREE.MathUtils.clamp(pitDepthFor(holeState.displayD) * 0.8, 1.2, 12); // v17: 器化 (ピット深さ上限の拡大に連動)
   e.sinkTotal = e.vertH + margin + Math.max(0, e.fadeDepth + 0.35 - margin);
   // v10: B2 落下時間の見込み (穴追従ドラッグの正規化に使う。実際の落下
   // パラメータは B2 開始時に確定した支点で再計算する)
@@ -3562,6 +3571,22 @@ function startSwallow(e, catchMode = false, vertical = false) {
     // (updateSwallowVertical の hang/wait/drop で分岐)
     e.smallProp = !e.vertTip && fallClassOf(e) === 'prop'
       && (e.height || 0) <= 2.0 && (e.fpW ?? e.size ?? 99) <= 1.6;
+    // v17 (FB項目1/3): ポール類の二値化の開始側。開口に収まる細い
+    // ポール (高さ 3.2m 以下) は小物と同じ即吸い込み扱いにし、接触
+    // フェーズと予備傾きを挟まない。街灯のような背の高いポールは
+    // hang を長めに取り、確定判定 (hang 終了時の覆い) の時点で穴が
+    // 抜けていれば落ちない — 「一瞬通っただけでは落ちない」線引きを
+    // 持続時間で作る
+    if (fallClassOf(e) === 'pole') {
+      const openD17 = Math.max(0.5, holeState.displayD * RIM_IN);
+      if ((e.fpW ?? e.size ?? 99) <= openD17 && (e.height || 0) <= 3.2) {
+        e.smallProp = true;
+        e.contactDur = 0;
+        e.vertLean = 0;
+      } else if ((e.height || 0) > 3.2) {
+        e.hangDur *= 1.6;
+      }
+    }
   }
   logSwallow(e, 'start', { D: +holeState.displayD.toFixed(2) });
 }
@@ -3594,7 +3619,14 @@ function finishSwallow(e) {
   logSwallow(e, 'gone', { tIn: +(simTime - (e.__t0 || simTime)).toFixed(2) });
   e.state = 'gone';
   // 成長: 面積に (size/2)^EAT_P × EAT_C を加算（最大径でクランプ）
-  const add = Math.pow(e.size / 2, EAT_P) * EAT_C;
+  // v17 (FB項目5): 成長カーブにサイズ帯ごとの「壁」を作る。増分へ
+  // 現在の直径帯の係数を掛け、帯が上がるほど同じ物を飲んでも
+  // 育ちにくくする (総量ではなく帯の区切りで緩やかにする方針。
+  // 成長前倒しは過去に不採用)。到達可能性は町の全対象での貪欲
+  // シミュレーションで確認する (ハーネス外の計測メモ参照)
+  const Dnow = holeState.diameter;
+  const bandF = Dnow < 5 ? 1 : Dnow < 9 ? 0.85 : Dnow < 14 ? 0.68 : Dnow < 20 ? 0.54 : Dnow < 26 ? 0.44 : Dnow < 31 ? 0.36 : 0.30;
+  const add = Math.pow(e.size / 2, EAT_P) * EAT_C * bandF;
   const maxArea = Math.PI * (HOLE_DMAX / 2) * (HOLE_DMAX / 2);
   holeState.area = Math.min(maxArea, holeState.area + add);
   holeState.eaten++;
@@ -3726,7 +3758,17 @@ function clampPitWall(e, pos, quat) {
   // どのアンカーが効くかはフェーズで異なる (接触/チップ中は
   // contactBase、drop 中は vertAnchor、倒れ込みは fromPos+pivot、
   // 傾き状態は leanFromPos+pivot)
-  if (Math.abs(totalX) > 0.001 || Math.abs(totalZ) > 0.001) {
+  // v17 (FB項目4): 書き戻しの凍結条件は「穴が落下開始位置から
+  // 1m 以上離れたか」で決める。書き戻し自体は壁に沿って滑らせる
+  // 正規の処理 (S28) だが、穴が移動し続ける間は毎フレーム穴側への
+  // 補正が積み重なり、傾いた建物が穴に付いて移動する「引きずられ」
+  // の実体だった (実機で最大約14秒)。穴が開始位置の近くにいる間
+  // (プレイヤーがその建物を食べている間) は滑りを活かし、離れたら
+  // アンカーを凍結してその場で倒れ切らせる。開始位置は
+  // startSwallow / 傾き開始時に holeBaseX/Z へ記録する
+  const anchorFrozen = e.holeBaseX !== undefined
+    && Math.hypot(holeState.pos.x - e.holeBaseX, holeState.pos.z - e.holeBaseZ) > 1.0;
+  if (!anchorFrozen && (Math.abs(totalX) > 0.001 || Math.abs(totalZ) > 0.001)) {
     const mv = (v) => { if (v) { v.x += totalX; v.z += totalZ; } };
     if (e.state === 'leaning') { mv(e.leanFromPos); mv(e.pivot); }
     else if (e.vertical && (e.vertPhase === 'tip' || e.vertPhase === 'contact')) mv(e.contactBase);
@@ -3807,9 +3849,16 @@ function applyDepthFade(e, bright) {
 // fadeDepth (ピット深さ連動) でほぼ真っ暗 (0.04) になる
 function fadeBySink(e, sink) {
   const topDepth = sink - (e.vertH ?? e.height);
+  // v17 (FB項目12・器化): 暗転の開始を深くへ後ろ倒しする。旧式は
+  // 上端が 0.3m 沈んだ時点から暗くなり始め、黒いピットの中で姿が
+  // 見える時間が短く「地面で溶けて消える」絵になっていた。上端が
+  // fadeDepth の約3割まで沈む間は明るさを保ち (黒の中で見え続け)、
+  // 底近くで暗転が完了する
+  const fd = e.fadeDepth ?? 2;
+  const start = fd * 0.30;
   const f = THREE.MathUtils.clamp(
-    (topDepth - 0.3) / Math.max(0.6, (e.fadeDepth ?? 2) - 0.3), 0, 1);
-  applyDepthFade(e, 1 - 0.96 * f);
+    (topDepth - start) / Math.max(0.6, fd - start), 0, 1);
+  applyDepthFade(e, 1 - 0.97 * f);
 }
 /* ---------- v11: 縁すり抜け対策 (支持率ゲート + 引っかかり帯) ---------- */
 // 実機指摘: 穴より少し大きい物や縁にまたがった物が、穴の縁をすり抜けて
@@ -4760,6 +4809,7 @@ function applyRestLift(e, dt, supported) {
 function aimLean(e, first) {
   const o = edibleTransform(e);
   e.leanFromPos = o.position.clone();
+  e.holeBaseX = holeState.pos.x; e.holeBaseZ = holeState.pos.z; // v17: 壁クランプ書き戻しの凍結判定用
   e.leanFromQuat = o.quaternion.clone();
   e.leanFromY = o.position.y;
   const dx = holeState.pos.x - e.pos.x, dz = holeState.pos.z - e.pos.z;
@@ -5063,7 +5113,13 @@ function updateSwallowVertical(e, dt) {
       // そこから沈降時計が残りの傾きと並行して進み始める
       if (supTip) {
         e.phaseT += dt; e.unsupT = 0; e.rebasedAway = false; e.supPrev = true;
-        if (e.phaseT / e.tipDurV >= 0.5 && sinkCovered(e)) {
+        // v17 (FB項目4): 傾きが最後まで進行し切った場合も確定とする。
+        // 旧条件 (覆い切り必須) だけでは、中心が開口の外にある大物が
+        // 覆われ率不足で永遠に確定せず、傾いたまま穴に運ばれ続けた
+        // (実機 v3 の約12秒)。覆われ率が傾き開始水準 (COV_ENTER) に
+        // 届いていることを最低条件にする
+        if ((e.phaseT / e.tipDurV >= 0.5 && sinkCovered(e))
+          || (e.phaseT >= e.tipDurV && coverageOf(e) >= COV_ENTER)) {
           e.sinkCommit = true;
           e.tipSinkDur = e.tipDurV; // 沈降時計の長さ (FALL_TOTAL から逆算済み)
           e.dropStarted = true;
@@ -5077,29 +5133,23 @@ function updateSwallowVertical(e, dt) {
       fadeBySink(e, 0);
       return;
     }
-    // v15.4: 確定後。支持ゲートと v15.3 の精算はそのまま使う
-    // (沈降時計の長さは確定時に決めた tipSinkDur)
+    // v17 (FB項目4): 確定後は穴の支持を見ない。傾き・沈降の両時計を
+    // 無条件に進め、その場で倒れ切る (方式(c): バランス点を越えたら
+    // 穴が離れても完了する)。旧実装の支持ゲート+v15.3 精算は「未確定
+    // の沈降が裏で進む」問題への対策だったが、確定後の落下にまで
+    // 効いており、穴が離れるたび沈降が止まって建物が穴に残り続けた
     const sinkDur = e.tipSinkDur || e.tipDurV;
-    if (supTip) {
-      e.phaseT += dt; e.tipSinkT = (e.tipSinkT ?? 0) + dt;
-      e.unsupT = 0; e.rebasedAway = false; e.supPrev = true;
-    } else {
-      e.unsupT = (e.unsupT || 0) + dt; e.supPrev = false;
-      if (e.unsupT > 0.2 && !e.rebasedAway) {
-        e.tipSinkT = tipTimeForSink(e,
-          restVisibleSink(e, tipSinkAt(e, Math.min(1, (e.tipSinkT ?? 0) / sinkDur))));
-        e.restLift = 0; e.rebasedAway = true;
-        e.sinkSounded = false; // v16: 沈降を巻き戻す精算では発音済みフラグも未消費へ戻す (主因対策。沈まなかった落下の音は「無かったこと」にする)
-      }
-    }
+    void supTip;
+    e.phaseT += dt; e.tipSinkT = (e.tipSinkT ?? 0) + dt;
+    e.unsupT = 0; e.rebasedAway = false; e.supPrev = true;
     const u = Math.min(1, e.phaseT / e.tipDurV);
     const tilt = hT + (fT - hT) * Math.pow(u, 1.7);
     e.vertSink = tipSinkAt(e, Math.min(1, (e.tipSinkT ?? 0) / sinkDur));
     poseVerticalContact(e, tilt, e.vertSink);
     fadeBySink(e, e.vertSink);
-    applyRestLift(e, dt, supTip); // v15.2: 離れている間は地面に静置
-    if (supTip) sinkSoundTry(e); // v16: 再試行は沈降が進むフレームだけ (drop 経路と同規則)
-    if (supTip && (e.tipSinkT ?? 0) >= sinkDur) finishSwallow(e);
+    applyRestLift(e, dt, true); // 確定後は静置リフトを解きながら沈める
+    sinkSoundTry(e);
+    if ((e.tipSinkT ?? 0) >= sinkDur) finishSwallow(e);
     return;
   }
   if (e.vertPhase === 'contact') {
@@ -5153,6 +5203,15 @@ function updateSwallowVertical(e, dt) {
   // いた沈降を差し引き、速度も開始速度へ戻して精算する
   // v16.1: 小物は確定した時点で「もう吸い込まれている」扱い。通過中に
   // 穴が離れても沈降を止めず・巻き戻さず、その場で吸い込み切る
+  // v17 切り分け (ハーネス S30a/S39): 縦落ち drop の支持ゲートは
+  // v16 仕様のままにする。実機で問題になった「引きずられ」の主因は
+  // 建物経路 (vertTip の確定停滞・帯2 B2 のゲート・壁クランプの
+  // アンカー書き戻し) であり、短い縦落ち (小物・ポール・木など) は
+  // 「穴が離れたら沈まず残り、戻れば通常時間で落ちる。発音済み
+  // フラグも精算で戻る」がユーザーの実機手順 (S39) で確認された
+  // 正しい挙動。無条件化すると高速通過した木が通過だけで消え、
+  // 発音後に引き離したポールが残らず回帰が壊れるため、対象を
+  // 建物経路に限る
   const supDrop = e.smallProp ? true : holeSupports(e);
   if (!supDrop) {
     e.unsupT = (e.unsupT || 0) + dt; e.supPrev = false;
@@ -5242,7 +5301,25 @@ function updateSwallow(dt) {
         else band = 3;
       } else if (fitL > D * 2.0) band = 3; // v15 (項目6): 移動体も同じ絶対条件を適用する
       else if (fitW <= D) band = 1; // 移動体は従来どおり size 判定 (帯1相当)
-      if (band === 1) {
+      // v17 (FB項目1/3): ポール類 (信号機・街灯・標識など fallClassOf
+      // が pole になる静止物) は帯2の傾き (lean) 経路へ入れない。
+      // 従来はアーム等の張り出しで fpW が開口を超えると帯2へ回り、
+      // かすり接触で傾いて音まで鳴り、確定後は支持ゲートと壁クランプ
+      // の書き戻しで引きずられた (実機 v1 の 1-a〜1-d)。ポール類は
+      // 中心が開口内に入ったときだけ縦落ちで捕捉し、それ以外 (縁
+      // かすり) は傾き・縁傾き・揺れ・音の全てを出さない二値の扱いに
+      // する。開始後の細部 (即吸い込み/持続条件) は startSwallow 側の
+      // pole 処理で分ける
+      // 注意: 判定は「ポールとして実際に捕捉する」場合だけにし、
+      // 成立しない場合は通常の帯判定へ落とす (if/else-if の連鎖で
+      // 帯2の倒れ処理まで巻き込むと、細い木などが倒れなくなる)
+      const poleHandled = isStatic && !e.toppled && fallClassOf(e) === 'pole'
+        && fitL <= D * 2.0 && dist <= hr * RIM_IN;
+      if (poleHandled) {
+        if (e.wobbling) resetWobble(e);
+        e.wobbleT = 0;
+        startSwallow(e, false, true);
+      } else if (band === 1) {
         if (e.wobbling) resetWobble(e);
         e.wobbleT = Math.max(0, (e.wobbleT || 0) - dt * 2);
         // フットプリント重なり判定（監査 H2）: 細長い物は中心が円外でも車体が
@@ -5433,7 +5510,11 @@ function updateSwallow(dt) {
       // 固定し、静置リフトで倒れた/傾いた姿勢のまま地面に残す。
       // 穴が戻れば次のフレームから続きが沈む。沈み切る直前
       // (dropT >= dropDur) は従来どおり完了させる
-      if ((e.dropSinkT ?? e.dropT) < e.dropDur && !holeSupports(e)) {
+      if ((e.dropSinkT ?? e.dropT) < e.dropDur && !e.committed && !holeSupports(e)) {
+        // v17 (FB項目4): committed (バランス点超過で確定) の落下は
+        // このゲートの対象外。その場で倒れ切るのが方式(c) の決定で、
+        // 旧実装は確定後もゲートで沈降が止まり、壁クランプの書き戻し
+        // と合わさって建物が穴に引きずられた (実機 v2 の約14秒)
         const duF = Math.min(1, e.dropT / e.dropDur);
         // v15.3: 沈降距離は沈降時計 (dropSinkT) から出す。傾きは
         // dropT のまま (見えている姿勢なので保持する)
@@ -5878,7 +5959,10 @@ function stepFrame(dt) {
     // 9.39 (D=15) / 9.05 (D=20) / 8.45 m/s (D=29 最大, 旧最大比 +12%)。
     // v7 の検討 (現行速度で消化率約89%、×1.2 で取り切る側) に対し、
     // v16 で町が約344m四方・対象 5,216 件へ増えた分の余裕の範囲内
-    const maxSpeed = 10.3 * (1 - 0.18 * growthSmooth);
+    const maxSpeed = 11.2 * (1 - 0.10 * growthSmooth);
+    // v17 (FB項目6): 最大時 (D=34, g=1) で約 10.1m/s = 旧最大時
+    // 8.45 の約1.2倍。序盤も 10.3 → 11.2 と控えめに底上げし、
+    // 低下率を 0.18 → 0.10 に緩めて大型時のもっさり感を解く
     const tvx = x * mag * maxSpeed, tvz = y * mag * maxSpeed;
     const blend = 1 - Math.exp(-dt * (mag > 0.01 ? 7.5 : 10)); // 離したときは速めに止まる
     holeState.vel.x += (tvx - holeState.vel.x) * blend;
