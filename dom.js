@@ -84,14 +84,9 @@ export function ensureDom() {
     Object.assign(b.style, btnCss, css);
     return b;
   };
-  mkBtn('btn-zoom-in', '<path d="M12 5v14M5 12h14"/>', {
-    right: 'calc(16px + env(safe-area-inset-right))', bottom: 'calc(78px + env(safe-area-inset-bottom))',
-  });
-  mkBtn('btn-zoom-out', '<path d="M5 12h14"/>', {
-    right: 'calc(16px + env(safe-area-inset-right))', bottom: 'calc(18px + env(safe-area-inset-bottom))',
-  });
-  // v12: 左下にボタン群を集約 (くねくねの配置の考え方: 左下に機能ボタン、
-  // 右側はズーム)。下から メニュー / 音量 / リセット の縦並び。
+  // v18: ズームボタン (btn-zoom-in/out) はユーザーズーム廃止に伴い生成しない
+  // v12: 左下にボタン群を集約 (くねくねの配置の考え方: 左下に機能ボタン)。
+  // 下から メニュー / 音量 / リセット の縦並び。
   // メニューは今回ボタンだけ (シートの中身は後段フェーズ)
   mkBtn('btn-reset', '<polyline points="2.5 4.5 2.5 10 8 10"/><path d="M4.6 15.5a8.5 8.5 0 1 0 2-8.9L2.5 10"/>', {
     left: 'calc(16px + env(safe-area-inset-left))', bottom: 'calc(138px + env(safe-area-inset-bottom))',

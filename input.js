@@ -1,7 +1,7 @@
 // input.js — フローティングジョイスティックとキー入力
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
-import { sfxUnlock } from './audio.js?v=17';
+import { sfxUnlock } from './audio.js?v=18';
 
 export const joy = { x: 0, y: 0, mag: 0 };
 {

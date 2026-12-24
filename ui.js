@@ -1,16 +1,17 @@
-// ui.js — リセット処理と操作ボタン (音量/ズーム/リセット)
+// ui.js — リセット処理と操作ボタン (音量/リセット/メニュー)
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
+// v18: ユーザーズーム廃止 (ボタン・状態・フックを削除)
 
 import * as THREE from 'three';
-import { ZOOM_MAX, ZOOM_MIN, ZOOM_STEP, setCamSnapPending, setZoomSmooth, setZoomTarget, zoomSmooth, zoomTarget } from './config.js?v=17';
-import { camDistFor, setCamDistSmooth } from './engine.js?v=17';
-import { edibles } from './edibles.js?v=17';
-import { respawnCar } from './traffic.js?v=17';
-import { respawnWalker } from './walkers.js?v=17';
-import { respawnAnimal, setAnimalMode } from './animals.js?v=17';
-import { HOLE_D0, applyHoleScale, holeState } from './hole.js?v=17';
-import { hardInitAudio, setSfxGrowthStage, setSfxMuted, sfxMaster, sfxMuted, sfxUnlock } from './audio.js?v=17';
-import { _probeQ, _pv, _qInv, applyDepthFade, applyEdiblePose, clearEdgeLean, edibleTransform, resetWobble } from './fall.js?v=17';
+import { setCamSnapPending } from './config.js?v=18';
+import { camDistFor, setCamDistSmooth } from './engine.js?v=18';
+import { edibles } from './edibles.js?v=18';
+import { respawnCar } from './traffic.js?v=18';
+import { respawnWalker } from './walkers.js?v=18';
+import { respawnAnimal, setAnimalMode } from './animals.js?v=18';
+import { HOLE_D0, applyHoleScale, holeState } from './hole.js?v=18';
+import { hardInitAudio, setSfxGrowthStage, setSfxMuted, sfxMaster, sfxMuted, sfxUnlock } from './audio.js?v=18';
+import { _probeQ, _pv, _qInv, applyDepthFade, applyEdiblePose, applyGhost, clearEdgeLean, edibleTransform, resetWobble } from './fall.js?v=18';
 
 export function clearFallFlags(e) {
   // v16 (監査 F-中8): 落下まわりのフラグを一括で初期状態へ戻す。
@@ -28,7 +29,7 @@ export function resetTown() {
     if (e.toppled || e.state === 'toppling') {
       if (e.standPos && e.standQuat) {
         if (e.type === 'obj') e.obj.visible = true;
-        if (e.type === 'obj' || e.type === 'inst') applyDepthFade(e, 1);
+        if (e.type === 'obj' || e.type === 'inst') { applyDepthFade(e, 1); applyGhost(e, 1); } // v18: ゴーストも戻す
         applyEdiblePose(e, e.standPos, e.standQuat);
         e.baseQuat.copy(e.standQuat);
       }
@@ -57,7 +58,7 @@ export function resetTown() {
     if (e.state === 'leaning') {
       // v14: 傾いたまま残った物も、リセットでは静止姿勢へ戻す
       if (e.type === 'obj') e.obj.visible = true;
-      if (e.type === 'obj' || e.type === 'inst') applyDepthFade(e, 1);
+      if (e.type === 'obj' || e.type === 'inst') { applyDepthFade(e, 1); applyGhost(e, 1); }
       applyEdiblePose(e, _pv.set(e.pos.x, e.pos.y, e.pos.z), e.baseQuat);
       e.leanProg = 0; e.leanAngle = 0;
       e.state = 'idle';
@@ -98,7 +99,7 @@ export function resetTown() {
     // obj / inst: 開始時に保存した静止姿勢 (fromPos/fromQuat) へ戻す
     if (e.fromPos && e.fromQuat) {
       if (e.type === 'obj') e.obj.visible = true;
-      applyDepthFade(e, 1); // v13: inst の instanceColor フェードも戻す
+      applyDepthFade(e, 1); applyGhost(e, 1); // v13: inst の instanceColor フェードも戻す / v18: ゴーストも戻す
       // v16: 縁接触の傾きを蓄積したまま落下が始まった物は fromQuat に
       // その傾きが含まれている。リセットは町の初期状態へ揃えるため、
       // 蓄積傾きがある物は baseQuat (配置時の姿勢) で戻し、蓄積も消す
@@ -119,18 +120,8 @@ export function resetTown() {
   setCamSnapPending(true); // カメラはなめらかに追わず即座にスポーンへ
 }
 window.__resetTown = resetTown; // 検証用
-window.__zoomDebug = () => ({ target: +zoomTarget.toFixed(2), smooth: +zoomSmooth.toFixed(3) });
-window.__setZoom = (v) => { // 検証用: 倍率を即時設定
-  setZoomTarget(THREE.MathUtils.clamp(+v || 1, 0.05, ZOOM_MAX));
-  setZoomSmooth(zoomTarget);
-  syncZoomButtons();
-};
-export function syncZoomButtons() {
-  const bi = document.getElementById('btn-zoom-in');
-  const bo = document.getElementById('btn-zoom-out');
-  if (bi) bi.style.opacity = zoomTarget >= ZOOM_MAX - 1e-6 ? '0.35' : '1';
-  if (bo) bo.style.opacity = zoomTarget <= ZOOM_MIN + 1e-6 ? '0.35' : '1';
-}
+// v18: ユーザーズーム廃止に伴い、ズーム用フック (__zoomDebug/__setZoom)
+// とボタン同期 (syncZoomButtons) は削除した
 export const VOL_SVG_ON = '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6.5 9H3v6h3.5L11 19z"/><path d="M15 9.5a4 4 0 0 1 0 5"/><path d="M17.5 7a7.5 7.5 0 0 1 0 10"/></svg>';
 export const VOL_SVG_OFF = '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6.5 9H3v6h3.5L11 19z"/><path d="M16 9.5l6 5M22 9.5l-6 5"/></svg>';
 export function syncVolumeButton() {
@@ -155,8 +146,6 @@ export function bindControlButtons() {
     el.addEventListener('touchstart', e => { e.preventDefault(); e.stopPropagation(); }, { passive: false });
     el.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); });
   };
-  bind('btn-zoom-in', () => { setZoomTarget(Math.min(ZOOM_MAX, +(zoomTarget + ZOOM_STEP).toFixed(2))); syncZoomButtons(); });
-  bind('btn-zoom-out', () => { setZoomTarget(Math.max(ZOOM_MIN, +(zoomTarget - ZOOM_STEP).toFixed(2))); syncZoomButtons(); });
   bind('btn-reset', () => resetTown());
   // v12: 音量オン/オフ (マスターゲインの切替。アイコンも状態に追随)
   // v15 (項目5): ON への切替は、復旧フラグの状態によらず無条件に
@@ -175,7 +164,6 @@ export function bindControlButtons() {
   // v12: メニューは今回ボタンだけ (中身は後段フェーズ)。押しても何も
   // 起きないが、ジョイスティックへは伝播しない (bind の共通処理)
   bind('btn-menu', () => { });
-  syncZoomButtons();
   syncVolumeButton();
 }
 bindControlButtons();

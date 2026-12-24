@@ -2,9 +2,9 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { scene } from './engine.js?v=17';
-import { M } from './loader.js?v=17';
-import { pickRoofSlot, roofMatsByMaterial } from './town-data.js?v=17';
+import { scene } from './engine.js?v=18';
+import { M } from './loader.js?v=18';
+import { pickRoofSlot, roofMatsByMaterial } from './town-data.js?v=18';
 
 export const EDIBLE_DEFS = new Map(); // modelKey -> { size, kind, indiv? }
 export function defEdibles(M) {
@@ -113,6 +113,24 @@ export function defEdibles(M) {
   B('kcPredioAlto', 1.9, 'building', 1.9);
   B('megaTorre', 1.27, 'building', 1.22); // v17: def はモデル単位 (原寸 1.27x1.22m)。旧値 19/20 は実効メートルで書かれており、e.size が実寸の約15倍 (285〜304m) になって成長値 (1棟で上限超過) と到達判定が壊れていた。実測フットプリントは scale 15〜17 で 18.3〜20.3m
   B('cafe', 4.6, 'house'); B('bookshop', 4.2, 'house'); B('townhouse', 3.6, 'house');
+  // v18: 素材ミックス統合 (全て CC0、CREDITS.md v18 節参照)。
+  // KayKit City Builder Bits (1単位 ≒ 4.9m、寸法は単位寸法)
+  for (const [k, s, l] of [['kkA', 1.21, 1.45], ['kkB', 1.30, 1.61], ['kkC', 1.21, 1.30], ['kkD', 1.30, 1.61],
+    ['kkE', 1.45, 2.01], ['kkF', 1.30, 2.01], ['kkG', 1.45, 2.01], ['kkH', 1.30, 2.01]]) B(k, s, 'building', l);
+  for (const k of ['kkAw', 'kkBw', 'kkCw', 'kkDw', 'kkEw', 'kkFw', 'kkGw', 'kkHw']) B(k, 2.0, 'building', 2.0);
+  B('kkTower', 0.5, 'mid', 0.5); // 給水塔 (v18 では読み込み・配置を見送り。定義のみ残す)
+  P('kkSedan', 0.42, 'car', 0.94); P('kkTaxi', 0.42, 'car', 0.94); P('kkPolice', 0.42, 'car', 0.94);
+  P('kkWagon', 0.42, 'car', 0.94); P('kkHatch', 0.42, 'car', 0.81);
+  P('kkLight', 0.27); P('kkHydrant', 0.14); P('kkDumpster', 0.35, 'mid', 0.57);
+  P('kkBench', 0.4); P('kkBush', 0.19); P('kkBoxA', 0.2); P('kkBoxB', 0.2);
+  P('kkTrashA', 0.15); P('kkTrashB', 0.15);
+  // Seahill Buildings european (実メートル寸法、歴史地区用)
+  B('shHouse3', 3.02, 'house', 3.8); B('shHouse4', 3.02, 'house', 3.8); B('shHouse5', 3.02, 'house', 3.8);
+  B('shMarket', 3.8, 'house', 3.8); B('shTemple', 2.13, 'building', 3.61);
+  B('shCenter', 5.34, 'building', 5.34); B('shWatch', 1.9, 'mid', 2.15);
+  P('shWall', 1.4, 'mid', 2.1); P('shWallGate', 1.6, 'mid', 2.0); P('shWallPost', 1.7, 'mid', 1.7);
+  // haruka Japanese Town Vol.2 (実メートル寸法、間引き済み、和風区画用)
+  B('hjHouseS', 9.06, 'house', 11.0); B('hjHouseT', 10.81, 'house', 13.5);
   for (const k of ['hA', 'hB', 'hC', 'hD', 'hE', 'hF']) B(k, 1.1, 'house');
   for (const k of ['indA', 'indB', 'indC', 'indD', 'indE', 'indF', 'indG', 'indH', 'indI', 'indJ']) B(k, 2.0);
   B('kiosk', 3.2, 'house'); B('bandstand', 5.5, 'house'); B('tower', 2.8, 'mid');
