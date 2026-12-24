@@ -3,15 +3,15 @@
 // v18: ユーザーズーム廃止 (ボタン・状態・フックを削除)
 
 import * as THREE from 'three';
-import { setCamSnapPending } from './config.js?v=19';
-import { camDistFor, setCamDistSmooth } from './engine.js?v=19';
-import { edibles } from './edibles.js?v=19';
-import { respawnCar } from './traffic.js?v=19';
-import { respawnWalker } from './walkers.js?v=19';
-import { respawnAnimal, setAnimalMode } from './animals.js?v=19';
-import { HOLE_D0, applyHoleScale, holeState } from './hole.js?v=19';
-import { hardInitAudio, setSfxGrowthStage, setSfxMuted, sfxMaster, sfxMuted, sfxUnlock } from './audio.js?v=19';
-import { _probeQ, _pv, _qInv, applyDepthFade, applyEdiblePose, clearEdgeLean, edibleTransform, resetWobble } from './fall.js?v=19';
+import { setCamSnapPending } from './config.js?v=20';
+import { camDistFor, setCamDistSmooth } from './engine.js?v=20';
+import { edibles } from './edibles.js?v=20';
+import { respawnCar } from './traffic.js?v=20';
+import { respawnWalker } from './walkers.js?v=20';
+import { respawnAnimal, setAnimalMode } from './animals.js?v=20';
+import { HOLE_D0, applyHoleScale, holeState } from './hole.js?v=20';
+import { hardInitAudio, setSfxGrowthStage, setSfxMuted, sfxMaster, sfxMuted, sfxUnlock } from './audio.js?v=20';
+import { _probeQ, _pv, _qInv, applyDepthFade, applyEdiblePose, clearEdgeLean, edibleTransform, resetWobble } from './fall.js?v=20';
 
 export function clearFallFlags(e) {
   // v16 (監査 F-中8): 落下まわりのフラグを一括で初期状態へ戻す。
@@ -21,6 +21,8 @@ export function clearFallFlags(e) {
   e.phaseT = 0; e.unsupT = 0; e.rebasedAway = false; e.supPrev = true; e.restLift = 0;
   e.committed = false; e.held = false; e.holdT = 0;
   e.bldFall = false; e.bldPhase = null; e.bldSink = 0; e.bldSinkT = 0; e.bldT = 0; e.bldAngle = 0; // v19
+  e.physAng = 0; e.physOmega = 0; e.physSink = 0; e.physSinkVel = 0; e.physVisSink = 0; // v20: 物理状態
+  e.physSlideX = 0; e.physSlideZ = 0; e.physGoneT = 0; e.physCov = 0;
 }
 export function resetTown() {
   for (const e of edibles) {

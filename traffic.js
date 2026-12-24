@@ -2,10 +2,10 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { hash2 } from './config.js?v=19';
-import { scene } from './engine.js?v=19';
-import { EDIBLE_DEFS, regEdible } from './edibles.js?v=19';
-import { ROAD_XS, ROAD_ZS } from './town-data.js?v=19';
+import { hash2 } from './config.js?v=20';
+import { scene } from './engine.js?v=20';
+import { EDIBLE_DEFS, regEdible } from './edibles.js?v=20';
+import { ROAD_XS, ROAD_ZS } from './town-data.js?v=20';
 
 export const LANE = 1.2;
 export const STOP_D = 5.4;
