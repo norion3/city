@@ -2,14 +2,14 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { scene } from './engine.js?v=20';
-import { M } from './loader.js?v=20';
-import { EDIBLE_DEFS, _zeroM4, edibles } from './edibles.js?v=20';
-import { cars, simTime } from './traffic.js?v=20';
-import { walkers } from './walkers.js?v=20';
-import { animals } from './animals.js?v=20';
-import { EAT_C, EAT_P, HOLE_DMAX, applyHoleScale, groundYAt, holeGroundY, holeState, pitDepthFor } from './hole.js?v=20';
-import { sfxDrop, sfxGrowthCheck, sfxTopple } from './audio.js?v=20';
+import { scene } from './engine.js?v=21';
+import { M } from './loader.js?v=21';
+import { EDIBLE_DEFS, _zeroM4, edibles } from './edibles.js?v=21';
+import { cars, simTime } from './traffic.js?v=21';
+import { walkers } from './walkers.js?v=21';
+import { animals } from './animals.js?v=21';
+import { EAT_C, EAT_P, HOLE_DMAX, applyHoleScale, groundYAt, holeGroundY, holeState, pitDepthFor } from './hole.js?v=21';
+import { sfxDrop, sfxGrowthCheck, sfxTopple } from './audio.js?v=21';
 
 export const HANG_DUR = { prop: 0.11, mid: 0.22, car: 0.28, house: 0.44, building: 0.55 };
 export const TIP_DUR = { prop: 0.26, mid: 0.36, car: 0.44, house: 0.68, building: 0.95 };
@@ -403,9 +403,9 @@ export function startSwallow(e, catchMode = false, vertical = false) {
  * なるよう係数を置く (決め打ちの再生時間ではなく物理量の結果)
  * 音: v18/v19 の仕様のまま (沈下が実際に進むフレームで1回、
  * 素材別分離を維持。横倒しで終わる場合は着地音のみ) */
-export const BLD_G_TIP = 30;    // 倒れの重力係数 (振り子の角加速度)
-export const BLD_G_SINK = 30;   // 沈下の重力係数 (覆われ率で効く)
-export const BLD_SLIDE_MAX = 1.5; // ズルズル引き寄せの最大速度 (m/s)
+export const BLD_G_TIP = 36;    // 倒れの重力係数 (振り子の角加速度) v21: 30→36 + 高さ補正 (updateBldFall)
+export const BLD_G_SINK = 48;   // 沈下の重力係数 (覆われ率で効く) v21: 30→48 (全体に遅いという実機指摘)
+export const BLD_SLIDE_MAX = 2.6; // ズルズル引き寄せの最大速度 (m/s) v21: 1.5→2.6
 export function bldExtentToward(e, ux, uz) {
   if (!e.basePts || !e.basePts.length) return Math.max(e.fpW || e.size, e.fpL || e.len);
   const o = edibleTransform(e);
@@ -544,8 +544,25 @@ export function poseBldPhys(e) {
     _pv.set(ax, e.fromY, az);
   }
   _pv.y -= e.physSink;
-  const bandOnly = (e.physToppled || e.physAng >= 1.2) && (e.physCov || 0) >= 0.45;
-  const lift = hullLift(e, _pv, _q2, bandOnly, 40);
+  // v21: 覆われ率が 0.30 以上なら、倒れていなくても帯だけの解決
+  // (win 0.9) に切り替える。旧実装は立位の間ずっと全面解決
+  // (win 40) で、四隅が開口の外に残る建物は角の支持に沈下が
+  // 全て相殺され、穴の真下でも永遠に沈まなかった (v20 実機で
+  // 「建物が落ちない・残る」の主因)。閾値は開口 (0.86R) 基準の
+  // 覆われ率で、穴より一回り大きい家 (D=8 対 11.3×7.0m で
+  // cov≈0.31) も届く値にした。覆われ率が低い間は従来どおり
+  // 全面解決で地面にしっかり乗せる (穴のない所は沈まない)
+  const bandOnly = (e.physToppled || e.physAng >= 1.2) || (e.physCov || 0) >= 0.30;
+  let lift = hullLift(e, _pv, _q2, bandOnly, bandOnly ? 0.9 : 40);
+  // v21: 覆われ率が高い立位の建物ではリフトを 0.35m で頭打ちに
+  // する。帯の内側寄りの点は本来ピット壁面に沿って沈むはずだが、
+  // 帯を平坦な縁として解くと沈下と同量のリフトが返り続け、
+  // 「可視沈下 + 0.35m」クランプと噛み合って沈下が 0 に固定
+  // される (真下に穴がある建物が永遠に沈まない主因の残り)。
+  // 頭打ちにより、支持の効きは最初の 0.35m だけに限定され、
+  // それを超えた分は穴へ沈んでいく。覆われ率が低い間は従来
+  // どおり全面のリフトで地面に乗る (穴のない所は沈まない)
+  if (bandOnly && !e.physToppled && e.physAng < 1.2) lift = Math.min(lift, 0.35);
   if (lift > 0.002) _pv.y += lift;
   e.physVisSink = Math.max(0, e.physSink - (lift > 0.002 ? lift : 0));
   applyEdiblePose(e, _pv, _q2);
@@ -616,7 +633,10 @@ export function updateBldFall(e, dt) {
     const comRel = -pS * Math.cos(e.physAng) + hHalf * Math.sin(e.physAng);
     if (comRel > 0) {
       const d2 = pS * pS + hHalf * hHalf; // 支点→重心の距離^2 (回転で不変)
-      e.physOmega += (BLD_G_TIP * comRel / d2) * dt;
+      // v21: 高い建物ほど倒れが遅くなる (α ∝ 1/d2) のを高さ補正で
+      // 均す。倒れ時間が高さによらず概ね揃うようにする
+      const tipK = THREE.MathUtils.clamp(hHalf / 9, 1, 5);
+      e.physOmega += (BLD_G_TIP * tipK * comRel / d2) * dt;
     } else {
       e.physOmega *= Math.max(0, 1 - 5 * dt);
       if (e.physOmega < 0.005) e.physOmega = 0;
@@ -631,7 +651,11 @@ export function updateBldFall(e, dt) {
    * 入れない大きさの間は進めない (橋渡し状態で静止する) */
   const canSink = fits || cov >= 0.8;
   if (canSink && cov > 0.02) {
-    e.physSinkVel = Math.min(14, e.physSinkVel + BLD_G_SINK * cov * dt);
+    // v21: 沈下速度の上限を姿勢の垂直寸法に連動させる (高い建物
+    // ほど沈む距離が長く、一律 14 m/s では所要時間が延びすぎた。
+    // 最高層でも総所要が 3 秒に収まるよう係数を決めた)
+    const vCap = Math.min(85, 14 + (e.vertH || e.height || 8) * 0.55);
+    e.physSinkVel = Math.min(vCap, e.physSinkVel + BLD_G_SINK * cov * dt);
   } else {
     e.physSinkVel *= Math.max(0, 1 - 4 * dt);
   }
@@ -651,7 +675,7 @@ export function updateBldFall(e, dt) {
    * の不具合と、穴のない地面へ沈んで見える絵の両方を防ぐ */
   if (e.physSink > e.physVisSink + 0.35) {
     e.physSink = e.physVisSink + 0.35;
-    e.physSinkVel = Math.min(e.physSinkVel, 1.0);
+    e.physSinkVel = Math.min(e.physSinkVel, 3.0); // v21: 1.0→3.0 (クランプ解除後の再加速の鈍さを緩和)
   }
   e.bldSink = e.physVisSink;
   fadeBySink(e, e.physVisSink);
@@ -1801,9 +1825,9 @@ export function resetWobble(e) {
  * 確定 (commit) する。達しないうちに穴が離れれば、物は傾いたまま
  * その場に残る (直立へは戻さない)。再び覆われれば続きから進行する。
  * 捕捉は覆われ率 (面積ベース) で判定し、穴追従・中心引き寄せはしない */
-export const LEAN_TIME = { prop: 0.45, mid: 0.6, car: 0.6, house: 1.0, building: 1.4 }; // 完全な覆われでバランス点に達する秒数
+export const LEAN_TIME = { prop: 0.35, mid: 0.42, car: 0.45, house: 1.0, building: 1.4 }; // 完全な覆われでバランス点に達する秒数 v21: 中型以下を短縮 (中速で通過する穴でも確定まで届かず傾いたまま残る実害の対策)
 export const COV_ENTER = 0.18; // 覆われ率がこれ以上で傾きが進行し始める
-export const COV_FULL = 0.65;  // 覆われ率がこれ以上で最速進行
+export const COV_FULL = 0.55;  // 覆われ率がこれ以上で最速進行 v21: 0.65→0.55 (幾何上 0.65 に届かない中型物の確定経路を確保)
 // 覆われ率: フットプリント矩形 (ローカル軸実寸) を 7x7 に割り、開口円
 // (0.86R) 内に入る割合。支持率 (接地輪郭点ベース) は外周に偏り、
 // 中心を覆っても大きな物ほど高く出てしまうため、面積ベースで測る
@@ -2022,7 +2046,7 @@ export function updateLean(e, dt) {
     // あった (監査の実測)。下限により最悪でも LEAN_TIME の 2 倍で
     // バランス点に達する (ビルで 2.8 秒が上限)
     const rawRate = (cov - COV_ENTER) / (COV_FULL - COV_ENTER);
-    rate = rawRate <= 0 ? 0 : 0.5 + 0.5 * Math.min(1, rawRate);
+    rate = rawRate <= 0 ? 0 : 0.65 + 0.35 * Math.min(1, rawRate); // v21: 下限 0.5→0.65 (通過する穴でもバランス点へ届かせる)
   }
   if (rate > 0 && e.leanProg < 1) {
     if (facing < 0.55 && (e.leanProg || 0) > 0.02) aimLean(e, false); // 穴が横へ回り込んだら照準し直す

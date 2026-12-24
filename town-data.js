@@ -2,8 +2,8 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { TILE, hash2 } from './config.js?v=20';
-import { M } from './loader.js?v=20';
+import { TILE, hash2 } from './config.js?v=21';
+import { M } from './loader.js?v=21';
 
 export const ROAD_T = [-18, -14, -10, -6, -2, 2, 6, 10, 14, 18]; // road tile coords — v16: 外周道路を追加し 10x10 交差点へ
 export const TILE_MIN = -21, TILE_MAX = 21; // v16: タイル座標の範囲 (ブロック端 +-21)
