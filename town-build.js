@@ -1,0 +1,867 @@
+// town-build.js — 町生成 (区画・公園・小物・街灯・スポーン・駐車)
+// main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
+
+import * as THREE from 'three';
+import { TILE, hash2 } from './config.js?v=17';
+import { patchGroundMaterial, renderer, scene } from './engine.js?v=17';
+import { M, loadModel, place, setLoadProgress } from './loader.js?v=17';
+import { defEdibles, flushInstanced, placeI } from './edibles.js?v=17';
+import { BLOCKS, DT_CENTER, ROAD_XS, ROAD_ZS, TILE_MAX, TILE_MIN, ZONES, blockOf, isRoadT, prepareRoofVariants, roadDir } from './town-data.js?v=17';
+import { initTraffic } from './traffic.js?v=17';
+
+export async function buildCity() {
+  const paths = {
+    roadStraight: 'assets/roads/road-straight.glb', roadCross: 'assets/roads/road-crossroad.glb',
+    roadCrossing: 'assets/roads/road-crossing.glb', tileLow: 'assets/roads/tile-low.glb',
+    lightSq: 'assets/roads/light-square.glb', lightCv: 'assets/roads/light-curved.glb',
+    traffic: 'assets/roads/traffic-light.glb',
+    bA: 'assets/buildings/building-a.glb', bB: 'assets/buildings/building-b.glb',
+    bC: 'assets/buildings/building-c.glb', bD: 'assets/buildings/building-d.glb',
+    bE: 'assets/buildings/building-e.glb', bF: 'assets/buildings/building-f.glb',
+    skyA: 'assets/buildings/building-skyscraper-a.glb', skyC: 'assets/buildings/building-skyscraper-c.glb',
+    // v6: 素材パック取り込み (全て CC0、CREDITS.md v6 節参照)
+    skyB: 'assets/buildings/building-skyscraper-b.glb', skyD: 'assets/buildings/building-skyscraper-d.glb',
+    skyE: 'assets/buildings/building-skyscraper-e.glb',
+    bG: 'assets/buildings/building-g.glb', bH: 'assets/buildings/building-h.glb',
+    bL: 'assets/buildings/building-l.glb', bM: 'assets/buildings/building-m.glb',
+    kcPredio: 'assets/buildings/kc-predio.glb', kcHotel: 'assets/buildings/kc-hotel.glb',
+    kcApt: 'assets/buildings/kc-apt.glb', kcMisto: 'assets/buildings/kc-misto.glb',
+    rtTower: 'assets/buildings/rt-highrise.glb', rtOffice: 'assets/buildings/rt-office.glb',
+    kcShopping: 'assets/town/kc-shopping.glb', // v11: kcMercado はちらつきのため除外 (読込停止)
+    kcRest: 'assets/town/kc-restaurante.glb', kcLoja: 'assets/town/kc-loja.glb',
+    kcSobrado: 'assets/houses/kc-sobrado.glb', kcTerraco: 'assets/houses/kc-terraco.glb',
+    kcGeminadas: 'assets/houses/kc-geminadas.glb',
+    // v11: kit-cidade 未使用在庫から住宅 5 種を追加 (全て 1.9 グリッド寸法で
+    // 既存 kc 住宅と同クラス。CC0、CREDITS 参照)
+    kcCasaMedia: 'assets/houses/kc-casa-media.glb', kcCasaSimplesB: 'assets/houses/kc-casa-simples-b.glb',
+    kcCasaSimplesC: 'assets/houses/kc-casa-simples-c.glb', kcCasaSotao: 'assets/houses/kc-casa-sotao.glb',
+    kcCasaMadeira: 'assets/houses/kc-casa-madeira.glb',
+    // v5: 未使用在庫から追加した建物バリエーション
+    // v11: vinApt1/vinApt2 はちらつきのため除外 (読込停止)
+    // v6 キュレーション: aoSky/aoApt/aoHouse/aoTower は質感が街に合わず
+    // 配置から外したため読み込み自体も廃止 (ao-tower は ao-sky の複製で
+    // 二重取得になっていた分も含め約2.6MB の取得削減)
+    aoGas: 'assets/town/ao-gas.glb',
+    megaTorre: 'assets/buildings/mega-torre.glb', kcPredioAlto: 'assets/buildings/kc-predio-alto.glb',
+    indO: 'assets/industrial/building-o.glb', indP: 'assets/industrial/building-p.glb',
+    indS: 'assets/industrial/building-s.glb', indT: 'assets/industrial/building-t.glb',
+    indK: 'assets/industrial/building-k.glb', indL: 'assets/industrial/building-l.glb',
+    indM: 'assets/industrial/building-m.glb', indN: 'assets/industrial/building-n.glb',
+    indQ: 'assets/industrial/building-q.glb', indR: 'assets/industrial/building-r.glb',
+    hA: 'assets/houses/building-type-a.glb', hB: 'assets/houses/building-type-b.glb',
+    hC: 'assets/houses/building-type-c.glb', hD: 'assets/houses/building-type-d.glb',
+    hE: 'assets/houses/building-type-e.glb', hF: 'assets/houses/building-type-f.glb',
+    hG: 'assets/houses/building-type-g.glb', hJ: 'assets/houses/building-type-j.glb',
+    hK: 'assets/houses/building-type-k.glb', hN: 'assets/houses/building-type-n.glb',
+    hR: 'assets/houses/building-type-r.glb', hU: 'assets/houses/building-type-u.glb',
+    driveway: 'assets/houses/driveway-short.glb', fence: 'assets/houses/fence-low.glb',
+    treeL: 'assets/houses/tree-large.glb', treeS: 'assets/houses/tree-small.glb',
+    // v6 追加6: AgentOnAir City (CC0) の働く車 + ランドマークタワー
+    amb: 'assets/cars/ambulance.glb', fireTruck: 'assets/cars/fire-truck.glb',
+    bus: 'assets/cars/bus.glb', schoolBus: 'assets/cars/school-bus.glb',
+    garbage: 'assets/cars/garbage-truck.glb', iceCream: 'assets/cars/icecream-truck.glb',
+    // v6 追加6: kit-cidade 施設 (CC0)。病院・学校・消防署・警察署・遊園地・映画館
+    kcHospital: 'assets/buildings/kc-hospital.glb', kcSchool: 'assets/buildings/kc-school.glb',
+    kcFireSt: 'assets/buildings/kc-fire-station.glb', kcPolice: 'assets/buildings/kc-police.glb',
+    kcParque: 'assets/buildings/kc-parque.glb', kcCinema: 'assets/buildings/kc-cinema.glb',
+    // v7 追加B: 遊園地を一体物から分解した分割モデル (tools/split-parque)。
+    // pqBase は地面ベース (静的)、他はアトラクション単位の吸い込み対象
+    pqBase: 'assets/buildings/parque-base.glb',
+    pqWheel: 'assets/buildings/parque-pqWheel.glb', pqCarousel: 'assets/buildings/parque-pqCarousel.glb',
+    pqCoaster: 'assets/buildings/parque-pqCoaster.glb', pqTicket: 'assets/buildings/parque-pqTicket.glb',
+    pqStall95: 'assets/buildings/parque-pqStall95.glb', pqStall165: 'assets/buildings/parque-pqStall165.glb',
+    pqStall235: 'assets/buildings/parque-pqStall235.glb',
+    pqPiece0: 'assets/buildings/parque-pqPiece0.glb', pqPiece1: 'assets/buildings/parque-pqPiece1.glb',
+    pqPiece2: 'assets/buildings/parque-pqPiece2.glb', pqPiece3: 'assets/buildings/parque-pqPiece3.glb',
+    pqPiece4: 'assets/buildings/parque-pqPiece4.glb', pqPiece5: 'assets/buildings/parque-pqPiece5.glb',
+    sedan: 'assets/cars/sedan.glb', taxi: 'assets/cars/taxi.glb', suv: 'assets/cars/suv.glb',
+    van: 'assets/cars/van.glb', hatch: 'assets/cars/hatchback-sports.glb',
+    police: 'assets/cars/police.glb', delivery: 'assets/cars/delivery.glb',
+    treeDef: 'assets/nature/tree_default.glb', treeDet: 'assets/nature/tree_detailed.glb',
+    // kayque street props (CC0, metre scale)
+    mailbox: 'assets/props/mailbox.glb', parkBench: 'assets/props/park_bench.glb',
+    hydrant: 'assets/props/fire_hydrant.glb', phoneBooth: 'assets/props/phone_booth.glb',
+    busShelter: 'assets/props/bus_shelter.glb', trashBin: 'assets/props/street_trash_bin.glb',
+    wheelBin: 'assets/props/wheeled_trash_container.glb', cone: 'assets/props/traffic_cone.glb',
+    coneS: 'assets/props/traffic_cone_small.glb', parkMeter: 'assets/props/parking_meter.glb',
+    shopCart: 'assets/props/shopping_cart.glb', bikeRack: 'assets/props/bike_rack.glb',
+    bollard: 'assets/props/bollard.glb', stopSign: 'assets/props/octagonal_stop_sign.glb',
+    planter: 'assets/props/concrete_planter.glb', potPlant: 'assets/props/potted_plant.glb',
+    hedgeLong: 'assets/props/trimmed_hedge.glb', bush: 'assets/props/bush.glb',
+    magStand: 'assets/props/magazine_stand.glb', popcorn: 'assets/props/popcorn_cart.glb',
+    pole: 'assets/props/telegraph_pole.glb', totem: 'assets/props/information_totem.glb',
+    crate: 'assets/props/market_crate_fruit.glb', picket: 'assets/props/white_picket_fence.glb',
+    ceramicPot: 'assets/props/ceramic_pot.glb', sapling: 'assets/props/sapling_leafy.glb',
+    palm: 'assets/props/palm_tree_small.glb', fern: 'assets/props/fern_large.glb',
+    clump: 'assets/props/broadleaf_clump.glb', flowerBush: 'assets/props/flowering_bush.glb',
+    warnSign: 'assets/props/warning_sign.glb',
+    aoPhone: 'assets/props/ao-phone.glb', aoNews: 'assets/props/ao-news.glb',
+    aoBusSign: 'assets/props/ao-bussign.glb', aoJersey: 'assets/props/ao-jersey.glb',
+    aoSandbags: 'assets/props/ao-sandbags.glb', aoPsign: 'assets/props/ao-psign.glb',
+    aoMailbox: 'assets/props/ao-mailbox.glb', aoBench: 'assets/props/ao-bench.glb',
+    // park pack (CC0, metre scale)
+    swing: 'assets/park/swing-set.glb', swing2: 'assets/park/swing2.glb',
+    slide: 'assets/park/slide.glb', seesaw: 'assets/park/seesaw.glb',
+    roundabout: 'assets/park/roundabout.glb', monkey: 'assets/park/monkey-bars.glb',
+    climb: 'assets/park/climbing-frame.glb', rope: 'assets/park/rope-climber.glb',
+    rocker: 'assets/park/spring-rocker.glb', springDuck: 'assets/park/spring-duck.glb',
+    sandpit: 'assets/park/sandpit.glb', tower: 'assets/park/play-tower.glb',
+    pBench: 'assets/park/bench.glb', picnic: 'assets/park/picnic-table.glb',
+    pLamp: 'assets/park/lamp-post.glb', kiosk: 'assets/park/kiosk.glb',
+    fountain: 'assets/park/fountain.glb', flowerBed: 'assets/park/flower-bed.glb',
+    hedge: 'assets/park/hedge.glb', shrub: 'assets/park/shrub.glb',
+    pTreeB: 'assets/park/tree-broad.glb', pTreeC: 'assets/park/tree-conifer.glb',
+    pondEdge: 'assets/park/pond-edge.glb', pergola: 'assets/park/pergola.glb',
+    notice: 'assets/park/notice-board.glb', pLitter: 'assets/park/litter-bin.glb',
+    dogBin: 'assets/park/dog-bin.glb', pBikeRack: 'assets/park/bike-rack.glb',
+    pBollard: 'assets/park/bollard.glb', safetyB: 'assets/park/safety-blue.glb',
+    safetyM: 'assets/park/safety-multi.glb', pathTile: 'assets/park/path-tile.glb',
+    bandstand: 'assets/park/bandstand.glb',
+    // kenney industrial + retro (CC0)
+    indA: 'assets/industrial/building-a.glb', indB: 'assets/industrial/building-b.glb',
+    indC: 'assets/industrial/building-c.glb', indD: 'assets/industrial/building-d.glb',
+    indE: 'assets/industrial/building-e.glb', indF: 'assets/industrial/building-f.glb',
+    indG: 'assets/industrial/building-g.glb', indH: 'assets/industrial/building-h.glb',
+    indI: 'assets/industrial/building-i.glb', indJ: 'assets/industrial/building-j.glb',
+    chimM: 'assets/industrial/chimney-medium.glb', chimL: 'assets/industrial/chimney-large.glb',
+    tank: 'assets/industrial/detail-tank.glb',
+    dumpC: 'assets/retro/detail-dumpster-closed.glb', dumpO: 'assets/retro/detail-dumpster-open.glb',
+    truckCargo: 'assets/retro/truck-grey-cargo.glb', truckGreen: 'assets/retro/truck-green.glb',
+    rBench: 'assets/retro/detail-bench.glb', rTree: 'assets/retro/tree-park-large.glb',
+    // vinish (CC BY 4.0, metre scale)
+    vending: 'assets/vinish/vending-machine.glb', vLitter: 'assets/vinish/litter-bin.glb',
+    vDumpster: 'assets/vinish/dumpster.glb', wheelie: 'assets/vinish/wheelie-bin.glb',
+    vParkMeter: 'assets/vinish/parking-meter.glb', foodCart: 'assets/vinish/food-cart.glb',
+    vBollard: 'assets/vinish/street-bollard.glb', scooter: 'assets/vinish/kick-scooter.glb',
+    // left it running rainy town (CC0, metre scale)
+    cafe: 'assets/town/cafe.glb', bookshop: 'assets/town/bookshop.glb',
+    townhouse: 'assets/town/townhouse.glb', cafeTables: 'assets/town/cafe-tables.glb',
+    noodleCart: 'assets/town/noodle-cart.glb', cat: 'assets/town/cat.glb',
+    moped: 'assets/town/moped.glb', bicycle: 'assets/town/bicycle.glb',
+    streetTree: 'assets/town/street-tree.glb', postBox: 'assets/town/post-box.glb',
+    newsStand: 'assets/town/news-stand.glb',
+  };
+  const entries = Object.entries(paths);
+  // v4.2: 1モデルの読み込み失敗で全体が黒画面にならないよう、失敗したモデルは
+  // 空オブジェクトにフォールバックして起動を継続する（監査 M1 の部分的対策）
+  let modelsDone = 0; // v13: ロード進捗 (モデル読み込み = 全体の 78%)
+  const loaded = await Promise.all(entries.map(([, p]) =>
+    loadModel(p).catch(err => { console.error('model load failed:', p, err); return new THREE.Group(); })
+      .then(m => { modelsDone++; setLoadProgress(0.78 * modelsDone / entries.length); return m; })));
+  entries.forEach(([k], i) => { M[k] = loaded[i]; });
+  // v15 (項目4): 実機で自転車がピカピカとちらついた。原因は形状でなく
+  // テクスチャサンプラ: パレット (64x64) が mag=NEAREST /
+  // min=NEAREST_MIPMAP_NEAREST で、細い部品の縮小表示でテクセルが
+  // 点滅する。同パック・同一パレット・同一サンプラの moped も同じ
+  // 特徴のため、対象キーのみフィルタを線形+異方性へ切り替える
+  // (形状・色・配置は不変。面の大きい家・人は NEAREST のままで
+  //  実害がなく、パレット境界のにじみを避けるため一括変更しない)
+  // v15.1 (項目6): 判断基準を「面の大きさ」から「画面上の部品の細さ」
+  // へ改めて同系統 (NEAREST サンプラ) を再点検し、小さい/細い部品を
+  // 持つモデルへ対象を広げた: 静止猫 (小さい)、街路樹・庭木 (細い幹と
+  // 枝)、柵 (細い板)、カフェテーブル (細い脚と傘)、ポスト (小型)、
+  // 屋台 (細いフレーム)。歩行者 (細い手足) と動物はロード経路が別の
+  // ため、そちらは buildWalkers/buildAnimals 側で同じ切替を行う。
+  // 家・建物など面の大きい建築は従来どおり対象外 (にじみ回避)
+  {
+    const SMOOTH_TEX_KEYS = new Set(['bicycle', 'moped', 'cat', 'streetTree', 'treeL', 'treeS', 'fence', 'cafeTables', 'postBox', 'noodleCart']);
+    const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+    for (const k of SMOOTH_TEX_KEYS) {
+      if (!M[k]) continue;
+      const seen = new Set();
+      M[k].traverse(n => {
+        if (!n.isMesh) return;
+        (Array.isArray(n.material) ? n.material : [n.material]).forEach(m => {
+          if (m && m.map && !seen.has(m.map)) {
+            seen.add(m.map);
+            m.map.magFilter = THREE.LinearFilter;
+            m.map.minFilter = THREE.LinearMipmapLinearFilter;
+            m.map.anisotropy = maxAniso;
+            m.map.needsUpdate = true;
+          }
+        });
+      });
+    }
+  }
+  prepareRoofVariants(); // v11: 住宅の屋根色バリエーション (配置前に準備)
+
+  // v6 追加6: AgentOnAir 車両/タワーは原点が中心にあるため、接地するよう
+  // 子要素を上にずらす (clone は子要素の位置を保持するので配置側は無改修)。
+  // あわせて交通用の個別スケールを userData に持たせる
+  {
+    const lift = { amb: 6.2, fireTruck: 6.8, bus: 9, schoolBus: 8.5, garbage: 7, iceCream: 6 };
+    for (const [k, sc] of Object.entries(lift)) {
+      const t = M[k];
+      t.updateMatrixWorld(true);
+      const bb = new THREE.Box3().setFromObject(t);
+      if (isFinite(bb.min.y) && bb.min.y !== 0) for (const ch of t.children) ch.position.y -= bb.min.y;
+      if (sc) t.userData.trafficScale = sc;
+    }
+  }
+
+  // v6: 地面タイル (道路・歩道) のマテリアルに穴の開口カットを注入する
+  {
+    const groundMats = new Set();
+    for (const key of ['roadStraight', 'roadCross', 'roadCrossing', 'tileLow',
+      // v15.1 (項目8): 敷石タイル・遊具下マットは吸い込み対象になった
+      // ため地面カットから外した (沈降中に切り抜きで消えないように)。
+      // 穴が公園でも開口が切れるのは土台の地面 (tileLow) 側で担保する
+      // v7: 遊園地プラットフォーム (盛り土状の地面) にも開口を切る
+      'pqBase']) {
+      M[key].traverse(n => {
+        if (n.isMesh) (Array.isArray(n.material) ? n.material : [n.material]).forEach(m => groundMats.add(m));
+      });
+    }
+    groundMats.forEach(patchGroundMaterial);
+  }
+
+  defEdibles(M);
+  buildTiles();
+  buildBlocks();
+  for (const [pbc, pbr] of PARK_BLOCKS) buildPark(pbc, pbr);
+  buildStreetProps();
+  buildLights();
+  buildParked();
+  buildSpawnSupport();
+  flushInstanced();
+  initTraffic([M.sedan, M.taxi, M.suv, M.van, M.hatch, M.police, M.delivery,
+    // v6 追加6: 働く車を通常交通に混ぜる (救急車・消防車・スクールバス・アイスクリーム車)
+    // v7: 緑一色で大きく街の雰囲気に合わないバス (AgentOnAir bus) は交通から除外
+    M.amb, M.fireTruck, M.schoolBus, M.iceCream]);
+}
+
+/* ----- road + pavement tiles ----- */
+export function buildTiles() {
+  for (let tx = TILE_MIN; tx <= TILE_MAX; tx++) for (let tz = TILE_MIN; tz <= TILE_MAX; tz++) {
+    const x = tx * TILE, z = tz * TILE;
+    const vRoad = isRoadT(tx), hRoad = isRoadT(tz);
+    const [bc, br] = blockOf(tx, tz);
+    const zone = (!vRoad && !hRoad && bc >= 0 && br >= 0) ? ZONES[br][bc] : null;
+    if (vRoad && hRoad) placeI(M.roadCross, x, z, 0, TILE, { cast: false });
+    else if (vRoad) {
+      const nearCross = isRoadT(tz - 1) || isRoadT(tz + 1);
+      placeI(nearCross ? M.roadCrossing : M.roadStraight, x, z, Math.PI / 2, TILE, { cast: false });
+    } else if (hRoad) {
+      const nearCross = isRoadT(tx - 1) || isRoadT(tx + 1);
+      placeI(nearCross ? M.roadCrossing : M.roadStraight, x, z, 0, TILE, { cast: false });
+    } else if (zone !== 'P') {
+      placeI(M.tileLow, x, z, 0, TILE, { cast: false });
+    }
+  }
+}
+
+/* ----- block interiors by zone ----- */
+export const commercialPool = [
+  ['skyC', 8], ['bF', 8], ['bA', 8], ['bB', 8], ['bD', 8], ['skyA', 8], ['bC', 8], ['bE', 8],
+  ['bA', 8], ['bF', 8], ['bB', 8], ['bD', 8],
+  ['cafe', 1.3], ['bookshop', 1.35], ['townhouse', 1.25],
+  // v6: Kenney commercial 追加棟 + kit-cidade 中層 + retro オフィス
+  ['bG', 8], ['bH', 8], ['bL', 8], ['kcMisto', 4.6], ['rtOffice', 0.5], // v16: kc 系は実測 1.9 グリッド寸法に対し scale 8 では幅 15.2m になり 8m ピッチで重なっていた (監査 T-中1)。kc は 4.6、rtOffice は 0.5 へ
+];
+// v6: [key, scale] 形式に統一。kit-cidade の家は実測 1.9 グリッド寸法なので
+// scale 3.4 で従来の家 (scale 6.2、実効 ~6.5m) と同等の大きさにする
+export const housePool = [
+  ['hA', 6.2], ['hB', 6.2], ['hC', 6.2], ['hD', 6.2], ['hE', 6.2], ['hF', 6.2],
+  ['hG', 6.2], ['hJ', 6.2], ['hK', 6.2], ['hN', 6.2], ['hR', 6.2], ['hU', 6.2],
+  ['hC', 6.2], ['hK', 6.2],
+  ['kcSobrado', 3.4], ['kcTerraco', 3.4], ['kcGeminadas', 3.4],
+  // v11: 住宅バリエーション追加 (kit-cidade casa 系 5 種)
+  ['kcCasaMedia', 3.4], ['kcCasaSimplesB', 3.4], ['kcCasaSimplesC', 3.4],
+  ['kcCasaSotao', 3.4], ['kcCasaMadeira', 3.4],
+];
+// v5: ダウンタウン用タワープール (中心ほど高い)。新規取得タワーはここへ追加する
+export const towerPool = [
+  // v11: vinApt1/2 は実機で壁面がちらつくため除外。同じ高さ帯の kit-cidade 棟に
+  // 置換 (第3要素 = sy 固定値。kcHotel 27.8×0.85≒23.6m / kcApt 22.7×0.9≒20.4m)
+  ['skyA', 8], ['skyC', 8], ['skyE', 8], ['kcHotel', 4.4, 1.55], ['skyA', 8], ['skyC', 8],
+  ['skyB', 8], ['kcApt', 4.4, 1.63], ['kcApt', 4.4], ['bF', 8], ['bB', 8], ['bM', 8],
+  ['kcPredioAlto', 4.4], ['kcPredioAlto', 4.4], // v16: 新規タワー (predio_alto)
+  // v6: 高層バリエーション追加 (Kenney skyscraper-b/d/e、kit-cidade 高層3種、
+  // Kenney building-m (細高)、retro-town ハイライズ (実寸 33m を 0.55 倍で配置))
+  ['skyB', 8], ['skyD', 8], ['skyE', 8], ['kcPredio', 4.4], ['kcHotel', 4.4],
+  ['kcApt', 4.4], ['bM', 8], ['rtTower', 0.55], // v16: kc 系 scale 8→4.4 (重なり対策。syFix は高さ維持のため再計算済み)
+];
+// v5: ショッピング用プール (店舗棟。新規の商店/スーパーはここへ追加する)
+export const shopPool = [
+  ['cafe', 1.3], ['bookshop', 1.35], ['townhouse', 1.25], ['aoGas', 12],
+  ['bookshop', 1.35], ['bC', 8], ['bE', 8], ['townhouse', 1.25], ['aoGas', 11],
+  // v6: kit-cidade のスーパー (mercado) をアンカーとして重み付け追加。
+  // shopping は実測 3.9 グリッド寸法なので scale 4 で ~15.6m 幅のモール棟にする
+  // v11: kcMercado は実機で壁面がちらつくため除外し、同クラス (幅15.6m・
+  // building 種) の kcShopping に置換
+  ['kcShopping', 3.4], ['kcShopping', 3.4], ['kcShopping', 3.4], ['kcRest', 4.4], ['kcLoja', 4.4], // v16: 重なり対策
+];
+export const indPool = ['indA', 'indB', 'indC', 'indD', 'indE', 'indF', 'indG', 'indH', 'indI', 'indJ',
+  'indK', 'indL', 'indM', 'indN', 'indQ', 'indR', 'indO', 'indP', 'indS', 'indT'];
+export let poolIdx = 0;
+export const pickFrom = (pool, a, b) => pool[Math.floor(hash2(a * 1.7 + poolIdx++ * 0.13, b * 2.3) * pool.length) % pool.length];
+
+export function buildBlocks() {
+  for (let br = 0; br < ZONES.length; br++) for (let bc = 0; bc < ZONES.length; bc++) {
+    const zone = ZONES[br][bc];
+    if (zone === 'P') continue;
+    const [tx0, tx1] = BLOCKS[bc], [tz0, tz1] = BLOCKS[br];
+    for (let tx = tx0; tx <= tx1; tx++) for (let tz = tz0; tz <= tz1; tz++) {
+      const x = tx * TILE, z = tz * TILE;
+      const h = hash2(tx * 3.1, tz * 4.7);
+      const [dx, dz] = roadDir(tx, tz);
+      const faceRoad = Math.atan2(dx, dz); // for models whose front is +Z
+      // v6 追加6: 施設アンカー (区画の中心タイルに固定配置し、街の目印にする)。
+      // 病院=商業寄り、学校=住宅地の公園近く、消防署・警察署・映画館=商業、
+      // 遊園地=ショッピング区画1ブロック全体を専有するレジャーアンカー
+      const isCenterTile = tx === (tx0 + tx1) / 2 && tz === (tz0 + tz1) / 2;
+      if (bc === 7 && br === 5) { // 遊園地ブロック (S 区画をレジャー化)
+        if (isCenterTile) {
+          // v7 追加B: 一体物モデルを廃し、地面ベース (静的・開口カット対象) +
+          // アトラクション単位の個別対象に分解。相対位置は分割時の実測中心
+          // (モデル単位) × scale 3.9。ベースはモデル座標のまま中心に置く
+          place(M.pqBase, x, z, 0, 3.9, false);
+          const PQ_RIDES = [
+            ['pqWheel', 1.45, 1.60], ['pqCarousel', -1.55, 1.35], ['pqCoaster', 1.081, -1.924],
+            ['pqTicket', -0.92, -2.478], ['pqStall95', -0.95, -1.158], ['pqStall165', -1.65, -1.158],
+            ['pqStall235', -2.35, -1.158], ['pqPiece0', -2.6, 2.605], ['pqPiece1', 2.6, 0.355],
+            ['pqPiece2', -0.2, 2.555], ['pqPiece3', -2.6, 2.6], ['pqPiece4', -0.2, 2.55],
+            ['pqPiece5', 2.6, 0.35],
+          ];
+          for (const [key, cx, cz] of PQ_RIDES) placeI(M[key], x + cx * 3.9, z + cz * 3.9, 0, 3.9);
+        }
+        else if ((tx + tz) % 2 === 0) placeI(M.planter, x, z, 0, 1, { cast: false });
+        continue;
+      }
+      if (isCenterTile) {
+        if (bc === 3 && br === 6) { placeI(M.kcHospital, x, z, faceRoad, 3.6); continue; } // v16: 重なり対策で scale を 4.2→3.6 に
+        if (bc === 2 && br === 7) { placeI(M.kcSchool, x, z, faceRoad, 3.6); continue; } // v16: 同上
+        if (bc === 6 && br === 2) { placeI(M.kcFireSt, x, z, faceRoad, 5); continue; } // v16: 6→5
+        if (bc === 8 && br === 3) { placeI(M.kcPolice, x, z, faceRoad, 5); continue; } // v16: 6→5
+        if (bc === 6 && br === 6) { placeI(M.kcCinema, x, z, faceRoad, 10); continue; } // v16: 13→10
+        // スーパーとショッピング棟もアンカーとして固定 (プールの抽選任せだと
+        // 配置カウンタのずれで不在になることがあるため)
+        if (bc === 6 && br === 5) { placeI(M.kcShopping, x, z, faceRoad, 3.4); continue; } // v16: 4→3.4 (重なり対策)
+        if (bc === 5 && br === 1) { placeI(M.kcShopping, x, z, faceRoad, 3.4); continue; } // v16: 4→3.4
+      }
+      if (zone === 'X') {
+        // v16: 大きなビルが1棟だけ立つ単独区画。ブロック中央に超高層を
+        // 1棟だけ置き、周囲は広場として開ける (小物は縁に少しだけ)。
+        // 高さは現在のランドマーク塔 (約105m) を超える 108〜126m 級。
+        // megaTorre = kit-predios torre_alta (CC0、原寸 1.27x4.13x1.22)
+        if (isCenterTile) {
+          const variants = [
+            [M.megaTorre, 15, 1.75],   // 約108m
+            [M.megaTorre, 16, 1.80],   // 約119m
+            [M.skyD, 13, 1.75],        // 約124m (既存ランドマークと同モデル・大型版)
+            [M.megaTorre, 17, 1.55],   // 約109m
+          ];
+          const [mm, msc, msy] = variants[(bc + br * 3) % variants.length];
+          placeI(mm, x, z, hash2(bc * 3.3, br * 7.1) * Math.PI * 2, msc, { sy: msy });
+          for (const [ox, oz] of [[-9.5, -9.5], [9.5, -9.5], [-9.5, 9.5], [9.5, 9.5]])
+            placeI(M.planter, x + ox, z + oz, 0, 1.2, { cast: false });
+          for (const [ox, oz] of [[-9.5, 0], [9.5, 0], [0, -9.5], [0, 9.5]])
+            placeI(M.pLamp, x + ox, z + oz, 0, 1, { cast: false });
+        } else if ((tx + tz) % 3 === 0) {
+          placeI(M.pBench, x, z, faceRoad, 1, { cast: false });
+        }
+        continue;
+      }
+      if (zone === 'T') {
+        // ダウンタウン: 高層タワーのみ。中心ブロックほど高い (sy = 縦バリエーション)
+        const distC = Math.abs(bc - DT_CENTER.bc) + Math.abs(br - DT_CENTER.br);
+        // v6 追加6: 町のランドマーク — 中心ブロックの中央タイルに一番高い塔を
+        // 1棟だけ固定配置 (当初 AgentOnAir Skyscraper 72m)。周囲にプランターを
+        // 対称配置して「設計された広場」として見せる
+        // v6 キュレーション: aoTower (青緑ガラス+尖塔) は街のフラットな
+        // ローポリと質感が合わず差し替え。Kenney skyD (原寸高 5.47) を
+        // scale 12 + sy 1.6 で約105m とし、プール棟 (scale 8 × sy 最大
+        // 約2.36 ≒ 98m) を上回る町一番の高さにする。吸い込み size は
+        // sy に依存せず 2.0×12=24m で、最大直径26m に収まる
+        if (bc === DT_CENTER.bc && br === DT_CENTER.br &&
+            tx === (tx0 + tx1) / 2 && tz === (tz0 + tz1) / 2) {
+          placeI(M.skyD, x, z, 0, 12, { sy: 1.6 });
+          for (const [ox, oz] of [[-3.4, -3.4], [3.4, -3.4], [-3.4, 3.4], [3.4, 3.4]])
+            placeI(M.planter, x + ox, z + oz, 0, 1, { cast: false });
+          continue;
+        }
+        if (h < 0.10) { // たまに広場タイル (抜け感)
+          placeI(M.planter, x - 2, z - 2, 0, 1, { cast: false });
+          placeI(M.bollard, x + 3.4, z - 3.4, 0, 1, { cast: false });
+          placeI(M.bollard, x + 3.4, z + 3.4, 0, 1, { cast: false });
+          if (h < 0.05) placeI(M.palm, x + 1.5, z + 1.5, h * 6.28, 1.2, { cast: false });
+          continue;
+        }
+        const [mk, ms, syFix] = pickFrom(towerPool, tx, tz);
+        // v13: 北ほど高い勾配 (カメラは南から見るため、高い塔は奥の背景に
+        // なるほど落下を遮らない。南端の行ほど低く抑える)
+        const rowBias = br <= 1 ? 1.10 : br === 2 ? 1.04 : 0.96;
+        const syBase = [2.05, 1.7, 1.4, 1.15][Math.min(distC, 3)] * rowBias;
+        // syFix 指定の棟 (v11 の vinApt 置換棟) は高さ帯を保つため縦伸ばししない
+        const sy = syFix || (ms === 1 ? 1 : syBase * (0.9 + hash2(tx * 9.3, tz * 5.1) * 0.25));
+        placeI(M[mk], x, z, faceRoad + Math.PI, ms, { sy });
+        const fx = x + dx * 4.4, fz = z + dz * 4.4;
+        const fh = hash2(tx * 7.7, tz * 3.9);
+        if (fh < 0.14) placeI(M.planter, fx, fz, 0, 1, { cast: false });
+        else if (fh < 0.24) placeI(M.trashBin, fx, fz, faceRoad, 1, { cast: false });
+      } else if (zone === 'S') {
+        // ショッピング: 商店・スーパー。低めの店舗棟 + 店先の小物とカート
+        if (h < 0.10) { // 駐車場タイル (v6: カートはカート置き場として整列させる)
+          placeI(M.shopCart, x - 1.6, z + 1.4, faceRoad, 1, { cast: false });
+          placeI(M.shopCart, x - 0.5, z + 1.4, faceRoad, 1, { cast: false });
+          placeI(M.crate, x + 2.2, z - 1.8, 0, 1.5, { cast: false });
+          placeI(M.crate, x + 2.2, z - 0.3, 0, 1.5, { cast: false });
+          continue;
+        }
+        const [mk, ms] = pickFrom(shopPool, tx, tz);
+        const rot = (ms === 8 || mk === 'kcRest' || mk === 'kcLoja') ? faceRoad + Math.PI : faceRoad; // v16: kc 店舗は scale 変更後も従来の向きを保つ
+        placeI(M[mk], x, z, rot, ms, { sy: 0.85 + hash2(tx * 4.9, tz * 8.3) * 0.3 });
+        const fx = x + dx * 4.4, fz = z + dz * 4.4;
+        const fh = hash2(tx * 7.7, tz * 3.9);
+        if (fh < 0.18) placeI(M.cafeTables, fx, fz, h * 6.28, 1, { cast: false });
+        else if (fh < 0.32) placeI(M.potPlant, fx, fz, h * 6.28, 1, { cast: false });
+        else if (fh < 0.44) placeI(M.shopCart, fx, fz, h * 6.28, 1, { cast: false });
+        else if (fh < 0.54) placeI(M.vending, fx, fz, faceRoad, 1, { cast: false });
+      } else if (zone === 'M') {
+        // マーケット: 建物なし。小物だけが密集する広場 (序盤の食料密集地)
+        // v6: ランダム散布をやめ、タイルごとに設計した売り場レイアウトへ変更。
+        // ローカル座標 (a = 道路方向への距離, b = 横方向) で組み立て、全タイルで
+        // 「屋台は道路を向き、箱は奥の辺に整列、ベンチ/プランターは両角」が揃う
+        const L = (a, b) => [x + dx * a - dz * b, z + dz * a + dx * b];
+        const gridRot = dx !== 0 ? Math.PI / 2 : 0; // 箱など直方体の整列角度 (道路軸に合わせる)
+        const stall = hash2(tx * 13.7, tz * 6.1);
+        // 主屋台: タイル中央やや奥、道路向きに統一
+        let [sx, sz] = L(-0.6, 0);
+        if (stall < 0.30) placeI(M.magStand, sx, sz, faceRoad, 1.15);
+        else if (stall < 0.52) placeI(M.foodCart, sx, sz, faceRoad, 1.1);
+        else if (stall < 0.74) placeI(M.noodleCart, sx, sz, faceRoad, 1.05);
+        else placeI(M.popcorn, sx, sz, faceRoad, 1.1, { cast: false });
+        // 屋台の横にテーブル席 (売り場セットとして対で置く)
+        if (stall >= 0.30 && stall < 0.86) {
+          const [tx2, tz2] = L(-0.4, -2.8);
+          placeI(M.cafeTables, tx2, tz2, faceRoad, 1.1, { cast: false });
+        }
+        // 箱は奥の辺に等間隔で整列 (3個、角度統一)
+        for (const b of [2.7, 1.2, -0.3]) {
+          const [cx2, cz2] = L(-3.1, b);
+          placeI(M.crate, cx2, cz2, gridRot, 1.5, { cast: false });
+        }
+        // 道路側の両角: プランターとベンチを対に
+        let [px2, pz2] = L(3.2, -3.0); placeI(M.planter, px2, pz2, 0, 1, { cast: false });
+        let [bx2, bz2] = L(3.2, 3.0); placeI(M.parkBench, bx2, bz2, faceRoad, 1, { cast: false });
+        // 道路沿いの小物2点: 等間隔スロットに角度を揃えて
+        const sub = hash2(tx * 3.3, tz * 11.1);
+        const smallA = sub < 0.5 ? M.trashBin : M.vending;
+        const smallB = sub < 0.25 ? M.hydrant : (sub < 0.75 ? M.parkMeter : M.cone);
+        let [ax, az] = L(3.35, -1.5); placeI(smallA, ax, az, faceRoad, 1, { cast: false });
+        let [ex, ez] = L(3.35, 1.5); placeI(smallB, ex, ez, faceRoad, 1, { cast: false });
+        // 自転車は奥角に角度を揃えて
+        if (h > 0.62) { const [kx, kz] = L(-3.2, -2.9); placeI(M.bicycle, kx, kz, gridRot, 1, { cast: false }); }
+      } else if (zone === 'C') {
+        if (h < 0.14) { // parking / plaza tile
+          if (h < 0.07) placeI(M.planter, x - 2, z - 2, faceRoad, 1, { cast: false });
+          placeI(M.bollard, x + 3.4, z - 3.4, 0, 1, { cast: false });
+          placeI(M.bollard, x + 3.4, z + 3.4, 0, 1, { cast: false });
+          continue;
+        }
+        const [mk, ms] = pickFrom(commercialPool, tx, tz);
+        // Kenney buildings: native front is -Z; town buildings: front is +Z
+        const rot = (ms === 8 || mk === 'kcMisto') ? faceRoad + Math.PI : faceRoad; // v16: kcMisto も従来の向きを保つ
+        placeI(M[mk], x, z, rot, ms);
+        // small props in front of the shopfront
+        const fx = x + dx * 4.4, fz = z + dz * 4.4;
+        const fh = hash2(tx * 7.7, tz * 3.9);
+        if (fh < 0.16) placeI(M.potPlant, fx, fz, h * 6.28, 1, { cast: false });
+        else if (fh < 0.28) placeI(M.ceramicPot, fx, fz, h * 6.28, 1, { cast: false });
+        else if (fh < 0.38) placeI(M.trashBin, fx, fz, faceRoad, 1, { cast: false });
+      } else if (zone === 'R') {
+        const frontage = isRoadT(tx - 1) || isRoadT(tx + 1) || isRoadT(tz - 1) || isRoadT(tz + 1) ||
+          tx === TILE_MIN || tx === TILE_MAX || tz === TILE_MIN || tz === TILE_MAX;
+        if (frontage) {
+          const hx = x - dx * 0.8, hz = z - dz * 0.8; // house sits back from the road
+          const [hk, hs] = pickFrom(housePool, tx, tz);
+          placeI(M[hk], hx, hz, faceRoad, hs);
+          // driveway between house and road
+          placeI(M.driveway, x + dx * 3.6, z + dz * 3.6, dx ? 0 : Math.PI / 2, TILE, { cast: false });
+          // side fences perpendicular to the facing direction
+          // (skip any that would land on a road tile or outside the map)
+          const fenceOK = (fx, fz) => {
+            const ftx = Math.round(fx / TILE), ftz = Math.round(fz / TILE);
+            return ftx >= TILE_MIN && ftx <= TILE_MAX && ftz >= TILE_MIN && ftz <= TILE_MAX && !isRoadT(ftx) && !isRoadT(ftz);
+          };
+          if (dz !== 0) {
+            if (fenceOK(hx - 4.4, hz)) placeI(M.fence, hx - 4.4, hz, Math.PI / 2, TILE, { cast: false });
+            if (fenceOK(hx + 4.4, hz)) placeI(M.fence, hx + 4.4, hz, Math.PI / 2, TILE, { cast: false });
+          } else {
+            if (fenceOK(hx, hz - 4.4)) placeI(M.fence, hx, hz - 4.4, 0, TILE, { cast: false });
+            if (fenceOK(hx, hz + 4.4)) placeI(M.fence, hx, hz + 4.4, 0, TILE, { cast: false });
+          }
+          if (h < 0.3) placeI(h < 0.15 ? M.treeS : M.sapling, hx - dx * 2.5 + (dz ? 2.6 : 0), hz - dz * 2.5 + (dx ? 2.6 : 0), h * 6.28, TILE * (h < 0.15 ? 1 : 0.55), { cast: false });
+        } else {
+          // garden tile
+          placeI(h < 0.5 ? M.treeDef : M.treeDet, x - 1.5, z - 1, h * 6.28, 3.2);
+          placeI(M.clump, x + 2, z + 1.8, h * 3, 1.1, { cast: false });
+          placeI(M.flowerBush, x + 0.5, z - 2.4, h * 5, 1, { cast: false });
+          if (h > 0.72) placeI(M.cat, x + 1.2, z + 2.6, h * 6.28, 1, { cast: false });
+          if (h > 0.45 && h < 0.6) placeI(M.picket, x, z - 3.6, 0, 1.6, { cast: false });
+        }
+      } else if (zone === 'I') {
+        if ((tx + tz) % 2 === 0 && h < 0.8) {
+          placeI(M[pickFrom(indPool, tx, tz)], x, z, -Math.PI / 2, 4.6);
+        } else {
+          // ヤードタイル (v6: ランダム散布を廃止し、面を揃えたヤード配置へ)。
+          // 3種の整列レイアウト (タンク列 / 箱ヤード / 煙突ヤード) を hash で選ぶ。
+          // 角度は全て 0 か π/2 に統一し、辺に沿って等間隔に並べる
+          const yv = hash2(tx * 6.7, tz * 9.1);
+          const dump = h > 0.6 ? M.dumpC : M.dumpO;
+          if (yv < 0.4) {
+            // タンク列: 北辺に3基を等間隔で
+            for (const ox of [-2.6, -0.9, 0.8]) placeI(M.tank, x + ox, z - 2.8, 0, 5);
+            placeI(dump, x + 2.7, z + 2.6, Math.PI / 2, 3.2, { cast: false });
+            placeI(M.crate, x - 2.6, z + 2.6, 0, 1.6, { cast: false });
+            placeI(M.crate, x - 1.0, z + 2.6, 0, 1.6, { cast: false });
+          } else if (yv < 0.7) {
+            // 箱ヤード: 2x2 の整列スタック (1個は2段目: 箱高 0.34×1.6 ≒ 0.54)
+            placeI(M.crate, x - 2.8, z - 2.8, 0, 1.6, { cast: false });
+            placeI(M.crate, x - 1.2, z - 2.8, 0, 1.6, { cast: false });
+            placeI(M.crate, x - 2.8, z - 1.2, 0, 1.6, { cast: false });
+            placeI(M.crate, x - 1.2, z - 1.2, 0, 1.6, { cast: false });
+            placeI(M.crate, x - 2.8, z - 2.8, 0, 1.6, { cast: false, y: 0.54 });
+            placeI(h < 0.4 ? M.chimM : M.chimL, x + 2.7, z - 2.7, 0, 4.2);
+            placeI(M.aoJersey, x + 0.4, z + 3.3, 0, 1, { cast: false });
+            placeI(M.aoJersey, x + 2.5, z + 3.3, 0, 1, { cast: false });
+          } else {
+            // 煙突ヤード: 煙突2基を北辺に整列、タンクとダンプスターを対角に
+            placeI(M.chimM, x - 1.8, z - 2.6, 0, 4.2);
+            placeI(M.chimL, x + 0.6, z - 2.6, 0, 4.2);
+            placeI(M.tank, x + 2.7, z - 2.7, 0, 5);
+            placeI(dump, x - 2.7, z + 2.7, Math.PI / 2, 3.2, { cast: false });
+            placeI(M.crate, x + 0.2, z + 2.7, 0, 1.6, { cast: false });
+            placeI(M.crate, x + 1.8, z + 2.7, 0, 1.6, { cast: false });
+          }
+        }
+      }
+    }
+  }
+}
+
+/* ----- park blocks: local u,v in [-12,12] (3-tile block = 24m) ----- */
+export const PARK_BLOCKS = [[2, 5], [4, 7]]; // [bc, br] — ZONES の 'P' と一致させる (v16: 添字 +1/+1。タイル範囲は従来と同一)
+export const parkCenter = (bc, br) => {
+  const [tx0, tx1] = BLOCKS[bc], [tz0, tz1] = BLOCKS[br];
+  return [(tx0 + tx1) / 2 * TILE, (tz0 + tz1) / 2 * TILE];
+};
+export function buildPark(bc, br) {
+  const [CX, CZ] = parkCenter(bc, br);
+  const P = (model, u, v, rotY = 0, scale = 1, opts = {}) => placeI(model, CX + u, CZ + v, rotY, scale, opts);
+  // perimeter + cross paths (2m tiles)
+  for (let t = -10; t <= 10; t += 2) {
+    P(M.pathTile, t, -10.9, 0, 1, { cast: false, y: 0.02 });
+    P(M.pathTile, t, 10.9, 0, 1, { cast: false, y: 0.02 });
+    P(M.pathTile, -10.9, t, 0, 1, { cast: false, y: 0.02 });
+    P(M.pathTile, 10.9, t, 0, 1, { cast: false, y: 0.02 });
+  }
+  // v6 追加7: 非グリッド要素 (交通グリッドと干渉しない公園内に設計)
+  if (bc === 4 && br === 7) {
+    // 公園2: バンドスタンドを中心とする円形ロータリー広場。
+    // リング園路 (14枚) + 斜め4方向の放射路で円形プラザを構成する
+    for (let k = 0; k < 14; k++) {
+      const a = k / 14 * Math.PI * 2;
+      P(M.pathTile, Math.cos(a) * 5.6, Math.sin(a) * 5.6, -a, 1.15, { cast: false, y: 0.02 });
+    }
+    for (const a of [Math.PI / 4, 3 * Math.PI / 4, 5 * Math.PI / 4, 7 * Math.PI / 4]) {
+      for (const r of [7.7, 9.5]) {
+        P(M.pathTile, Math.cos(a) * r, Math.sin(a) * r, -a + Math.PI / 4, 1, { cast: false, y: 0.02 });
+      }
+    }
+  }
+  if (bc === 2 && br === 5) {
+    // 公園1: バンドスタンドから南東入口へ抜ける斜めプロムナード (45°)。
+    // 園路タイルを45°に回して帯状に敷き、碁盤の目を崩す
+    for (const [u, v] of [[1.5, 3], [3.5, 5], [5.5, 7], [7.5, 9], [9.3, 10.7]]) {
+      P(M.pathTile, u, v, Math.PI / 4, 1, { cast: false, y: 0.02 });
+    }
+  }
+  // bandstand at centre
+  P(M.bandstand, 0, 0, Math.PI / 8, 1);
+  P(M.flowerBed, -3.4, 3.2, 0.4, 0.9, { cast: false });
+  P(M.flowerBed, 3.4, 3.2, 1.2, 0.9, { cast: false });
+  P(M.flowerBed, -3.4, -3.4, 2.1, 0.9, { cast: false });
+  P(M.flowerBed, 3.4, -3.4, 0.9, 0.9, { cast: false });
+  // playground (NW quadrant) on safety surface
+  for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++)
+    P((i + j) % 2 ? M.safetyM : M.safetyB, -10 + i * 2, -10 + j * 2, 0, 1, { cast: false, y: 0.015 });
+  P(M.swing, -8.6, -8.8, 0, 1); P(M.swing2, -8.6, -5.4, 0, 1);
+  P(M.slide, -4.2, -8.6, Math.PI, 1); P(M.tower, -4.4, -4.6, Math.PI * 0.75, 1);
+  P(M.seesaw, -6.6, -3.4, Math.PI / 2, 1, { cast: false });
+  P(M.roundabout, -9.6, -2.6, 0, 0.9, { cast: false });
+  P(M.monkey, -2.6, -6.4, Math.PI / 2, 1); P(M.climb, -2.4, -3.2, 0, 1);
+  P(M.rope, -6.2, -6.8, 0.5, 0.95); P(M.rocker, -3.2, -2.2, 0.8, 1, { cast: false });
+  P(M.springDuck, -9.8, -4.4, -0.6, 1, { cast: false });
+  P(M.sandpit, -8.8, -1.2, 0.2, 0.9, { cast: false });
+  // pond (NE quadrant): flat water disc + edge pieces around the rim
+  {
+    const pond = new THREE.Mesh(
+      new THREE.CircleGeometry(3.1, 24),
+      patchGroundMaterial(new THREE.MeshLambertMaterial({ color: 0x3f74a8 })) // v6: 池の水面も地面として開口を切る
+    );
+    pond.rotation.x = -Math.PI / 2;
+    pond.position.set(CX + 6.8, 0.06, CZ - 6.8);
+    pond.receiveShadow = true;
+    scene.add(pond);
+    for (let k = 0; k < 6; k++) {
+      const a = k / 6 * Math.PI * 2;
+      P(M.pondEdge, 6.8 + Math.cos(a) * 3.3, -6.8 + Math.sin(a) * 3.3, -a + Math.PI / 2, 1, { cast: false });
+    }
+    P(M.pBench, 6.8, -2.2, Math.PI, 1, { cast: false });
+    P(M.pBench, 3.4, -6.4, Math.PI / 2, 1, { cast: false });
+  }
+  // picnic + kiosk (SW quadrant)
+  P(M.picnic, -7.6, 5.4, 0.3, 1, { cast: false });
+  P(M.picnic, -7.2, 8.6, -0.4, 1, { cast: false });
+  P(M.kiosk, -10.2, 1.8, Math.PI / 2, 1);
+  P(M.fountain, -4.6, 7.8, 0, 1, { cast: false });
+  // pergola (SE quadrant)
+  P(M.pergola, 7.4, 6.2, 0.35, 1);
+  P(M.pBench, 7.4, 9.8, Math.PI, 1, { cast: false });
+  // v7: 芝生クアドラント (SE/NE) は配置物がまばらで「飲み込む物がない
+  // 空き地」に見えた (実機指摘)。園路・池・遊具に干渉しない芝生上に
+  // 既存の小物を足し、公園のどこでも吸い込んで遊べる密度にする
+  P(M.picnic, 4.2, 4.6, 0.7, 1, { cast: false });
+  P(M.pBench, 2.8, 7.8, -0.5, 1, { cast: false });
+  P(M.flowerBed, 9.6, 3.4, 0.2, 0.9, { cast: false });
+  P(M.pBench, 2.6, -4.6, 2.6, 1, { cast: false });
+  P(M.shrub, 9.4, -4.2, 1.1, 1.1, { cast: false });
+  P(M.pTreeB, 4.4, 0.6, 2.2, 1.05, { cast: true });
+  // entrances, lamps, bins, hedges, trees
+  P(M.notice, 1.9, 10.6, 0, 1, { cast: false });
+  P(M.pBikeRack, -2.2, 10.8, 0, 1, { cast: false });
+  P(M.dogBin, -1.2, 10.9, 0, 1, { cast: false });
+  P(M.pLitter, 9.8, 10.6, 0, 1, { cast: false });
+  P(M.pLitter, -10.4, -10.2, 0, 1, { cast: false });
+  for (const [u, v] of [[-10.6, -10.6], [10.6, -10.6], [-10.6, 10.6], [10.6, 10.6], [0, -10.8], [0, 10.8]])
+    P(M.pLamp, u, v, 0, 1, { cast: false });
+  for (let t = -10; t <= 10; t += 2.15) {
+    if (Math.abs(t) > 2) P(M.hedge, t, 11.9, 0, 1, { cast: false });
+    if (Math.abs(t) > 2) P(M.hedge, t, -11.9, 0, 1, { cast: false });
+  }
+  const trees = [[-11, -0.5], [11.2, 0.8], [-5.6, -11], [5.2, -11.2], [-11.2, 4.4], [11.4, -3.4], [-1.8, -5.8], [1.6, 6.4], [-5.2, 1.4], [4.8, -1.6]];
+  trees.forEach(([u, v], i) => P(i % 3 === 2 ? M.pTreeC : M.pTreeB, u, v, hash2(u, v) * 6.28, 1.05, { cast: true }));
+  for (const [u, v] of [[-3.2, 9.6], [3.6, -9.8], [-9.4, 3.2], [9.8, 2.2]])
+    P(M.shrub, u, v, hash2(v, u) * 6.28, 1.1, { cast: false });
+  for (const [u, v] of [[-10.8, -1.8], [10.8, 5.2], [-1.4, -10.8], [2.2, 10.8]])
+    P(M.pBollard, u, v, 0, 1, { cast: false });
+}
+
+/* ----- street props along sidewalks, shelters, corners ----- */
+export function buildStreetProps() {
+  const SW = 3.82; // sidewalk prop offset from road centre
+  for (let tx = TILE_MIN; tx <= TILE_MAX; tx++) for (let tz = TILE_MIN; tz <= TILE_MAX; tz++) {
+    const vRoad = isRoadT(tx) && !isRoadT(tz), hRoad = isRoadT(tz) && !isRoadT(tx);
+    if (!vRoad && !hRoad) continue;
+    const nearCross = isRoadT(tz - 1) || isRoadT(tz + 1) || isRoadT(tx - 1) || isRoadT(tx + 1);
+    const x = tx * TILE, z = tz * TILE;
+    for (const side of [-1, 1]) {
+      const h = hash2(tx * 5.3 + side * 17, tz * 3.7 - side * 11);
+      // v6: 沿道方向の位置をタイル中心の固定スロットに統一 (従来は ±2m の
+      // ランダムなずれがあり、歩道の小物がバラバラに散って見えた)
+      const px = vRoad ? x + side * SW : x;
+      const pz = vRoad ? z : z + side * SW;
+      // direction from prop toward road centre (for facing)
+      const fx = vRoad ? -side : 0, fz = vRoad ? 0 : -side;
+      const face = Math.atan2(fx, fz);
+      if (!nearCross) {
+        if (h < 0.20) placeI(h < 0.10 ? M.treeL : M.treeS, px, pz, h * 6.28, TILE, { cast: false });
+        else if (h < 0.27) placeI(M.streetTree, px, pz, h * 6.28, 1, { cast: false });
+        else if (h < 0.33) placeI(M.sapling, px, pz, h * 6.28, 0.62, { cast: false });
+      }
+      if (h >= 0.36 && h < 0.44) placeI(M.parkBench, px, pz, face, 1, { cast: false });
+      else if (h >= 0.44 && h < 0.50) placeI(M.trashBin, px, pz, face, 1, { cast: false });
+      else if (h >= 0.50 && h < 0.55) placeI(M.hydrant, px, pz, face, 1, { cast: false });
+      else if (h >= 0.55 && h < 0.60) placeI(M.parkMeter, px, pz, face, 1, { cast: false });
+      else if (h >= 0.60 && h < 0.65) placeI(M.planter, px, pz, face, 1, { cast: false });
+      else if (h >= 0.65 && h < 0.69) placeI(M.pole, px, pz, vRoad ? Math.PI / 2 : 0, 1, { cast: false });
+      else if (h >= 0.69 && h < 0.73) placeI(M.bush, px, pz, h * 6.28, 1, { cast: false });
+    }
+  }
+  // bus shelters + signs on sidewalks (world coords; shelter front is +Z)
+  const shelters = [
+    [-16 + SW, -4, -Math.PI / 2], [16 - SW, 8, Math.PI / 2],
+    [8, -16 + SW, Math.PI], [-8, 16 - SW, 0],
+  ];
+  for (const [sx, sz, r] of shelters) {
+    placeI(M.busShelter, sx, sz, r, 1);
+    placeI(M.aoBusSign, sx + (r === -Math.PI / 2 || r === Math.PI / 2 ? 0 : -3.4), sz + (r === 0 || r === Math.PI ? 0 : -3.4), r, 1, { cast: false });
+  }
+  // phone booths / mailboxes / vending machines at selected corners
+  const corners = [
+    [-16 + 5.2, -16 + 5.2], [16 - 5.2, -16 + 5.2], [-16 + 5.2, 16 - 5.2], [48 - 5.2, 16 + 5.2], [-48 + 5.2, 48 - 5.2],
+  ];
+  corners.forEach(([cx, cz], i) => {
+    placeI(i % 2 ? M.aoPhone : M.phoneBooth, cx, cz, (i % 4) * Math.PI / 2, 1);
+    placeI(i % 2 ? M.postBox : M.aoMailbox, cx + (i % 2 ? -1.6 : 1.6), cz + 0.4, (i % 4) * Math.PI / 2, 1, { cast: false });
+  });
+  placeI(M.mailbox, -48 + 5.4, -48 + 5.4, Math.PI * 0.75, 1);
+  for (const [vx, vz, r] of [[-11.8, -20.2, 0], [20.2, 11.8, Math.PI / 2], [-20.2, 43.8, -Math.PI / 2], [43.8, -43.8, Math.PI]])
+    placeI(M.vending, vx, vz, r, 1);
+  // magazine stand, noodle cart, food cart, popcorn in commercial areas
+  placeI(M.magStand, 12.4, -28.5, Math.PI, 1);
+  placeI(M.noodleCart, -28.5, 12.2, Math.PI / 2, 1);
+  placeI(M.foodCart, 28.6, -12.4, -Math.PI / 2, 1);
+  placeI(M.popcorn, -12.2, -43.6, 0, 1);
+  placeI(M.totem, 20.4, -20.4, Math.PI * 0.75, 1, { cast: false });
+  placeI(M.newsStand, -20.4, 20.4, Math.PI * 0.25, 1, { cast: false });
+  placeI(M.aoNews, 20.6, 20.6, Math.PI, 1, { cast: false });
+  // cafe tables in front of the commercial rows (a couple of fixed spots)
+  placeI(M.cafeTables, -20.5, -27.6, 0.4, 1, { cast: false });
+  placeI(M.cafeTables, 27.8, 11.5, -0.7, 1, { cast: false });
+  // shopping carts + crates near one market corner (v6: カート置き場として整列)
+  placeI(M.shopCart, -43.5, 11.5, 0, 1, { cast: false });
+  placeI(M.shopCart, -42.4, 11.5, 0, 1, { cast: false });
+  placeI(M.crate, -43.8, 13.2, 0, 1.4, { cast: false });
+  // construction corner (NE of intersection 16,-16): cones, barriers, sandbags
+  placeI(M.cone, 21.5, -21.8, 0, 1, { cast: false });
+  placeI(M.cone, 23.2, -21.8, 0, 1, { cast: false });
+  placeI(M.coneS, 22.3, -20.6, 0, 1, { cast: false });
+  placeI(M.aoJersey, 22.4, -23.4, 0, 1, { cast: false });
+  placeI(M.aoJersey, 24.5, -23.4, 0, 1, { cast: false });
+  placeI(M.aoSandbags, 20.6, -23.2, 0.2, 1, { cast: false });
+  placeI(M.warnSign, 20.8, -21.2, Math.PI * 0.75, 1, { cast: false });
+  // stop / parking signs at some intersections
+  for (const [sx, sz, r] of [[-20.6, -11.4, Math.PI / 4], [20.6, 43.4, -Math.PI * 0.75], [43.4, -43.4, Math.PI], [-43.4, 20.6, Math.PI / 2]]) {
+    placeI(M.stopSign, sx, sz, r, 1, { cast: false });
+  }
+  placeI(M.aoPsign, -11.6, 20.5, Math.PI / 2, 1, { cast: false });
+  placeI(M.aoPsign, 11.6, -44.5, 0, 1, { cast: false });
+  // mopeds + bicycles parked at kerbs / racks
+  placeI(M.moped, -20.3, -11.9, Math.PI / 2, 1, { cast: false });
+  placeI(M.moped, 44.2, 20.4, -Math.PI / 2, 1, { cast: false });
+  placeI(M.scooter, -11.8, -20.5, 0.4, 1, { cast: false });
+  placeI(M.bikeRack, 12.3, 20.4, 0, 1, { cast: false });
+  placeI(M.bicycle, 12.3, 20.9, 0, 1, { cast: false });
+  placeI(M.bikeRack, -4.6, -19.6, Math.PI / 2, 1, { cast: false });
+  placeI(M.bicycle, -4.1, -19.6, Math.PI / 2, 1, { cast: false });
+  // litter bins (vinish) near shelters
+  placeI(M.vLitter, -12.2, -0.6, -Math.PI / 2, 1, { cast: false });
+  placeI(M.wheelie, 24.5, 44.5, 0.5, 1, { cast: false });
+  placeI(M.vDumpster, -44.5, -27.5, Math.PI / 2, 1, { cast: false });
+  placeI(M.wheelBin, 44.6, 27.8, -0.4, 1, { cast: false });
+}
+
+/* ----- street lights + traffic lights ----- */
+export function buildLights() {
+  for (const X of ROAD_XS) for (let z = -164; z <= 164; z += 16) {
+    if (ROAD_ZS.some(nz => Math.abs(z - nz) < 9)) continue;
+    const side = (Math.round(z / 16) % 2 === 0) ? -1 : 1;
+    placeI(M.lightSq, X + side * 3.6, z, side < 0 ? -Math.PI / 2 : Math.PI / 2, TILE, { cast: false });
+  }
+  for (const Z of ROAD_ZS) for (let x = -164; x <= 164; x += 16) {
+    if (ROAD_XS.some(nx => Math.abs(x - nx) < 9)) continue;
+    const side = (Math.round(x / 16) % 2 === 0) ? -1 : 1;
+    placeI(M.lightCv, x, Z + side * 3.6, side < 0 ? Math.PI : 0, TILE, { cast: false });
+  }
+  for (const X of ROAD_XS) for (const Z of ROAD_ZS) {
+    placeI(M.traffic, X - 4.7, Z - 4.7, Math.PI * 0.75, TILE, { cast: false });
+    placeI(M.traffic, X + 4.7, Z - 4.7, Math.PI * 0.25, TILE, { cast: false });
+    placeI(M.traffic, X - 4.7, Z + 4.7, -Math.PI * 0.25, TILE, { cast: false });
+    placeI(M.traffic, X + 4.7, Z + 4.7, -Math.PI * 0.75, TILE, { cast: false });
+  }
+}
+
+/* ----- spawn food support (v8) ----- */
+// マルチ想定スポーン6点のうち、半径30mの局所成長チェーンが弱かった
+// 北側2点 (N: -16,-80 / NE: 80,-80) の周辺だけ、既存モデルの小物 (実効
+// size<4) を歩道ラインの空き間に構造的に追加し、全スポーンのチェーン
+// 上限を D7 以上に揃える (バランス検討メモ第2部 B4/B7 の「スポーン
+// 周辺の食料保証」)。成長式・速度・他スポーン周辺には触らない。
+// 配置は実測スナップショット上の歩道ラインの空き区間を埋めたもので、
+// 列・間隔は既存の街路小物 (8m周期) の中点に揃えてある。
+export function buildSpawnSupport() {
+  // [key, x, z, rotY, scale] — cast は公園・街路の既存用法に合わせる
+  const rows = [
+    // --- spawn N ---
+    ['flowerBed', -19.82, -69.79, Math.PI / 2, 1.6],
+    ['hedge', -19.82, -66.6, Math.PI / 2, 1.6],
+    ['newsStand', -19.82, -63.51, Math.PI / 2, 1.4],
+    ['pTreeB', -19.82, -58.4, Math.PI / 2, 1.5],
+    ['planter', -19.82, -54.29, Math.PI / 2, 1.3],
+    ['parkBench', -19.82, -89.8, Math.PI / 2, 1],
+    ['pTreeB', -19.82, -93.6, Math.PI / 2, 1.5],
+    ['hedgeLong', -19.82, -98.38, Math.PI / 2, 1.4],
+    ['magStand', -19.82, -101.45, Math.PI / 2, 1.4],
+    ['planter', -19.82, -103.91, Math.PI / 2, 1.3],
+    ['parkBench', -6.35, -83.82, 0, 1],
+    ['flowerBed', -3.64, -83.82, 0, 1.6],
+    ['pTreeB', 1.75, -83.82, 0, 1.5],
+    ['planter', 5.57, -83.82, 0, 1.3],
+    ['parkBench', 9.65, -83.82, 0, 1],
+    ['flowerBed', -23.16, -83.82, 0, 1.6],
+    ['pTreeB', -25.82, -83.82, 0, 1.5],
+    ['planter', -29.57, -83.82, 0, 1.3],
+    ['parkBench', -33.85, -83.82, 0, 1],
+    ['flowerBed', -36.56, -83.82, 0, 1.6],
+    ['hedge', -12.18, -69.82, -Math.PI / 2, 1.6],
+    ['newsStand', -12.18, -66.73, -Math.PI / 2, 1.4],
+    ['pTreeB', -12.18, -59, -Math.PI / 2, 1.5],
+    ['planter', -12.18, -54.29, -Math.PI / 2, 1.3],
+    ['parkBench', -12.18, -86.6, -Math.PI / 2, 1],
+    ['pTreeB', -12.18, -88.7, -Math.PI / 2, 1.5],
+    ['hedgeLong', -12.18, -95.45, -Math.PI / 2, 1.4],
+    ['magStand', -12.18, -98.52, -Math.PI / 2, 1.4],
+    ['planter', -12.18, -100.98, -Math.PI / 2, 1.3],
+    ['pTreeB', -12.18, -105.65, -Math.PI / 2, 1.5],
+    ['hedgeLong', -5.67, -76.18, Math.PI, 1.4],
+    ['magStand', 2.24, -76.18, Math.PI, 1.4],
+    ['planter', 4.7, -76.18, Math.PI, 1.3],
+    ['parkBench', 6.76, -76.18, Math.PI, 1],
+    ['pTreeB', 8.86, -76.18, Math.PI, 1.5],
+    ['hedgeLong', -26.46, -76.18, Math.PI, 1.4],
+    ['magStand', -38.64, -76.18, Math.PI, 1.4],
+    ['planter', -41.09, -76.18, Math.PI, 1.3],
+    // --- spawn NE ---
+    ['flowerBed', 76.18, -72.19, Math.PI / 2, 1.3],
+    ['picnic', 76.18, -68.41, Math.PI / 2, 1.15],
+    ['pTreeB', 76.18, -87.33, Math.PI / 2, 1.25],
+    ['cafeTables', 76.18, -99.09, Math.PI / 2, 1.15],
+    ['hedge', 92.44, -83.82, 0, 1.3],
+    ['planter', 72.67, -83.82, 0, 1.15],
+    ['parkBench', 61.15, -83.82, 0, 1],
+    ['flowerBed', 83.82, -68.89, -Math.PI / 2, 1.3],
+    ['picnic', 83.82, -60.82, -Math.PI / 2, 1.15],
+    ['hedgeLong', 83.82, -91.61, -Math.PI / 2, 1.2],
+    ['pTreeB', 83.82, -99.09, -Math.PI / 2, 1.25],
+    ['cafeTables', 87.73, -76.18, Math.PI, 1.15],
+    ['hedge', 91.51, -76.18, Math.PI, 1.3],
+    ['planter', 98.68, -76.18, Math.PI, 1.15],
+    ['parkBench', 72.5, -76.18, Math.PI, 1],
+    ['flowerBed', 68.89, -76.18, Math.PI, 1.3],
+  ];
+  for (const [key, x, z, rotY, scale] of rows)
+    placeI(M[key], x, z, rotY, scale, { cast: key === 'pTreeB' });
+}
+
+/* ----- parked cars on the kerb band + industrial trucks ----- */
+export function buildParked() {
+  const carModels = [M.sedan, M.taxi, M.suv, M.van, M.hatch, M.police, M.delivery];
+  let ci = 0;
+  const park = (x, z, rotY) => placeI(carModels[ci++ % carModels.length], x, z, rotY, 1.45, { cast: true });
+  for (const X of ROAD_XS) for (let z = -162; z <= 162; z += 15) {
+    if (ROAD_ZS.some(nz => Math.abs(z - nz) < 8)) continue;
+    const h = hash2(X * 1.3, z * 2.9);
+    if (h < 0.42) continue;
+    const side = h > 0.71 ? 1 : -1;
+    park(X + side * 2.8, z, side < 0 ? Math.PI : 0); // v6: 沿道 jitter を廃し等間隔に整列
+  }
+  for (const Z of ROAD_ZS) for (let x = -162; x <= 162; x += 15) {
+    if (ROAD_XS.some(nx => Math.abs(x - nx) < 8)) continue;
+    const h = hash2(x * 2.9, Z * 1.3);
+    if (h < 0.42) continue;
+    const side = h > 0.71 ? 1 : -1;
+    park(x, Z + side * 2.8, side < 0 ? Math.PI / 2 : -Math.PI / 2);
+  }
+  // industrial trucks in the south-east industrial belt yards (v5: 区画に合わせて移設)
+  placeI(M.truckCargo, 100, 36, Math.PI, 3.2);
+  placeI(M.truckGreen, 124, 68, Math.PI, 3.2);
+  placeI(M.truckCargo, 96, 116, Math.PI * 0.95, 3.2);
+  placeI(M.truckGreen, 68, 100, Math.PI * 0.9, 3.2);
+  // v6 追加6: ゴミ収集車 (働く車) を工業地帯のヤードに駐車。長軸が X 方向の
+  // モデルなので rotY 0 で他のトラックと並ぶ向きになる
+  placeI(M.garbage, 116, 92, 0, 7, { cast: true });
+}
+
+/* ---------- traffic: cars driving the network (left-hand traffic) ---------- */
