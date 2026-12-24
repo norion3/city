@@ -2,14 +2,14 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { scene } from './engine.js?v=18';
-import { M } from './loader.js?v=18';
-import { EDIBLE_DEFS, _zeroM4, edibles } from './edibles.js?v=18';
-import { cars, simTime } from './traffic.js?v=18';
-import { walkers } from './walkers.js?v=18';
-import { animals } from './animals.js?v=18';
-import { EAT_C, EAT_P, HOLE_DMAX, applyHoleScale, groundYAt, holeGroundY, holeState, pitDepthFor } from './hole.js?v=18';
-import { sfxDrop, sfxGrowthCheck, sfxTopple } from './audio.js?v=18';
+import { scene } from './engine.js?v=19';
+import { M } from './loader.js?v=19';
+import { EDIBLE_DEFS, _zeroM4, edibles } from './edibles.js?v=19';
+import { cars, simTime } from './traffic.js?v=19';
+import { walkers } from './walkers.js?v=19';
+import { animals } from './animals.js?v=19';
+import { EAT_C, EAT_P, HOLE_DMAX, applyHoleScale, groundYAt, holeGroundY, holeState, pitDepthFor } from './hole.js?v=19';
+import { sfxDrop, sfxGrowthCheck, sfxTopple } from './audio.js?v=19';
 
 export const HANG_DUR = { prop: 0.11, mid: 0.22, car: 0.28, house: 0.44, building: 0.55 };
 export const TIP_DUR = { prop: 0.26, mid: 0.36, car: 0.44, house: 0.68, building: 0.95 };
@@ -29,10 +29,10 @@ export const DROP_G = 60;
  * 値の考え方 (ユーザー指示 2026-12-24): 小物は穴が下を通った瞬間に
  * 吸い込まれるくらい速く (0.3s級)。街灯級 (pole) は傾き倒れる過程が
  * 見える長さ。家・ビルは傾きと沈降の両方が見て取れる長さ */
-export const FALL_TOTAL = { prop: 0.32, vehicle: 0.85, walker: 0.34, animal: 0.45, pole: 0.55, flat: 0.38, house: 1.40, building: 4.60 };
+export const FALL_TOTAL = { prop: 0.32, vehicle: 0.85, walker: 0.34, animal: 0.45, pole: 0.55, flat: 0.38, house: 2.00, building: 2.60 };
 // v18: walker 0.55→0.34 (本家は 0.33 秒級で横倒しに落ちる)、pole 0.95→0.55
-// (本家は 0.5 秒級)、building は fallTotalOf 側で高さ別の総時間 (中層
-// 約5秒 / 大型 約4秒) に作り替えたため、表の値は代表値として置く
+// (本家は 0.5 秒級)。v19: house/building は fallTotalOf 側で高さ別の
+// 総時間 (2.0〜3.2 秒) に作り替えたため、表の値は代表値として置く
 export const FALL_SPLIT = { // hang (縁での引っかかり) / tip (傾き・倒れ込み) / drop (沈降) の配分
   prop:     { hang: 0.15, tip: 0.30, drop: 0.55 },
   vehicle:  { hang: 0.18, tip: 0.32, drop: 0.50 },
@@ -46,14 +46,15 @@ export const FALL_SPLIT = { // hang (縁での引っかかり) / tip (傾き・�
 export function fallTotalOf(e) {
   const c = fallClassOf(e);
   let t = FALL_TOTAL[c] || FALL_TOTAL.prop;
-  // v18 (建物の時間再設計): ビルの総時間は高さで決める。本家実測では
-  // 中層ビル (看板棟) が全体 約6〜7秒 (主相 4〜4.5秒)、大型は群落下で
-  // むしろ速く沈む。city の目安はユーザー指定: 中層 全体5秒前後・
-  // 大型 約4秒。高さ 12m で 5.0 秒、72m 以上で 4.0 秒に線形で寄せる
-  // (旧式の「高いほど +0.5 秒までの延長」は廃止)
-  if (c === 'building') {
-    const h = e.height || 12;
-    t = 5.0 - THREE.MathUtils.clamp((h - 12) / 60, 0, 1) * 1.0;
+  // v19 (建物の時間再設計): v18 の「中層 約5秒・大型 約4秒」は実機で
+  // 「遅すぎて爽快感がない」と不評だった (2026-12-24 実機FB)。
+  // 建物・家は全て bldFall (横倒し→沈下) に一本化し、総時間は
+  // 2.0 秒 (h≤8m) から 3.2 秒 (h≥118m) の範囲に収める。最も高い
+  // ビルでも 3.5 秒を超えないことが絶対条件。配分は bldFall 側で
+  // tip 58% / sink 42% とし、どちらも加速カーブで駆動する
+  if (c === 'building' || c === 'house') {
+    const h = e.height || 8;
+    t = 2.0 + THREE.MathUtils.clamp((h - 8) / 110, 0, 1) * 1.2;
   }
   // prop でも背の高い物 (街路樹など) は小物と同じ 0.32 秒では速すぎて、
   // 高速通過でも落ち切ってしまう。高さに応じて総時間を引き上げる
@@ -205,7 +206,7 @@ export function logSwallow(e, ev, extra = {}) {
 export function startSwallow(e, catchMode = false, vertical = false) {
   e.__t0 = simTime; // v14 検証用
   e.state = 'swallowing';
-  applyGhost(e, 1); // v18: 前回の落下で残った半透明化は開始時に必ず解除する
+  e.bldFall = false; e.bldPhase = null; // v19: 建物専用経路 (setupBldFall で立てる)
   e.edgeLean = 0; e.edgeSnap = null; // v18: edge lean 全廃後もフィールドは初期化しておく (残置参照用)
   e.catchMode = catchMode; // v11: 引っかかり帯 (比率 1.0〜1.3) の落下か
   e.vertical = !!vertical; // v13: 帯1は縦落ちパス (updateSwallowVertical)
@@ -289,7 +290,12 @@ export function startSwallow(e, catchMode = false, vertical = false) {
     const g0 = e.dropG || DROP_G;
     e.dropDurEst = (Math.sqrt(v0 * v0 + 2 * g0 * dist0) - v0) / g0;
   }
-  if (vertical) {
+  if (e.kind === 'house' || e.kind === 'building') {
+    // v19: 家・ビルは専用経路 (bldFall: 横倒し→支持がある間だけ沈下)
+    // へ一本化する。帯1 の縦落ち (vertTip) も帯2 の lean→B2 も建物には
+    // 使わない (setupBldFall が e.vertical を false に戻す)
+    setupBldFall(e);
+  } else if (vertical) {
     // v13 縦落ちの初期化。比率は「黒い開口 (リング内側 = 0.86D)」基準で
     // 数える (ユーザーの比率の話は開口に対してのもの)。比率 0.5 以下は
     // 接触なしの真っ直ぐな縦落ち、1 に近づくほど縁接触が濃くなる
@@ -327,26 +333,18 @@ export function startSwallow(e, catchMode = false, vertical = false) {
     // sin 波で直立へ戻る (2) 沈降フェーズの弱い中心寄せ (0.35R) が穴の
     // 移動と合成され「中心に置かれた」見た目になる、の2点 (再現実測:
     // 沈下2m時点で傾き 0.056rad / 穴を横へ動かすと家が 1.26m 追従)。
-    // 家・ビルは縁の支点を軸に傾きながら沈む vertTip 方式へ分岐する
-    e.vertTip = (e.kind === 'house' || e.kind === 'building');
-    if (e.vertTip) {
-      if (!e.contactBase) e.contactBase = new THREE.Vector3();
-      e.contactBase.copy(e.fromPos);
-      // v16: vertTip の所要時間も FALL_TOTAL から割り当てる。vertTip は
-      // 「傾きながら沈む」一体の動きで、確定 (phaseT が半分) から沈降
-      // 時計が tipDurV だけ回るため、全体は hang + 1.5 x tipDurV に
-      // なる。総時間が fallTotalOf に一致するよう逆算する (旧式は
-      // 高さ比例の独立式で、コメントの「tipDurV ちょうどで沈み切る」
-      // という説明とも実挙動 (約1.5倍) が食い違っていた。監査 F-低1)
-      e.tipDurV = THREE.MathUtils.clamp((fallTotalOf(e) - e.hangDur) / 1.5, 0.35, 3.4); // v18: ビル総時間の拡大 (約5秒) に合わせ上限 2.4→3.4
-    }
+    // v19: 家・ビルは上の分岐で bldFall へ回るため、ここ (縦落ち) には
+    // 到達しない。v15〜v18 の vertTip (縁支点で傾けながら沈む方式) は
+    // 「確定後は穴が離れても沈み切る」設計が実機FB (穴のない地面への
+    // 沈み込み) と衝突したため廃止した
+    e.vertTip = false;
     // v16.1 (ユーザー実機FB 2026-12-24): 小物は「穴が真下に来た瞬間に
     // 吸い込まれている」のが正しい姿で、半分落ちかけて元に戻る動きは
     // 違和感しか残らない。対象は prop クラス・高さ 2m 以下 (FALL_TOTAL
     // の高さ延長が付かない基礎値 0.32s 級) ・幅 1.6m 以下の物に限り、
     // 接触/傾き待ちを挟まず、確定したら通過中でも吸い込み切る
     // (updateSwallowVertical の hang/wait/drop で分岐)
-    e.smallProp = !e.vertTip && fallClassOf(e) === 'prop'
+    e.smallProp = fallClassOf(e) === 'prop'
       && (e.height || 0) <= 2.0 && (e.fpW ?? e.size ?? 99) <= 1.6;
     // v17 (FB項目1/3): ポール類の二値化の開始側。開口に収まる細い
     // ポール (高さ 3.2m 以下) は小物と同じ即吸い込み扱いにし、接触
@@ -367,11 +365,176 @@ export function startSwallow(e, catchMode = false, vertical = false) {
   }
   logSwallow(e, 'start', { D: +holeState.displayD.toFixed(2) });
 }
+/* ---------- v19: 建物専用落下 (bldFall) ----------
+ * 実機FB (2026-12-24, v18): (1) 飲み込みが遅く爽快感がない
+ * (2) 半透明化はしない (3) 穴が移動したのに建物が普通の地面へ
+ * 沈み込むのは絶対にだめ (4) 傾いたまま立っているのはおかしい、
+ * 参考動画ではビルが地面に横に倒れていた。
+ * 設計 (絶対条件):
+ *   - 沈下は「穴が実際にその建物の下にある間」だけ進む。確定済み
+ *     でも例外はない (v17/v18 の gate-exempt を建物経路から撤廃)
+ *   - 建物の結末は (a) 飲み切られる (b) 地面に横倒しで残る、の
+ *     どちらかだけ。中途半端な傾きで立って残る状態を作らない
+ *   - 半透明化は全廃 (applyGhost 自体を削除した)
+ *   - 全体 2.0〜3.2 秒 (上限 3.5 秒)。倒れ・沈下とも加速カーブ
+ * フェーズ:
+ *   tip    : 穴側の足元端を支点に約86°まで回転して横倒しになる。
+ *            沈下はゼロ (地面の上の回転運動)。穴の支持は見ない
+ *   sink   : 横倒し姿勢のまま、支持がある間だけ沈下が進む
+ *   settle : sink 中に支持を失ったら、沈んだ分を地表へ戻してから
+ *            横倒し静止 (toppled) へ確定する
+ * 横倒し静止した建物は、穴が戻って帯条件を満たせば sink から
+ * 再開して飲み込める (startSwallow が toppled を見て分岐する) */
+export function bldExtentToward(e, ux, uz) {
+  if (!e.basePts || !e.basePts.length) return Math.max(e.fpW || e.size, e.fpL || e.len);
+  const o = edibleTransform(e);
+  if (e.type === 'inst') o.updateMatrix(); else o.updateMatrixWorld(true);
+  let mn = 1e9, mx = -1e9;
+  for (const p of e.basePts) {
+    if (e.type === 'inst') _bpV.copy(p).applyMatrix4(o.matrix);
+    else _bpV.copy(p).applyMatrix4(o.matrixWorld);
+    const s = _bpV.x * ux + _bpV.z * uz;
+    if (s < mn) mn = s; if (s > mx) mx = s;
+  }
+  return mx > mn ? mx - mn : (e.fpL || e.len);
+}
+export function setupBldFall(e) {
+  e.bldFall = true;
+  e.vertical = false;
+  e.vertPhase = null;
+  const T = fallTotalOf(e);
+  e.bldTipDur = T * 0.58;
+  e.bldSinkDur = Math.max(0.15, T * 0.42);
+  e.bldT = 0; e.bldSinkT = 0; e.bldSink = 0; e.bldAngle = 0;
+  e.bldAngleMax = 1.50; // 約86° (地面に横倒しになる角度)
+  e.bldStandX = e.fromPos.x; e.bldStandZ = e.fromPos.z;
+  if (e.toppled) {
+    // 横倒し静止からの再飲み込み: 倒れフェーズは無く沈下のみ。
+    // 基準姿勢は現在の横倒し姿勢
+    e.bldPhase = 'sink';
+    e.bldAngle = e.bldAngleMax;
+    e.bldBasePos = e.fromPos.clone();
+    e.bldBaseQuat = e.fromQuat.clone();
+    return;
+  }
+  e.bldPhase = 'tip';
+  // 立っていた姿勢を保存する (リセット復帰と judgePos の基準。
+  // 倒れた物の standPos は元の立位を指すため上書きしない —
+  // ここは未倒壊の建物だけが通る)
+  e.standPos = e.fromPos.clone();
+  e.standQuat = e.fromQuat.clone();
+  // 倒れる方向: 穴中心方向。中心とほぼ重なる場合は建物の長軸方向
+  let dx = holeState.pos.x - e.fromPos.x, dz = holeState.pos.z - e.fromPos.z;
+  const l = Math.hypot(dx, dz);
+  if (l < 0.6) {
+    const ax = _bpV.set(1, 0, 0).applyQuaternion(e.fromQuat); ax.y = 0;
+    if (ax.lengthSq() < 1e-6) ax.set(1, 0, 0); else ax.normalize();
+    dx = ax.x; dz = ax.z;
+  } else { dx /= l; dz /= l; }
+  if (!e.bldDir) e.bldDir = new THREE.Vector3();
+  e.bldDir.set(dx, 0, dz);
+  e.tiltAxis.set(dz, 0, -dx);
+  // 支点: 穴方向の足元端 (接地輪郭の射影幅の半分を中心からの距離
+  // とする。startTopple と同じ考え方)
+  const ext = bldExtentToward(e, dx, dz);
+  e.bldExtent = ext;
+  const pd = ext * 0.5 * 0.96;
+  e.pivot.set(e.fromPos.x + dx * pd, e.fromY, e.fromPos.z + dz * pd);
+  e.pivotDist = pd;
+  // 倒れた後の垂直寸法は extent (穴方向の足元幅)。沈下量はこれ基準で
+  // 組み直す (汎用初期化は立位の高さで sinkTotal を作っている)
+  e.vertH = ext;
+  const margin = SINK_MARGIN[e.kind] ?? 0.8;
+  e.sinkTotal = ext + margin + Math.max(0, e.fadeDepth + 0.35 - margin);
+  // 倒れた姿勢の接地基準 (finishTopple と共用する toppleRest0)
+  e.toppleRest0 = hullMinClear(e, e.fromPos, e.fromQuat);
+  e.toppleTipExtent = ext;
+}
+export function poseBldSink(e, grounded) {
+  _pv.copy(e.bldBasePos);
+  if (!grounded) {
+    // 沈下中だけの弱い中心寄せ: 立っていた中心と穴中心のずれの
+    // 最大 30% まで、沈下の進みに応じて寄せる (穴が下にある間だけ)
+    const pull = 0.30 * Math.min(1, e.bldSink / Math.max(0.1, e.sinkTotal));
+    _pv.x += (holeState.pos.x - e.bldStandX) * pull;
+    _pv.z += (holeState.pos.z - e.bldStandZ) * pull;
+  }
+  _pv.y -= e.bldSink;
+  // grounded (精算中) は表面モデル全体で接地を解き、沈んだ分が
+  // 地面の中に残らないようにする。通常の沈下は従来経路と同じく
+  // リング帯のみ (開口の外の地面への貫通は地面メッシュに隠れる)
+  const lift = grounded ? hullLift(e, _pv, e.bldBaseQuat, false, 30)
+                        : hullLift(e, _pv, e.bldBaseQuat, true);
+  if (lift > 0.002) _pv.y += lift;
+  applyEdiblePose(e, _pv, e.bldBaseQuat);
+}
+export function finishBldRest(e) {
+  // 横倒し静止として確定する。後処理 (接地の最終調整・fp 入替・
+  // baseQuat 更新・状態 idle 化) は既存の finishTopple に任せる
+  e.bldFall = false; e.bldPhase = null; e.bldSink = 0;
+  sfxTopple(e); // 着地音 (飲み込み音・ランブルとは別。沈下しなかった落下ではこちらだけ)
+  finishTopple(e);
+}
+export function updateBldFall(e, dt) {
+  e.t += dt;
+  const sup = holeSupports(e);
+  if (e.bldPhase === 'tip') {
+    e.bldT += dt;
+    const u = Math.min(1, e.bldT / e.bldTipDur);
+    // 加速カーブ: 緩やかに始まり、重心を越えたら一気に倒れる
+    const ang = e.bldAngleMax * Math.pow(u, 2.2);
+    e.bldAngle = ang;
+    _tiltQ.setFromAxisAngle(e.tiltAxis, ang);
+    _q2.copy(_tiltQ).multiply(e.fromQuat);
+    _pv.copy(e.fromPos); _pv.y = e.fromY;
+    _pv.sub(e.pivot).applyQuaternion(_tiltQ).add(e.pivot);
+    // 倒壊は地面の上の回転運動で沈下ではない。表面モデル全体で
+    // 接地を解き、地面へのめり込みを作らない (開口内は自由に
+    // 通るため、穴の上では自然に倒れ込む)
+    const lift = hullLift(e, _pv, _q2, false, 30);
+    if (lift > 0.002) _pv.y += lift;
+    applyEdiblePose(e, _pv, _q2);
+    fadeBySink(e, 0);
+    if (u >= 1) {
+      // 倒れ切った姿勢 (接地調整込み) を沈下の基準姿勢に固定する
+      const o = edibleTransform(e);
+      e.bldBasePos = o.position.clone();
+      e.bldBaseQuat = o.quaternion.clone();
+      if (sup) e.bldPhase = 'sink';
+      else finishBldRest(e); // 穴が離れている: 横倒しで残る
+    }
+    return;
+  }
+  if (e.bldPhase === 'settle') {
+    // 支持を失った沈下分の精算: 沈んだ分を地表へ戻し切ってから
+    // 横倒し静止へ確定する。戻る途中で穴が戻れば sink へ復帰する
+    // (沈下時計は現在の沈下量へ巻き戻してあるため続きから進む)
+    if (sup) { e.bldPhase = 'sink'; return; }
+    e.bldSink = Math.max(0, e.bldSink - 6 * dt);
+    e.bldSinkT = e.bldSinkDur * Math.pow(Math.min(1, e.bldSink / Math.max(0.1, e.sinkTotal)), 1 / 1.7);
+    poseBldSink(e, true);
+    fadeBySink(e, e.bldSink);
+    if (e.bldSink <= 0) finishBldRest(e);
+    return;
+  }
+  // sink: 穴が実際に下にある間だけ沈下時計が進む (例外なし)
+  if (!sup) { e.bldPhase = 'settle'; poseBldSink(e, true); return; }
+  e.bldSinkT += dt;
+  const u = Math.min(1, e.bldSinkT / e.bldSinkDur);
+  e.bldSink = e.sinkTotal * Math.pow(u, 1.7); // 加速しながら沈む
+  // v16 の全経路共通規則: 発音は沈下が実際に進むフレームで1回だけ
+  e.sinkCommit = true;
+  sinkSoundTry(e);
+  poseBldSink(e, false);
+  fadeBySink(e, e.bldSink);
+  if (u >= 1) finishSwallow(e);
+}
 // フェーズAの間に穴が離れた場合: 落ちずに元の姿勢へ戻す（穴が無い場所で
 // 対象だけが沈む違和感の対策）
 export function cancelSwallow(e) {
   logSwallow(e, 'cancel', { tIn: +(simTime - (e.__t0 || simTime)).toFixed(2) });
   e.sinkSounded = false; e.sinkCommit = false; // v16: 取りやめた落下の発音状態は残さない
+  e.bldFall = false; e.bldPhase = null; // v19
   e.state = 'idle';
   e.t = 0;
   e.restLift = 0; // v15.2
@@ -379,7 +542,6 @@ export function cancelSwallow(e) {
   e.vertical = false;
   applyDepthFade(e, 1); // v13 総点検: 沈下途中で取りやめた場合、深度フェードが
   // かかったまま姿勢だけ戻り「暗いまま立つ」不具合があったため明示的に解除
-  applyGhost(e, 1); // v18: 半透明化も同様に解除する
   _pv.copy(e.fromPos); _pv.y = e.fromY;
   applyEdiblePose(e, _pv, e.fromQuat);
   if (e.type === 'car') e.car.dead = false;
@@ -626,29 +788,11 @@ export function applyDepthFade(e, bright) {
     }
   });
 }
-/* ---------- v18: 落下中ゴースト (半透明化) ----------
- * 本家では穴の真下で沈む建物が半透明になり、重なり・すり抜けが
- * 目立たなくなる。obj 型 (建物・住宅は全て個別オブジェクト) だけに
- * 適用する (inst は instanceColor に alpha が無いため対象外)。
- * opacity は複製マテリアル側へ書き、深度フェード (色の乗算) とは
- * 独立に効く。半透明の間は depthWrite を切り、建物同士の重なりで
- * 奥が消える破綻を抑える */
-export function applyGhost(e, op) {
-  if (e.type !== 'obj') return;
-  if (e.__ghostV !== undefined && Math.abs(e.__ghostV - op) < 0.02) return;
-  e.__ghostV = op;
-  const o = edibleTransform(e);
-  if (!o) return;
-  o.traverse(n => {
-    if (!n.isMesh) return;
-    const fm = ensureFadeMats(n);
-    for (const mm of fm) {
-      mm.c.transparent = op < 0.999;
-      mm.c.opacity = op;
-      mm.c.depthWrite = op >= 0.999;
-    }
-  });
-}
+/* ---------- v19: 半透明化 (ゴースト) の全廃 ----------
+ * v18 で本家方式として入れた落下中の半透明化は、実機FB
+ * (2026-12-24) で「飲み込み際に建物は半透明にしない」と明示され
+ * 不採用になった。applyGhost は定義ごと削除し、全経路で opacity
+ * を一切変更しない。沈む部分は黒い開口で隠れる見せ方のみにする */
 // 沈下量 sink (m) からフェード率を求める。
 // v12: 高さ比ベースをやめ、「上端が地面から何 m 下か」という絶対深さで
 // 暗くする。本家の録画でも、物は穴の中に入っても しばらく元の明るさを
@@ -962,8 +1106,8 @@ window.__penProbe = () => edibles
       leanProg: +(e.leanProg || 0).toFixed(3), committed: !!e.committed,
       vPhase: e.vertPhase || null, vRatio: +(e.vertRatio || 0).toFixed(2), contactC: +(e.contactC || 0).toFixed(2),
       tiltNow: +tiltNow.toFixed(3),
-      ghost: +(e.__ghostV ?? 1).toFixed(2), // v18: ゴースト半透明化の現在値 (1=不透明)
-      vertMode: e.vertMode || null, // v18: 建物の2種方式 (A=真下型 / B=縁えぐり型)
+      minOp: minOpacityOf(e), anyTransp: anyTransparentOf(e), // v19: 半透明化全廃の検証 (常に 1 / false が正)
+      bldPhase: e.bldPhase || null, // v19: 建物専用経路のフェーズ (tip/sink/settle)
       tiltMax: +(e.tiltMax || 0).toFixed(2), pivotDist: +(e.pivotDist || 0).toFixed(2),
       extraTilt: +(e.dropExtraTilt || 0).toFixed(2),
       phase: e.state === 'leaning' ? 'L' : (e.dropStarted ? 'B2' : (e.t > (e.hangDur || 0) ? 'B1' : 'A')),
@@ -980,6 +1124,8 @@ window.__fallProbe = () => edibles
     key: e.key, kind: e.kind, state: e.state,
     x: +e.pos.x.toFixed(1), z: +e.pos.z.toFixed(1),
     vertPhase: e.vertPhase || null,
+    bldPhase: e.bldPhase || null, bldSink: +(e.bldSink || 0).toFixed(2), // v19
+    bldAngle: +(e.bldAngle || 0).toFixed(3), bldSinkT: +(e.bldSinkT || 0).toFixed(2),
     vertSink: +(e.vertSink || 0).toFixed(2), vertVel: +(e.vertVel || 0).toFixed(2),
     sinkCommit: !!e.sinkCommit, sinkSounded: !!e.sinkSounded, // v15.4: 確定と発音の対応確認用
     sinkTotal: +(e.sinkTotal || 0).toFixed(2),
@@ -991,6 +1137,48 @@ window.__fallProbe = () => edibles
     leanProg: +(e.leanProg || 0).toFixed(3),
     t: +(e.t || 0).toFixed(2), sup: e.state === 'swallowing' ? holeSupports(e) : null,
   }));
+// v19 検証用: マテリアルの最小 opacity と transparent フラグの有無
+// (半透明化全廃の機械確認。inst は instanceColor に alpha が無いため 1)
+export function minOpacityOf(e) {
+  if (e.type === 'inst') return 1;
+  const o = edibleTransform(e); if (!o) return 1;
+  let m = 1;
+  o.traverse(n => {
+    if (!n.isMesh) return;
+    const ms = Array.isArray(n.material) ? n.material : [n.material];
+    for (const mm of ms) if (mm && typeof mm.opacity === 'number' && mm.opacity < m) m = mm.opacity;
+  });
+  return +m.toFixed(3);
+}
+export function anyTransparentOf(e) {
+  if (e.type === 'inst') return false;
+  const o = edibleTransform(e); if (!o) return false;
+  let t = false;
+  o.traverse(n => {
+    if (!n.isMesh) return;
+    const ms = Array.isArray(n.material) ? n.material : [n.material];
+    for (const mm of ms) if (mm && mm.transparent) t = true;
+  });
+  return t;
+}
+// v19 検証用: 立位姿勢 (standQuat、無ければ baseQuat) から測った現在の
+// 傾きと、判定位置 (倒れた物は立っていた場所) を返す。横倒し静止の
+// 「約80°以上で倒れ切っている」ことの機械確認に使う
+window.__poseDebug = (key) => edibles
+  .filter(e => !key || e.key === key)
+  .map(e => {
+    const o = edibleTransform(e);
+    const ref = e.standQuat || e.baseQuat || _IDENT_Q;
+    _probeQ.copy(o.quaternion).multiply(_qInv.copy(ref).invert());
+    const tiltFromStand = 2 * Math.acos(Math.min(1, Math.abs(_probeQ.w)));
+    const jp = judgePos(e);
+    return {
+      key: e.key, kind: e.kind, state: e.state, toppled: !!e.toppled,
+      tiltFromStand: +tiltFromStand.toFixed(3),
+      sx: +jp.x.toFixed(1), sz: +jp.z.toFixed(1),
+      x: +e.pos.x.toFixed(1), z: +e.pos.z.toFixed(1),
+    };
+  });
 // 検証用: 倒れた物の静止クリアランス (toppleRestClear と基準 toppleRest0)
 window.__toppleProbe = () => edibles
   .filter(e => e.toppled)
@@ -1561,21 +1749,6 @@ export const REST_LIFT_RATE = 6; // m/s: 静置リフトの追従速度 (一瞬�
  * なので保持し、沈降時計 (tipSinkT / dropSinkT) だけを分離して
  * 巻き戻す。速度 (vertVel) も開始速度へ戻す。再接近時は見えて
  * いる姿勢・深さから通常の所要時間で落ちる (瞬間完了はしない) */
-export function tipSinkAt(e, u) {
-  const prof = e.fallProf || FALL_PROFILE.prop;
-  const T = e.tipSinkDur || e.tipDurV, tt = u * T, g = DROP_G * (prof.gScale || 1), v0 = prof.v0 || 0.7;
-  const denom = v0 * T + 0.5 * g * T * T;
-  return Math.min(e.sinkTotal, (v0 * tt + 0.5 * g * tt * tt) / Math.max(1e-6, denom) * e.sinkTotal);
-}
-export function tipTimeForSink(e, s) {
-  if (!(s > 0)) return 0;
-  const prof = e.fallProf || FALL_PROFILE.prop;
-  const T = e.tipSinkDur || e.tipDurV, g = DROP_G * (prof.gScale || 1), v0 = prof.v0 || 0.7;
-  const denom = v0 * T + 0.5 * g * T * T;
-  const y = Math.min(1, s / Math.max(1e-6, e.sinkTotal)) * denom; // = v0*tt + (g/2)*tt^2
-  const tt = (-v0 + Math.sqrt(v0 * v0 + 2 * g * y)) / g;
-  return THREE.MathUtils.clamp(tt, 0, T);
-}
 export function invSmoothstep(s) {
   s = THREE.MathUtils.clamp(s, 0, 1);
   let u = s;
@@ -1805,22 +1978,11 @@ export function updateSwallowVertical(e, dt) {
     if (e.t > 0.06 && dn > hr * 1.35 + e.size * 0.5) { cancelSwallow(e); return; }
     const u = Math.min(1, e.t / Math.max(0.05, e.hangDur));
     const sm = u * u * (3 - 2 * u); // smoothstep
-    if (e.vertTip) {
-      // v15 (項目2): 家・ビルは自中心でなく縁の支点を軸に傾け始める
-      poseVerticalContact(e, (prof.hangTilt || 0.2) * sm, 0);
-    } else {
-      poseVertical(e, 0, e.smallProp ? 0 : e.vertLean * sm); // smoothstep で傾き切る (v16.1: 小物は予備傾きを見せない)
-    }
+    poseVertical(e, 0, e.smallProp ? 0 : e.vertLean * sm); // smoothstep で傾き切る (v16.1: 小物は予備傾きを見せない)
     fadeBySink(e, 0);
     if (u >= 1) {
       e.phaseT = 0;
-      if (e.vertTip) {
-        e.vertPhase = 'tip';
-        e.vertSink = 0;
-        e.tipSinkT = 0; // v15.3: 沈降時計 (v15.4: 確定するまで進めない)
-        // v15.4: 発音は tip の確定時まで遅らせる (旧実装は tip 開始で
-        // 鳴らしていたため、沈まなかった落下でも音だけが聞こえた)
-      } else if (e.contactDur > 0 && !e.smallProp) {
+      if (e.contactDur > 0 && !e.smallProp) {
         e.vertPhase = 'contact';
         if (!e.contactBase) e.contactBase = new THREE.Vector3();
         e.contactBase.copy(edibleTransform(e).position);
@@ -1856,99 +2018,6 @@ export function updateSwallowVertical(e, dt) {
       const dn = Math.hypot(e.fromPos.x - holeState.pos.x, e.fromPos.z - holeState.pos.z);
       if (dn > hr * 1.35 + e.size * 0.5) cancelSwallow(e);
     }
-    return;
-  }
-  if (e.vertPhase === 'tip') {
-    // v15 (項目2): 家・ビルの帯1落下の本番。縁の支点を軸に、傾きが
-    // 単調に増えながら沈む。直立へは戻らず、中心へも寄せない
-    // (vertAnchor の弱い寄せは使わない)。支点は開始時のリム点で固定。
-    // 沈下は tipDurV ちょうどで sinkTotal に達する重力カーブにし、
-    // 傾きと沈みが同時に完了する (自由加速度だと傾く前に沈み切る)
-    // v15.2: 穴が物の下にいない間は進行を止める (沈降の穴支持ゲート)
-    // v15.3: 傾き (phaseT) と沈降 (tipSinkT) の時計を分離した。
-    // 支持喪失が 0.2 秒を超えたら、静置リフトで隠れていた沈降分を
-    // tipSinkT から差し引いて精算する (傾きは見えている姿勢なので
-    // 保持する)。完了判定も沈降時計で行う
-    const supTip = holeSupports(e);
-    const hT = prof.hangTilt || 0.2;
-    // v18 (建物の2種方式): 最終傾きは種別で決める。縁えぐり型 (B) は
-    // ビル 0.80 rad (約45°) / 家は従来の tipFinal。真下型 (A) の目標は
-    // ほぼ直立 (ビル 0.10 / 家 0.15) で、確定時に決まる e.vertMode で選ぶ
-    const fT = e.kind === 'building' ? 0.80 : (prof.tipFinal || 0.6);
-    const fTA = e.kind === 'building' ? 0.10 : 0.15;
-    if (!e.sinkCommit) {
-      // v15.4: 沈降は未確定。傾き時計 (phaseT) だけを支持がある間
-      // 進め、沈降時計は 0 のままにする → 見える沈みはゼロ。
-      // 傾きが半分を過ぎた時点で穴が覆い切っていれば確定し、
-      // そこから沈降時計が残りの傾きと並行して進み始める
-      if (supTip) {
-        e.phaseT += dt; e.unsupT = 0; e.rebasedAway = false; e.supPrev = true;
-        // v17 (FB項目4): 傾きが最後まで進行し切った場合も確定とする。
-        // 旧条件 (覆い切り必須) だけでは、中心が開口の外にある大物が
-        // 覆われ率不足で永遠に確定せず、傾いたまま穴に運ばれ続けた
-        // (実機 v3 の約12秒)。覆われ率が傾き開始水準 (COV_ENTER) に
-        // 届いていることを最低条件にする
-        if ((e.phaseT / e.tipDurV >= 0.5 && sinkCovered(e))
-          || (e.phaseT >= e.tipDurV && coverageOf(e) >= COV_ENTER)) {
-          e.sinkCommit = true;
-          e.tipSinkDur = e.tipDurV; // 沈降時計の長さ (FALL_TOTAL から逆算済み)
-          e.dropStarted = true;
-          // v18: 確定した瞬間に2種を振り分ける。中心 (判定位置) が
-          // 開口の内側にある = 真下型 (A: ほぼ直立のまま沈む+半透明化)。
-          // それ以外 = 縁えぐり型 (B: 穴方向へ約45°まで倒れ込んで沈む)
-          {
-            const jp = judgePos(e);
-            const dc = Math.hypot(jp.x - holeState.pos.x, jp.z - holeState.pos.z);
-            e.vertMode = dc <= hr * RIM_IN ? 'A' : 'B';
-            const u0c = Math.min(1, e.phaseT / e.tipDurV);
-            const fTpreC = e.kind === 'building' ? 0.55 : fT;
-            e.vertTilt0 = hT + (fTpreC - hT) * Math.pow(u0c, 1.7);
-          }
-          // v16: ここでは鳴らさない。発音は確定後ブランチで沈降時計が
-          // 実際に進み始めたフレームに統一する (全経路共通の規則)
-        }
-      } else { e.unsupT = (e.unsupT || 0) + dt; e.supPrev = false; }
-      const u0 = Math.min(1, e.phaseT / e.tipDurV);
-      e.vertSink = 0;
-      // v18: 確定前の傾きは従来水準 (ビル 0.55) までに抑える。約45°への
-      // 倒れ込みは確定後 (B型) にだけ進める (A型が大きく傾いてから
-      // 直立へ戻る不自然さを避ける)
-      const fTpre = e.kind === 'building' ? 0.55 : fT;
-      poseVerticalContact(e, hT + (fTpre - hT) * Math.pow(u0, 1.7), 0);
-      fadeBySink(e, 0);
-      return;
-    }
-    // v17 (FB項目4): 確定後は穴の支持を見ない。傾き・沈降の両時計を
-    // 無条件に進め、その場で倒れ切る (方式(c): バランス点を越えたら
-    // 穴が離れても完了する)。旧実装の支持ゲート+v15.3 精算は「未確定
-    // の沈降が裏で進む」問題への対策だったが、確定後の落下にまで
-    // 効いており、穴が離れるたび沈降が止まって建物が穴に残り続けた
-    const sinkDur = e.tipSinkDur || e.tipDurV;
-    void supTip;
-    e.phaseT += dt; e.tipSinkT = (e.tipSinkT ?? 0) + dt;
-    e.unsupT = 0; e.rebasedAway = false; e.supPrev = true;
-    // v18: 確定後の姿勢は沈降時計 (su) で駆動する。A型は確定時の傾き
-    // からほぼ直立へ戻しながら (倒さず) 垂直に沈み、沈むほど半透明化
-    // する。B型は確定時の傾きから最終傾き (ビル約45°) へ倒れ込みを
-    // 続け、傾きが深くなってから半透明化する。どちらも沈降自体は
-    // tipSinkAt の加速カーブで速く進む (バランス点を越えた後は速く)
-    const su = Math.min(1, (e.tipSinkT ?? 0) / sinkDur);
-    const tilt0 = e.vertTilt0 ?? hT;
-    let tilt, ghost = 1;
-    if (e.vertMode === 'A') {
-      tilt = tilt0 * (1 - su) + fTA * su;
-      ghost = 1 - 0.55 * su; // 真下型は沈む間ずっと半透明 (本家のゴースト)
-    } else {
-      tilt = tilt0 + (fT - tilt0) * Math.min(1, su * 1.15);
-      ghost = 1 - 0.35 * THREE.MathUtils.clamp((tilt - 0.5) / 0.3, 0, 1);
-    }
-    e.vertSink = tipSinkAt(e, su);
-    poseVerticalContact(e, tilt, e.vertSink);
-    fadeBySink(e, e.vertSink);
-    applyGhost(e, ghost);
-    applyRestLift(e, dt, true); // 確定後は静置リフトを解きながら沈める
-    sinkSoundTry(e);
-    if ((e.tipSinkT ?? 0) >= sinkDur) finishSwallow(e);
     return;
   }
   if (e.vertPhase === 'contact') {
@@ -2171,7 +2240,20 @@ export function updateSwallow(dt) {
           // 開口の外でも、覆われが続けば傾きは蓄積する。ただし最終の
           // 倒し込み確定は updateLean 側で支持条件 (中心が開口内 or
           // 覆われ率が COV_FULL 以上) を見る (v15.1 項目1)
-          if (coverageOf(e) >= COV_ENTER) {
+          const cov2 = coverageOf(e);
+          // 注: 帯分けの bigStruct は isStatic ブロック内のスコープで
+          // ここでは見えないため、種別を直接見る
+          if (e.kind === 'building' || e.kind === 'house') {
+            // v19: 建物は傾き蓄積 (lean) を持たない。覆われ率が捕捉
+            // 閾値 (0.25) に達した時点で bldFall を直接開始し、それ
+            // 未満は帯3 と同じ完全無反応にする。傾いたまま立って
+            // 残る状態を建物に作らないための一本化
+            if (cov2 >= 0.25 && simTime - lastLargeSwallowT >= 0.15) {
+              if (e.wobbling) resetWobble(e);
+              startSwallow(e, false, false);
+              leanStarted = true;
+            }
+          } else if (cov2 >= COV_ENTER) {
             if (e.wobbling) resetWobble(e);
             // v18 (判断B): 傾きは捕捉経路 (この lean) に一本化した。
             // 縁接触の蓄積傾き (edge lean) は全廃し、引き継ぎもしない
@@ -2187,7 +2269,9 @@ export function updateSwallow(dt) {
           // 触れている・下に入っている間も一切揺らさない
           const tipExtW = tipExtentTowardHole(e);
           const toppleCandidate = band === 2 && !e.toppled && fitW <= D * 1.22 &&
-            e.height >= 0.9 && e.kind !== 'building' && e.height > tipExtW * 0.7;
+            e.height >= 0.9 && e.kind !== 'building' && e.kind !== 'house' && e.height > tipExtW * 0.7;
+          // v19: 家も倒れ候補から外す (建物の倒壊は bldFall 一本化。
+          // 覆われ率が閾値未満の家・ビルは揺れも含め完全無反応)
           if (toppleCandidate) {
             wobbleEdible(e);
             // 倒れ判定: 接触が TOPPLE_TIME 続いたらその場に倒れる
@@ -2213,6 +2297,7 @@ export function updateSwallow(dt) {
       } else if (e.wobbling) resetWobble(e);
     }
     if (e.state !== 'swallowing') continue;
+    if (e.bldFall) { updateBldFall(e, dt); continue; } // v19: 建物専用経路
     if (e.vertical) { updateSwallowVertical(e, dt); continue; } // v13: 帯1の縦落ち
     e.t += dt;
     let dropFinished = false;
@@ -2380,10 +2465,6 @@ export function updateSwallow(dt) {
       _pv.sub(e.pivot).applyQuaternion(_tiltQ).add(e.pivot);
       _pv.y = e.fromY - e.settle - distNow;
       fadeBySink(e, e.settle + distNow);
-      // v18: 帯2 (縁えぐり型) の家・ビルは沈降が進むほど半透明化し、
-      // 倒れ込み中の重なり・すり抜けを目立たなくする (本家のゴースト)
-      if (e.kind === 'house' || e.kind === 'building')
-        applyGhost(e, 1 - 0.45 * Math.min(1, distNow / Math.max(1, e.sinkTotal)));
       // v14 (方式c): B2 でも穴追従はしない。その場倒れのまま沈む
       applyEdiblePose(e, _pv, _q2);
       if (e.type === 'obj' || e.type === 'inst') { // v13: リング帯へのめり込み解消
