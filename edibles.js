@@ -1,0 +1,261 @@
+// edibles.js — 吸い込み対象の定義・登録・インスタンシング
+// main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
+
+import * as THREE from 'three';
+import { scene } from './engine.js?v=17';
+import { M } from './loader.js?v=17';
+import { pickRoofSlot, roofMatsByMaterial } from './town-data.js?v=17';
+
+export const EDIBLE_DEFS = new Map(); // modelKey -> { size, kind, indiv? }
+export function defEdibles(M) {
+  // size = 幅（穴に収まるかの判定用）, len = 長辺（フットプリント重なり判定用）。
+  // どちらも scale=1 時の値で、実効値は配置 scale との積（監査 H2 で実寸に是正）
+  const P = (k, size, kind = 'prop', len) => EDIBLE_DEFS.set(M[k], { size, kind, len: len || size });
+  const B = (k, size, kind = 'building', len) => EDIBLE_DEFS.set(M[k], { size, kind, indiv: true, len: len || size });
+  // street props / small items (metre scale)
+  P('mailbox', 0.7); P('aoMailbox', 0.7); P('postBox', 0.6);
+  P('parkBench', 1.8); P('pBench', 1.8); P('rBench', 1.8); P('aoBench', 1.8);
+  P('hydrant', 0.5); P('trashBin', 0.6); P('pLitter', 0.5); P('dogBin', 0.5);
+  P('vLitter', 0.55); P('wheelie', 0.7); P('wheelBin', 0.9); P('vDumpster', 1.6, 'mid');
+  P('phoneBooth', 1.1); P('aoPhone', 1.1); P('busShelter', 3.6, 'mid');
+  P('cone', 0.4); P('coneS', 0.3); P('parkMeter', 0.35); P('vParkMeter', 0.35);
+  P('shopCart', 0.9); P('bikeRack', 1.6); P('pBikeRack', 1.6);
+  P('bollard', 0.35); P('pBollard', 0.35); P('vBollard', 0.35);
+  P('stopSign', 0.5); P('planter', 1.4); P('potPlant', 0.5); P('ceramicPot', 0.45);
+  P('hedgeLong', 2.4, 'mid'); P('bush', 1.1); P('flowerBush', 1.0); P('clump', 1.2);
+  P('shrub', 1.0); P('hedge', 2.0, 'mid'); P('flowerBed', 2.2, 'mid');
+  P('magStand', 2.2, 'mid'); P('popcorn', 1.6); P('foodCart', 2.2, 'mid');
+  P('noodleCart', 2.0, 'mid'); P('pole', 0.4); P('totem', 0.8); P('crate', 1.0);
+  P('warnSign', 0.7); P('aoNews', 1.6); P('aoBusSign', 0.5); P('aoJersey', 2.0, 'mid');
+  P('aoSandbags', 1.4); P('aoPsign', 0.5); P('vending', 1.0); P('scooter', 0.9);
+  P('moped', 1.6); P('bicycle', 1.4); P('cat', 0.5); P('cafeTables', 2.2, 'mid');
+  P('newsStand', 2.4, 'mid'); P('dumpC', 0.9, 'mid'); P('dumpO', 0.9, 'mid');
+  // park equipment
+  P('swing', 3.0, 'mid'); P('swing2', 3.0, 'mid'); P('slide', 3.2, 'mid');
+  P('seesaw', 2.4, 'mid'); P('roundabout', 2.0, 'mid'); P('monkey', 3.0, 'mid');
+  P('climb', 2.6, 'mid'); P('rope', 2.6, 'mid'); P('rocker', 1.0); P('springDuck', 0.9);
+  P('sandpit', 2.6, 'mid'); P('picnic', 2.0, 'mid'); P('pLamp', 0.4); P('notice', 1.2);
+  P('pergola', 4.0, 'mid'); P('fountain', 3.0, 'mid'); P('pondEdge', 1.2);
+  // v15.1 (項目8): 公園の敷石タイルと遊具下マットは「地面そのもの」
+  // ではなく上に置かれた独立部品なので、吸い込み対象に登録する
+  // (実測で配置 115+16+16 件が未登録のまま残り続けていた)。道路・
+  // 歩道タイルと遊園地プラットフォームは地面そのものとして対象外の
+  // まま。登録に合わせ、地面カット (開口の切り抜き) の対象からは
+  // 外す (沈むタイルが切り抜きで消えて見えないようにするため)
+  P('pathTile', 2.0); P('safetyM', 2.0); P('safetyB', 2.0);
+  P('picket', 1.5); P('sapling', 0.3); P('palm', 1.6); P('fern', 1.2);
+  // 住宅まわり (v4.3: 未登録で吸い込めなかった2件を追加)。
+  // fence-low 実測: 長さ1.275×高さ0.17×奥行0.837 (scale=1時)。長物なので
+  // 車と同じく size=判定幅 / len=長辺 に分ける（配置 scale 8 で実効 5.6m / 10.2m）
+  P('fence', 0.7, 'mid', 1.275);
+  // driveway-short 実測: 0.36×0.2 の薄い板（配置 scale 8 で実効 2.4m / 2.9m）
+  P('driveway', 0.3, 'prop', 0.36);
+  // trees (base はモデル単位。配置 scale との積が実効サイズ)
+  P('treeL', 0.28); P('treeS', 0.28); P('treeDef', 0.7); P('treeDet', 0.7);
+  P('streetTree', 1.1); P('pTreeB', 2.2); P('pTreeC', 2.2); P('rTree', 2.4);
+  // street / traffic lights (scale 8 の細ポール)
+  P('lightSq', 0.06); P('lightCv', 0.06); P('traffic', 0.08);
+  // industrial yard items
+  P('tank', 0.8, 'mid'); P('chimM', 0.7, 'mid'); P('chimL', 0.7, 'mid');
+  // parked vehicles (走行車も同じ表を使う。幅・長さは GLB 実測値、scale=1 時)
+  P('truckCargo', 1.1, 'car', 1.17); P('truckGreen', 1.1, 'car', 1.64);
+  P('sedan', 1.5, 'car', 2.55); P('taxi', 1.5, 'car', 2.75); P('van', 1.5, 'car', 2.75);
+  P('police', 1.5, 'car', 2.9); P('delivery', 1.5, 'car', 3.25);
+  P('suv', 1.5, 'car', 2.6); P('hatch', 1.45, 'car', 2.5);
+  // v6 追加6: AgentOnAir 働く車 (単位寸法。配置 scale は trafficScale / 個別指定)
+  P('amb', 0.47, 'car', 0.99); P('fireTruck', 0.36, 'car', 1.01);
+  P('bus', 0.35, 'car', 1.0); P('schoolBus', 0.41, 'car', 1.0);
+  P('garbage', 0.42, 'car', 0.99); P('iceCream', 0.51, 'car', 1.0);
+  // (旧 aoTower ランドマーク定義は v6 キュレーションで廃止。skyD に差し替え)
+  // v6 追加6: 施設 (実測寸法、原点は接地済み)
+  B('kcHospital', 4, 'building', 4); B('kcSchool', 4, 'building', 4);
+  B('kcFireSt', 2, 'building', 2); B('kcPolice', 2, 'building', 2);
+  B('kcCinema', 0.98, 'building', 1.19);
+  // v7 追加B: 遊園地の分割アトラクション (寸法は分割時の実測・モデル単位。
+  // 実効寸法は配置 scale 3.9 との積: 観覧車 9.6m / カルーセル 7.3m /
+  // コースター 13.7×7.4m / 屋台 2.5m)。観覧車は円盤形なので size/len
+  // とも直径相当、コースターは長辺を len に取る
+  B('pqWheel', 2.46, 'building', 2.46); B('pqCarousel', 1.88, 'house', 1.88);
+  B('pqCoaster', 1.90, 'building', 3.51); B('pqTicket', 0.70, 'mid', 0.80);
+  B('pqStall95', 0.54, 'mid', 0.65); B('pqStall165', 0.54, 'mid', 0.65); B('pqStall235', 0.54, 'mid', 0.65);
+  P('pqPiece0', 0.10, 'prop', 0.10); P('pqPiece1', 0.10, 'prop', 0.10); P('pqPiece2', 0.10, 'prop', 0.10);
+  P('pqPiece3', 0.46, 'prop', 0.46); P('pqPiece4', 0.46, 'prop', 0.46); P('pqPiece5', 0.46, 'prop', 0.46);
+  // buildings: 1軒ずつ個別管理して吸い込めるようにする
+  for (const k of ['bA', 'bB', 'bC', 'bD', 'bE', 'bF']) B(k, 1.6);
+  B('skyA', 2.0); B('skyC', 2.0);
+  // v5 追加分: vinApt は実メートル寸法 (01: 幅14.7×奥行13.6 / 02: 11.2×12.6)。
+  // ao 系は高さ1.0正規化モデルなので scale=1 時の寸法で定義し、配置 scale で実寸化する
+  B('vinApt1', 13.6, 'building', 14.7); B('vinApt2', 11.2, 'building', 12.6);
+  // v6 追加分: Kenney skyscraper-b/d/e は skyA/skyC と同族 (実測幅 1.29〜1.39) なので
+  // 同じ size=2.0。bG/bH は bA〜bF と同格の 1.6、bL は幅1.4で 2.0、bM は細高 (幅1.24/高3.15) で 1.9。
+  B('skyB', 2.0); B('skyD', 2.0); B('skyE', 2.0);
+  B('bG', 1.6); B('bH', 1.6); B('bL', 2.0); B('bM', 1.9);
+  // kit-cidade 系は全て実測フットプリント 1.9 (shopping のみ 3.9) の均一グリッド寸法
+  B('kcPredio', 1.9, 'building', 1.9); B('kcHotel', 1.9, 'building', 1.9);
+  B('kcApt', 1.9, 'building', 1.9); B('kcMisto', 1.9, 'building', 1.9);
+  B('kcMercado', 1.9, 'building', 1.9); B('kcShopping', 3.9, 'building', 3.9);
+  B('kcRest', 1.9, 'house', 1.9); B('kcLoja', 1.9, 'house', 1.9);
+  B('kcSobrado', 1.9, 'house', 1.9); B('kcTerraco', 1.9, 'house', 1.9); B('kcGeminadas', 1.9, 'house', 1.9);
+  B('kcCasaMedia', 1.9, 'house', 1.9); B('kcCasaSimplesB', 1.9, 'house', 1.9);
+  B('kcCasaSimplesC', 1.9, 'house', 1.9); B('kcCasaSotao', 1.9, 'house', 1.9);
+  B('kcCasaMadeira', 1.9, 'house', 1.9);
+  // retro-town 系は実メートル寸法 (highrise 20x26.9 / office 18x23.1)
+  B('rtTower', 20, 'building', 26.87); B('rtOffice', 18, 'building', 23.11);
+  // Suburban 追加の家 (実測 min/max 寸法)
+  B('hG', 1.18, 'house', 1.45); B('hJ', 0.92, 'house', 1.37); B('hK', 0.92, 'house', 1.02);
+  B('hN', 1.38, 'house', 1.78); B('hR', 1.02, 'house', 1.03); B('hU', 1.09, 'house', 1.43);
+  B('aoGas', 1.0, 'house', 1.0);
+  for (const k of ['indK', 'indL', 'indM', 'indN', 'indQ', 'indR']) B(k, 2.0);
+  // v16: 工業バリエーション追加 (Kenney industrial o/p/s/t、CC0) と
+  // 新規タワー (kit-cidade predio_alto / kit-predios torre_alta、CC0)
+  B('indO', 1.1, 'building', 1.24); B('indP', 1.7, 'building', 1.7);
+  B('indS', 2.1, 'building', 2.1); B('indT', 1.7, 'building', 1.72);
+  B('kcPredioAlto', 1.9, 'building', 1.9);
+  B('megaTorre', 1.27, 'building', 1.22); // v17: def はモデル単位 (原寸 1.27x1.22m)。旧値 19/20 は実効メートルで書かれており、e.size が実寸の約15倍 (285〜304m) になって成長値 (1棟で上限超過) と到達判定が壊れていた。実測フットプリントは scale 15〜17 で 18.3〜20.3m
+  B('cafe', 4.6, 'house'); B('bookshop', 4.2, 'house'); B('townhouse', 3.6, 'house');
+  for (const k of ['hA', 'hB', 'hC', 'hD', 'hE', 'hF']) B(k, 1.1, 'house');
+  for (const k of ['indA', 'indB', 'indC', 'indD', 'indE', 'indF', 'indG', 'indH', 'indI', 'indJ']) B(k, 2.0);
+  B('kiosk', 3.2, 'house'); B('bandstand', 5.5, 'house'); B('tower', 2.8, 'mid');
+}
+// 吸い込み対象レジストリ。state: idle | swallowing | gone
+export const edibles = [];
+export function regEdible(modelKey, size, kind, extra) {
+  const e = Object.assign({ key: modelKey, size, kind, len: size, height: 1, state: 'idle', t: 0, dur: 0.6 }, extra);
+  edibles.push(e);
+  return e;
+}
+
+/* ---------- instanced placement for static models ---------- */
+export const instLists = new Map(); // model -> { list: [{x,y,z,rotY,scale}], cast }
+export const indivQueue = [];       // buildings etc: placed as individual objects after load
+export function placeI(model, x, z, rotY = 0, scale = 1, opts = {}) {
+  const def = EDIBLE_DEFS.get(model);
+  if (def && def.indiv) { indivQueue.push({ model, x, y: opts.y || 0, z, rotY, scale, sy: opts.sy || 1, def }); return; }
+  // v16 (監査 D-中2): cast は配置ごとに効かせる。InstancedMesh はモデル
+  // 単位で castShadow を1つしか持てないため、cast の値 (true/false/
+  // 未指定=高さで自動) ごとにバケツを分ける。従来はモデル単位で
+  // 「初回の呼び出し勝ち」になっており、同じモデルの後続配置の指定が
+  // 無視されていた
+  const castKey = opts.cast === undefined ? 'a' : (opts.cast ? 'c' : 'n');
+  let e = instLists.get(model);
+  if (!e) { e = { buckets: new Map() }; instLists.set(model, e); }
+  let b = e.buckets.get(castKey);
+  if (!b) { b = { list: [], cast: opts.cast }; b.list.isBucket = true; e.buckets.set(castKey, b); }
+  b.list.push({ x, y: opts.y || 0, z, rotY, scale });
+}
+export const _zeroM4 = new THREE.Matrix4().makeScale(0, 0, 0);
+export function modelKeyOf(model) {
+  for (const [k, v] of Object.entries(M)) if (v === model) return k;
+  return '?';
+}
+/* v16 (監査 P-高1): インスタンスを 6x6 セクター (約58m四方) ごとに
+ * 分割し、frustumCulled を有効にする。従来は全 InstancedMesh が
+ * frustumCulled=false で、どのズームでも町全体 (約104万 tris) を
+ * 描いていた。セクター分割で視野外のセクターは丸ごと落ちる。
+ * 吸い込み対象の登録はセクター単位の parts/index で行うため、
+ * 落下中の行列更新・深度フェードは従来どおり個体単位で効く */
+export const SECT_N = 6, SECT_SIZE = 58, SECT_ORG = -174;
+export const sectOf = (x, z) =>
+  Math.min(SECT_N - 1, Math.max(0, Math.floor((x - SECT_ORG) / SECT_SIZE))) +
+  SECT_N * Math.min(SECT_N - 1, Math.max(0, Math.floor((z - SECT_ORG) / SECT_SIZE)));
+export function flushInstanced() {
+  const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler();
+  const pv = new THREE.Vector3(), sv = new THREE.Vector3();
+  for (const [model, entry] of instLists) {
+    model.updateMatrixWorld(true);
+    const meshes = [];
+    model.traverse(n => { if (n.isMesh && !n.isSkinnedMesh) meshes.push(n); });
+    const def = EDIBLE_DEFS.get(model);
+    const modelH = mHBox(model);
+    for (const { list, cast } of entry.buckets.values()) {
+      if (!list.length) continue;
+      // セクターごとに振り分ける
+      const sectors = new Map();
+      for (const t of list) {
+        const sk = sectOf(t.x, t.z);
+        let arr = sectors.get(sk);
+        if (!arr) { arr = []; sectors.set(sk, arr); }
+        arr.push(t);
+      }
+      for (const slist of sectors.values()) {
+        const parts = []; // [{ im, world }] — サブメッシュごとの InstancedMesh と局所行列
+        for (const mesh of meshes) {
+          const im = new THREE.InstancedMesh(mesh.geometry, mesh.material, slist.length);
+          slist.forEach((t, i) => {
+            q.setFromEuler(e.set(0, t.rotY, 0));
+            m4.compose(pv.set(t.x, t.y, t.z), q, sv.set(t.scale, t.scale, t.scale));
+            m4.multiply(mesh.matrixWorld);
+            im.setMatrixAt(i, m4);
+          });
+          // v14 (項目1): 個体別深度フェードの setColorAt は instanceColor
+          // バッファを 0 埋めで作るため、色未設定の個体が全部真っ黒になる
+          // (three.js の仕様)。生成時に全個体を白で初期化しておき、フェード
+          // 対象の個体だけを後から書き換える
+          { const wcol = new THREE.Color(1, 1, 1); for (let i = 0; i < slist.length; i++) im.setColorAt(i, wcol); }
+          // cast 未指定バケツは従来どおり高さで自動判定する
+          im.castShadow = cast !== undefined ? cast : modelH >= 2.2;
+          im.receiveShadow = true;
+          im.frustumCulled = true; // v16: セクター単位で視錐カリングする
+          im.computeBoundingSphere();
+          scene.add(im);
+          parts.push({ im, world: mesh.matrixWorld.clone() });
+        }
+        // 吸い込み対象はインスタンス単位で登録（吸い込み中はダミー姿勢で全 part を更新）
+        if (def) {
+          slist.forEach((t, i) => {
+            q.setFromEuler(e.set(0, t.rotY, 0));
+            const dummy = new THREE.Object3D();
+            dummy.position.set(t.x, t.y, t.z);
+            dummy.quaternion.copy(q);
+            dummy.scale.setScalar(t.scale);
+            dummy.updateMatrix();
+            regEdible(modelKeyOf(model), def.size * t.scale, def.kind, {
+              type: 'inst', parts, index: i, dummy, dummyBaseScale: t.scale,
+              len: (def.len || def.size) * t.scale, height: modelH * t.scale,
+              baseQuat: q.clone(),
+              pos: new THREE.Vector3(t.x, t.y, t.z),
+            });
+          });
+        }
+      }
+    }
+  }
+  instLists.clear();
+  buildIndiv();
+}
+export function mHBox(model) { const b = new THREE.Box3().setFromObject(model); return Math.max(0.1, b.max.y - b.min.y); }
+// 建物など: ジオメトリ/マテリアルを共有する個別オブジェクトとして配置する。
+// (clone はジオメトリ・マテリアル参照を共有するため描画コール増は棟数のみ)
+export function buildIndiv() {
+  for (const it of indivQueue) {
+    const o = it.model.clone(true);
+    // v11: 住宅は屋根色スロットを割り当てる (深度フェードはマテリアルを
+    // 複製して色を掛ける方式なので、変種マテリアルと競合しない)
+    if (it.def.kind === 'house') {
+      const slot = pickRoofSlot(it.x, it.z);
+      if (slot > 0) o.traverse(n => {
+        if (!n.isMesh) return;
+        const vars = roofMatsByMaterial.get(n.material);
+        if (vars && vars[slot]) n.material = vars[slot];
+      });
+    }
+    o.position.set(it.x, it.y, it.z);
+    o.rotation.y = it.rotY;
+    // sy: 縦方向のバリエーション（高層の階層積み増し相当。スカイライン用）
+    o.scale.set(it.scale, it.scale * (it.sy || 1), it.scale);
+    o.traverse(n => { if (n.isMesh) { n.castShadow = true; n.receiveShadow = true; } });
+    scene.add(o);
+    o.updateMatrixWorld(true);
+    const obox = new THREE.Box3().setFromObject(o);
+    regEdible(modelKeyOf(it.model), it.def.size * it.scale, it.def.kind, {
+      type: 'obj', obj: o, pos: new THREE.Vector3(it.x, it.y, it.z),
+      baseScale: it.scale,
+      len: (it.def.len || it.def.size) * it.scale,
+      height: Math.max(0.1, obox.max.y - obox.min.y),
+      baseQuat: o.quaternion.clone(),
+    });
+  }
+  indivQueue.length = 0;
+}
+
+/* ---------- road network & blocks ---------- */

@@ -1,0 +1,439 @@
+// walkers.js — 歩行者と回避/分離グリッド
+// main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
+
+import * as THREE from 'three';
+import { TILE } from './config.js?v=17';
+import { renderer, scene } from './engine.js?v=17';
+import { loadGltf, setLoadProgress } from './loader.js?v=17';
+import { edibles, regEdible } from './edibles.js?v=17';
+import { BLOCKS } from './town-data.js?v=17';
+import { animals } from './animals.js?v=17';
+import { _obbDepth, _staticOBB } from './fall.js?v=17';
+import { clearFallFlags } from './ui.js?v=17';
+
+export const PEOPLE = [
+  { path: 'assets/people/man-blue.glb', clip: 'andar', phi: 0, scale: 0.96 },
+  { path: 'assets/people/man-red.glb', clip: 'andar', phi: 0, scale: 0.98 },
+  { path: 'assets/people/woman-pink.glb', clip: 'andar', phi: 0, scale: 1.04 },
+  { path: 'assets/people/woman-purple.glb', clip: 'andar', phi: 0, scale: 1.0 },
+  { path: 'assets/people/oldman-hat.glb', clip: 'andar', phi: Math.PI, scale: 1.0 },
+  { path: 'assets/people/worker.glb', clip: 'andar', phi: Math.PI, scale: 1.0 },
+  { path: 'assets/people/kid.glb', clip: 'Walk', phi: Math.PI / 2, scale: 0.82 },
+  // v5: 未使用在庫の Kayque キャラクター (CC0) を追加し歩行者の種類を増やす。
+  // 同一リグのため歩行クリップは 'andar'、前方オフセットは既存 Kayque と同じ phi=0
+  { path: 'assets/people/kq-suit.glb', clip: 'andar', phi: 0, scale: 0.99 },
+  { path: 'assets/people/kq-woman-pink.glb', clip: 'andar', phi: 0, scale: 1.05 },
+  { path: 'assets/people/kq-woman-purple.glb', clip: 'andar', phi: 0, scale: 1.02 },
+  { path: 'assets/people/kq-oldwoman.glb', clip: 'andar', phi: 0, scale: 1.08 },
+  { path: 'assets/people/kq-beard.glb', clip: 'andar', phi: 0, scale: 0.93 },
+  { path: 'assets/people/kq-worker.glb', clip: 'andar', phi: 0, scale: 1.0 },
+  // v16: 種ごとに1回パース+clone 化したため、種類の追加が安くなった。
+  // 未使用在庫の Kayque crowd (CC0) から marshal を追加。なお pink2 /
+  // suit2 / scarf と名付けた在庫は既存の woman-pink / suit / oldwoman と
+  // バイト単位で同一だったため採用しない (重複アセットを持たない)
+  { path: 'assets/people/kq-marshal.glb', clip: 'andar', phi: 0, scale: 1.0 },
+];
+export const walkers = [];
+export function blockRing(bc, br) {
+  const [tx0, tx1] = BLOCKS[bc], [tz0, tz1] = BLOCKS[br];
+  const x0 = Math.max(tx0 * TILE - 4.7, -173), x1 = Math.min(tx1 * TILE + 4.7, 173);
+  const z0 = Math.max(tz0 * TILE - 4.7, -173), z1 = Math.min(tz1 * TILE + 4.7, 173);
+  return [[x0, z0], [x1, z0], [x1, z1], [x0, z1]];
+}
+// v15.1 (項目6): 移動体 (人・動物) のテクスチャも自転車と同じ条件
+// (NEAREST 系サンプラ + 細い部品/小さい体) のため、線形フィルタ +
+// 異方性へ切り替える。テクスチャはキャッシュ共有なので冪等
+export function smoothGltfTextures(root) {
+  const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  const seen = new Set();
+  root.traverse(n => {
+    if (!n.isMesh) return;
+    (Array.isArray(n.material) ? n.material : [n.material]).forEach(m => {
+      if (m && m.map && !seen.has(m.map)) {
+        seen.add(m.map);
+        m.map.magFilter = THREE.LinearFilter;
+        m.map.minFilter = THREE.LinearMipmapLinearFilter;
+        m.map.anisotropy = maxAniso;
+        m.map.needsUpdate = true;
+      }
+    });
+  });
+}
+/* ---------- v16: スキン付きモデルの clone (種ごとに1回パース) ----------
+ * 従来は歩行者・動物の個体ごとに GLB をパースし直しており (歩行者64回
+ * +動物46回)、パース回数がロード時間の主因の1つだった (監査 L-高1)。
+ * 種ごとに1回だけパースし、個体はこの clone で複製する。ジオメトリと
+ * マテリアルは共有し、骨 (Skeleton) だけ個体ごとに作り直すことで、
+ * 個体ごとに独立したアニメーション再生ができる */
+export function cloneSkinned(source) {
+  const clone = source.clone(true);
+  const srcNodes = [], clnNodes = [];
+  source.traverse(o => srcNodes.push(o));
+  clone.traverse(o => clnNodes.push(o));
+  const nodeMap = new Map();
+  srcNodes.forEach((n, i) => nodeMap.set(n, clnNodes[i]));
+  const srcSM = srcNodes.filter(o => o.isSkinnedMesh);
+  const clnSM = clnNodes.filter(o => o.isSkinnedMesh);
+  for (let i = 0; i < srcSM.length && i < clnSM.length; i++) {
+    const src = srcSM[i], sm = clnSM[i];
+    if (!src.skeleton) continue;
+    const bones = src.skeleton.bones.map(b => nodeMap.get(b) || b);
+    sm.skeleton = new THREE.Skeleton(bones, src.skeleton.boneInverses);
+    sm.bindMatrix.copy(src.bindMatrix);
+    sm.bindMatrixInverse.copy(src.bindMatrixInverse);
+  }
+  return clone;
+}
+export async function buildWalkers() {
+  // [personIdx, corners, dir(1=cw order / -1=reverse), speed, phase]
+  const jobs = [
+    [0, blockRing(5, 5), 1, 1.35, 0.0],    // downtown
+    [1, blockRing(4, 4), -1, 1.5, 0.3],    // downtown
+    [2, blockRing(2, 5), 1, 1.3, 0.5],     // around park 1
+    [7, blockRing(7, 4), -1, 1.45, 0.1],   // shopping
+    [4, blockRing(6, 1), 1, 0.95, 0.6],    // shopping north
+    [8, blockRing(8, 5), -1, 1.6, 0.2],    // market
+    [6, [[-106.2, -10.2], [-85.8, -10.2], [-85.8, 10.2], [-106.2, 10.2]], 1, 1.7, 0.0], // park 1 inner loop
+    [1, blockRing(3, 7), -1, 1.4, 0.45],   // residential SW
+    [5, blockRing(1, 2), 1, 1.5, 0.7],     // residential NW
+    [9, blockRing(9, 3), -1, 1.35, 0.15],  // east edge
+    [0, blockRing(4, 7), 1, 1.25, 0.35],   // around park 2
+    [6, [[-42.2, 53.8], [-21.8, 53.8], [-21.8, 74.2], [-42.2, 74.2]], -1, 1.55, 0.2], // park 2 inner loop (kid)
+    [10, blockRing(7, 6), 1, 1.45, 0.55],  // market south
+    [4, blockRing(3, 3), -1, 1.3, 0.8],    // commercial NW
+    [11, blockRing(8, 8), 1, 1.5, 0.25],   // industrial edge
+    [1, blockRing(5, 8), -1, 1.4, 0.65],   // south central
+    [12, blockRing(1, 6), 1, 1.35, 0.9],   // residential W
+    [0, blockRing(6, 3), -1, 1.5, 0.05],   // downtown fringe
+    // v6: 賑わい追加 (18→38体)。既存ルートと重ならない区画・位相で増員
+    [3, blockRing(6, 6), 1, 1.4, 0.15],    // market east
+    [5, blockRing(2, 2), -1, 1.45, 0.5],   // NW residential
+    [9, blockRing(8, 2), 1, 1.3, 0.75],    // NE commercial
+    [2, blockRing(3, 5), -1, 1.5, 0.05],   // park 1 south
+    [11, blockRing(7, 7), 1, 1.35, 0.4],   // SE shopping
+    [7, blockRing(1, 4), -1, 1.55, 0.6],   // W commercial
+    [4, blockRing(9, 6), 1, 1.25, 0.3],    // E market
+    [10, blockRing(4, 2), -1, 1.4, 0.85],  // N downtown fringe
+    [6, blockRing(6, 8), 1, 1.5, 0.2],     // S industrial edge
+    [1, blockRing(2, 7), -1, 1.35, 0.55],  // park 2 west
+    [8, blockRing(8, 4), 1, 1.45, 0.1],    // E downtown
+    [12, blockRing(5, 2), -1, 1.3, 0.45],  // N central
+    [3, blockRing(7, 2), 1, 1.5, 0.7],     // NE
+    [5, blockRing(3, 8), -1, 1.4, 0.25],   // S residential
+    [9, blockRing(9, 8), 1, 1.35, 0.9],    // SE corner
+    [0, blockRing(1, 8), -1, 1.45, 0.35],  // SW corner
+    [7, blockRing(4, 5), 1, 1.3, 0.65],    // park 1 east
+    [11, blockRing(6, 5), -1, 1.5, 0.5],   // market west
+    [2, blockRing(8, 6), 1, 1.4, 0.8],     // E market south
+    [6, blockRing(5, 6), -1, 1.35, 0.28],  // center south
+    // v11: 増員 (38→64体)。未使用の区画リングへ広く分布させ、賑わいの
+    // 偏りをなくす。増量根拠と負荷計測は v11 レポート参照
+    [3, blockRing(3, 1), 1, 1.4, 0.2],     // NW commercial
+    [5, blockRing(4, 1), -1, 1.5, 0.55],   // N commercial
+    [9, blockRing(7, 1), 1, 1.3, 0.8],     // NE commercial
+    [11, blockRing(3, 2), -1, 1.45, 0.35], // NW commercial 2
+    [7, blockRing(1, 3), 1, 1.35, 0.6],    // W commercial
+    [12, blockRing(2, 3), -1, 1.5, 0.1],   // W commercial 2
+    [4, blockRing(8, 3), 1, 1.25, 0.45],   // police block
+    [10, blockRing(7, 3), -1, 1.4, 0.7],   // E commercial
+    [2, blockRing(2, 4), 1, 1.55, 0.25],   // W residential/commercial
+    [8, blockRing(3, 4), -1, 1.35, 0.5],   // downtown W
+    [0, blockRing(6, 4), 1, 1.45, 0.85],   // downtown E
+    [6, blockRing(5, 3), -1, 1.3, 0.15],   // downtown N
+    [1, blockRing(5, 4), 1, 1.5, 0.4],     // center
+    [9, blockRing(4, 3), -1, 1.4, 0.65],   // downtown NW
+    [7, blockRing(4, 6), 1, 1.35, 0.3],    // shopping S
+    [3, blockRing(3, 6), -1, 1.45, 0.75],  // center W commercial
+    [5, blockRing(2, 6), 1, 1.25, 0.05],   // W residential
+    [11, blockRing(1, 5), -1, 1.4, 0.5],   // park 1 west residential
+    [12, blockRing(1, 7), 1, 1.3, 0.2],    // SW residential
+    [4, blockRing(6, 7), -1, 1.5, 0.6],    // S commercial
+    [10, blockRing(5, 7), 1, 1.35, 0.85],  // S residential
+    [2, blockRing(9, 4), -1, 1.45, 0.35],  // E residential
+    [8, blockRing(9, 2), 1, 1.25, 0.7],    // NE residential
+    [0, blockRing(8, 1), -1, 1.4, 0.15],   // NE edge residential
+    [6, blockRing(3, 9), 1, 1.5, 0.45],    // S commercial edge
+    [1, blockRing(6, 9), -1, 1.35, 0.9],   // S commercial edge 2
+    // v16: 増員 (64→100体)。拡張した外周リングの区画へ歩行を広げ、
+    // 新種 (index 13〜16) も混ぜる。静止ポーズは入れず全員が歩行
+    [8, blockRing(1, 0), 1, 1.4, 0.1],    // N edge commercial
+    [7, blockRing(3, 0), -1, 1.3, 0.5],   // N edge
+    [10, blockRing(7, 0), 1, 1.45, 0.3],   // N edge east
+    [13, blockRing(9, 1), -1, 1.35, 0.7],  // NE outer residential
+    [8, blockRing(10, 2), 1, 1.5, 0.2],   // E edge
+    [2, blockRing(10, 3), -1, 1.3, 0.6],   // E edge 2
+    [7, blockRing(10, 7), 1, 1.4, 0.4],   // E industrial edge
+    [5, blockRing(10, 9), -1, 1.35, 0.85], // SE outer
+    [10, blockRing(8, 10), 1, 1.45, 0.15], // S edge industrial
+    [13, blockRing(6, 10), -1, 1.3, 0.55], // S edge
+    [0, blockRing(2, 10), 1, 1.5, 0.35],   // S edge west
+    [8, blockRing(0, 9), -1, 1.35, 0.75], // SW outer
+    [3, blockRing(0, 7), 1, 1.4, 0.25],    // W outer
+    [7, blockRing(0, 4), -1, 1.3, 0.6],   // W outer 2
+    [10, blockRing(0, 2), 1, 1.45, 0.45],  // NW outer
+    [13, blockRing(1, 8), -1, 1.35, 0.9],  // SW residential outer
+    [7, blockRing(9, 5), 1, 1.5, 0.05],    // E market outer
+    [8, blockRing(5, 0), -1, 1.4, 0.65],  // N solo tower south
+    [9, blockRing(4, 1), 1, 1.3, 0.2],     // N downtown fringe 2
+    [7, blockRing(6, 9), -1, 1.45, 0.5],  // S commercial 3
+    [10, blockRing(3, 9), 1, 1.35, 0.3],   // S residential outer
+    [13, blockRing(9, 8), -1, 1.5, 0.7],   // SE industrial outer
+    [1, blockRing(8, 6), 1, 1.4, 0.12],    // market SE outer
+    [8, blockRing(2, 2), -1, 1.3, 0.48],  // NW commercial 3
+    [4, blockRing(8, 8), 1, 1.35, 0.22],   // SE
+    [10, blockRing(1, 5), -1, 1.45, 0.58], // park 1 west outer
+    [13, blockRing(5, 6), 1, 1.3, 0.33],   // cinema block
+    [6, blockRing(3, 7), -1, 1.55, 0.18],  // school block
+    [8, blockRing(7, 3), 1, 1.4, 0.77],   // police block 2
+    [2, blockRing(4, 5), -1, 1.5, 0.42],   // center 2
+    [7, blockRing(6, 4), 1, 1.35, 0.62],  // downtown S 2
+    [10, blockRing(5, 3), -1, 1.3, 0.27],  // downtown N 2
+    [13, blockRing(4, 4), 1, 1.45, 0.52],  // downtown center 2
+    [8, blockRing(7, 6), -1, 1.4, 0.88],   // market S 2
+    [8, blockRing(2, 6), 1, 1.35, 0.06],  // hospital block
+    [10, blockRing(9, 4), -1, 1.5, 0.38],  // E residential outer
+  ];
+  // v16: 種ごとに1回だけパースし、個体は cloneSkinned で複製する
+  const parsedPeople = new Map();
+  for (const spec of PEOPLE) {
+    const g = await loadGltf(spec.path);
+    smoothGltfTextures(g.scene); // v15.1 (項目6): 人も NEAREST 系 (細い手足)
+    parsedPeople.set(spec.path, g);
+  }
+  let walkersDone = 0; // v13: ロード進捗 (歩行者 = 78〜88%)
+  for (const [pi, corners, dir, speed, phase] of jobs) {
+    const spec = PEOPLE[pi];
+    const gltf = parsedPeople.get(spec.path);
+    walkersDone++; setLoadProgress(0.78 + 0.10 * walkersDone / jobs.length);
+    const o = cloneSkinned(gltf.scene);
+    o.scale.setScalar(spec.scale);
+    o.traverse(n => { if (n.isMesh) { n.castShadow = true; } });
+    scene.add(o);
+    const mixer = new THREE.AnimationMixer(o);
+    const clip = gltf.animations.find(a => a.name === spec.clip) || gltf.animations[0];
+    const action = mixer.clipAction(clip);
+    action.play();
+    const pts = dir > 0 ? corners : [...corners].reverse();
+    // perimeter + phase -> start segment/offset
+    const segs = [];
+    let total = 0;
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[i], b = pts[(i + 1) % pts.length];
+      const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      segs.push({ a, b, len }); total += len;
+    }
+    let dist = phase * total, si = 0;
+    while (dist > segs[si].len) { dist -= segs[si].len; si++; }
+    const w = { obj: o, mixer, action, spec, segs, si, s: dist, speed, angle: 0, dead: false, swallowing: false, respawnT: 0, baseScale: spec.scale, total };
+    walkers.push(w);
+    // 歩行者も吸い込み対象（吸われると歩道ループ上のランダム位置に補充される）
+    o.updateMatrixWorld(true);
+    const wbox = new THREE.Box3().setFromObject(o);
+    w.edible = regEdible('walker', 0.7, 'prop', {
+      type: 'walker', walker: w, pos: o.position,
+      height: Math.max(0.1, wbox.max.y - wbox.min.y),
+    });
+  }
+}
+// 吸われた歩行者の補充: 同じ歩道ループのランダム位置に再登場させる
+export function respawnWalker(w) {
+  let dist = Math.random() * w.total, si = 0;
+  while (dist > w.segs[si].len) { dist -= w.segs[si].len; si++; }
+  w.si = si; w.s = dist;
+  w.obj.visible = true;
+  w.obj.quaternion.identity();
+  w.obj.scale.setScalar(w.baseScale);
+  w.dead = false; w.swallowing = false;
+  if (w.action) w.action.paused = false; // 落下中に止めた歩行アニメを再開
+  // v4.2: 補充時に edible の state を idle へ戻す（監査 H1、車と同じバグ）
+  if (w.edible) { w.edible.state = 'idle'; w.edible.t = 0; clearFallFlags(w.edible); } // v16 (F-中8)
+}
+/* ---------- v15.1 (項目4): 移動体の軽量回避 ----------
+ * 監査 (修正前 120 秒サンプリング) で、歩行者・動物・車が静止物の
+ * フットプリントや互い同士と恒常的に重なっていた。重い物理は入れず、
+ * (1) 静止物 OBB の空間グリッド + 円の押し戻し (歩行者は描画位置の
+ * オフセット、動物はステアリング位置の補正)、(2) 移動体同士の分離、
+ * (3) 車の簡易車間保持、で見た目のすり抜けを解消する。グリッドは
+ * 初回に 1 回だけ構築し、問い合わせ時は「まだ立っている物」だけを
+ * 対象にする (吸い込まれた/倒れた物は自動で対象外になる)。
+ * v16 の増員 (歩行者 200・動物 90) でも 1 体あたり近傍セル参照だけ
+ * で済む計算量にしてある */
+export const AVOID_CELL = 4;
+export const avoidGrid = new Map();
+export let avoidGridBuilt = false;
+// 平らで歩いてよい面 (私道・敷石・マット) は障害物にしない
+export const AVOID_FLAT = new Set(['driveway', 'pathTile', 'safetyM', 'safetyB']);
+export function buildAvoidGrid() {
+  avoidGridBuilt = true;
+  for (const e of edibles) {
+    if (e.type !== 'obj' && e.type !== 'inst') continue;
+    if (AVOID_FLAT.has(e.key)) continue;
+    const obb = _staticOBB(e);
+    obb.e = e; obb.r = Math.hypot(obb.hx, obb.hz);
+    const x0 = Math.floor((obb.x - obb.r) / AVOID_CELL), x1 = Math.floor((obb.x + obb.r) / AVOID_CELL);
+    const z0 = Math.floor((obb.z - obb.r) / AVOID_CELL), z1 = Math.floor((obb.z + obb.r) / AVOID_CELL);
+    for (let cx = x0; cx <= x1; cx++) for (let cz = z0; cz <= z1; cz++) {
+      const k = cx + ',' + cz;
+      if (!avoidGrid.has(k)) avoidGrid.set(k, []);
+      avoidGrid.get(k).push(obb);
+    }
+  }
+}
+export const _avPush = { x: 0, z: 0 };
+// 円 (x,z,r) が静止物 OBB 群へめり込む量を、押し戻しベクトルで返す
+export function avoidPush(x, z, r) {
+  _avPush.x = 0; _avPush.z = 0;
+  if (!avoidGridBuilt) buildAvoidGrid();
+  const cx = Math.floor(x / AVOID_CELL), cz = Math.floor(z / AVOID_CELL);
+  // 押し出しは合計しない (kc 系の建物は幅 15.2m を 8m ピッチで
+  // 配置するため隣同士の OBB が重なり合い、合計すると数十 m の
+  // 過剰なベクトルになって歩行者が吹き飛ぶ。実測 63m)。
+  // 基本は最も深く食い込んだ 1 件の最小軸押し出し。ただし複数の
+  // OBB が重なる場所 (建物同士の重なりを経路が横切る) では、一方
+  // を抜けても他方の中に入るため、各 OBB の両軸の抜け方向を候補
+  // とし、「抜けた先の残り食い込み総量」が最小の候補を選ぶ
+  const hits = [];
+  for (let ix = cx - 1; ix <= cx + 1; ix++) for (let iz = cz - 1; iz <= cz + 1; iz++) {
+    const cell = avoidGrid.get(ix + ',' + iz);
+    if (!cell) continue;
+    for (const obb of cell) {
+      if (obb.e.state !== 'idle' || obb.e.toppled) continue;
+      const dx = x - obb.x, dz = z - obb.z;
+      const rr = r + obb.r;
+      if (dx * dx + dz * dz > rr * rr) continue;
+      const c = Math.cos(obb.yaw), s = Math.sin(obb.yaw);
+      const lx = dx * c - dz * s, lz = dx * s + dz * c;
+      const qx = Math.abs(lx) - obb.hx, qz = Math.abs(lz) - obb.hz;
+      const toWorld = (px, pz) => ({ x: px * c + pz * s, z: -px * s + pz * c });
+      if (qx <= 0 && qz <= 0) {
+        // 中心が内側: 両軸の抜け方向を候補にする
+        const ex = toWorld((lx >= 0 ? 1 : -1) * (-qx + r), 0);
+        const ez = toWorld(0, (lz >= 0 ? 1 : -1) * (-qz + r));
+        hits.push({ obb, inside: true, main: (-qx < -qz) ? ex : ez, alt: (-qx < -qz) ? ez : ex, depth: Math.min(-qx, -qz) });
+      } else {
+        const ox = Math.max(qx, 0), oz = Math.max(qz, 0);
+        const d = Math.hypot(ox, oz);
+        if (d >= r || d === 0) continue;
+        const pen = r - d;
+        const g = toWorld((lx >= 0 ? ox : -ox) / d * pen, (lz >= 0 ? oz : -oz) / d * pen);
+        hits.push({ obb, inside: false, main: g, alt: null, depth: -pen });
+      }
+    }
+  }
+  if (!hits.length) return _avPush;
+  if (hits.length === 1) { _avPush.x = hits[0].main.x; _avPush.z = hits[0].main.z; return _avPush; }
+  let best = null, bestScore = Infinity, bestMag = Infinity;
+  const consider = (p) => {
+    if (!p) return;
+    let score = 0;
+    for (const h of hits) score += Math.max(0, _obbDepth(h.obb, x + p.x, z + p.z, r));
+    const mag = Math.abs(p.x) + Math.abs(p.z);
+    if (score < bestScore - 1e-6 || (score <= bestScore + 1e-6 && mag < bestMag)) { bestScore = score; bestMag = mag; best = p; }
+  };
+  for (const h of hits) { consider(h.main); if (h.inside) consider(h.alt); }
+  if (best) {
+    _avPush.x = best.x; _avPush.z = best.z;
+    // 1 回の押し出しで抜け切らない場合 (建物同士の重なりの内部) は、
+    // 抜けた先でもう 1 回だけ評価して合計する (2 段先読み)
+    if (bestScore > 0.05 && !avoidPush._nested) {
+      avoidPush._nested = true;
+      const p2 = avoidPush(x + best.x, z + best.z, r);
+      const sx = p2.x, sz = p2.z;
+      avoidPush._nested = false;
+      _avPush.x = best.x + sx; _avPush.z = best.z + sz;
+    }
+  }
+  return _avPush;
+}
+// 移動体同士の分離: フレームごとに小さなグリッドを作り直す
+export const moverGrid = new Map();
+export function rebuildMoverGrid() {
+  moverGrid.clear();
+  const put = (ref, x, z, r) => {
+    const k = Math.floor(x / 2) + ',' + Math.floor(z / 2);
+    if (!moverGrid.has(k)) moverGrid.set(k, []);
+    moverGrid.get(k).push({ ref, x, z, r });
+  };
+  for (const w of walkers) if (!w.dead && !w.swallowing) put(w, w.obj.position.x, w.obj.position.z, 0.34);
+  for (const a of animals) if (!a.dead && !a.swallowing) put(a, a.obj.position.x, a.obj.position.z, (a.spec.size || 0.6) / 2);
+}
+export const _sepPush = { x: 0, z: 0 };
+export function separationPush(self, x, z, r) {
+  _sepPush.x = 0; _sepPush.z = 0;
+  const cx = Math.floor(x / 2), cz = Math.floor(z / 2);
+  for (let ix = cx - 1; ix <= cx + 1; ix++) for (let iz = cz - 1; iz <= cz + 1; iz++) {
+    const cell = moverGrid.get(ix + ',' + iz);
+    if (!cell) continue;
+    for (const m of cell) {
+      if (m.ref === self) continue;
+      const dx = x - m.x, dz = z - m.z;
+      const rr = r + m.r, d2 = dx * dx + dz * dz;
+      if (d2 >= rr * rr || d2 === 0) continue;
+      const d = Math.sqrt(d2), f = (rr - d) / d * 0.5;
+      _sepPush.x += dx * f; _sepPush.z += dz * f;
+    }
+  }
+  return _sepPush;
+}
+export function updateWalkers(dt) {
+  rebuildMoverGrid(); // 移動体分離用 (動物の更新より先に 1 回だけ)
+  for (const w of walkers) {
+    if (w.dead) { // 補充待ち
+      if (w.respawnT > 0) { w.respawnT -= dt; if (w.respawnT <= 0) respawnWalker(w); }
+      continue;
+    }
+    if (w.swallowing) { w.mixer.update(dt); continue; } // 姿勢は吸い込み側が制御
+    w.s += w.speed * dt;
+    let seg = w.segs[w.si];
+    while (w.s > seg.len) { w.s -= seg.len; w.si = (w.si + 1) % w.segs.length; seg = w.segs[w.si]; }
+    const t = seg.len ? w.s / seg.len : 0;
+    const x = seg.a[0] + (seg.b[0] - seg.a[0]) * t;
+    const z = seg.a[1] + (seg.b[1] - seg.a[1]) * t;
+    const dx = (seg.b[0] - seg.a[0]) / (seg.len || 1), dz = (seg.b[1] - seg.a[1]) / (seg.len || 1);
+    // v15.1 (項目4): 経路そのものは変えず、描画位置へ回避オフセットを
+    // 重ねる (静止物の押し戻し + 人同士の分離)。経路の状態は w.s/w.si
+    // 側にあるため、オフセットが経路追従へ混入することはない
+    const push = avoidPush(x, z, 0.34);
+    const sep = separationPush(w, x, z, 0.34);
+    // 大きな押し出し (建物を横切る経路) では減衰を速くし、オフセット
+    // が対角に切り替わる際の「建物の中を斜めに突っ切る」時間を
+    // 短くする。小さな分離の微調整は従来の滑らかさのまま
+    const pushMag = Math.hypot(push.x, push.z);
+    const rate = 8 + Math.min(24, pushMag * 6);
+    w.avoidX = THREE.MathUtils.damp(w.avoidX || 0, push.x + sep.x, rate, dt);
+    w.avoidZ = THREE.MathUtils.damp(w.avoidZ || 0, push.z + sep.z, rate, dt);
+    w.obj.position.set(x + w.avoidX, 0, z + w.avoidZ);
+    const target = Math.atan2(dx, dz) - w.spec.phi;
+    let diff = target - w.angle;
+    while (diff > Math.PI) diff -= Math.PI * 2;
+    while (diff < -Math.PI) diff += Math.PI * 2;
+    w.angle += diff * Math.min(1, dt * 8);
+    w.obj.rotation.y = w.angle;
+    w.action.timeScale = w.speed / 1.35;
+    w.mixer.update(dt);
+  }
+}
+window.__walkerDebug = () => walkers.map(w => ({
+  x: +w.obj.position.x.toFixed(1), z: +w.obj.position.z.toFixed(1), rotY: +w.obj.rotation.y.toFixed(2),
+  avx: +(w.avoidX || 0).toFixed(2), avz: +(w.avoidZ || 0).toFixed(2),
+}));
+// 項目4 デバッグ: 指定座標での回避押し戻し量
+window.__avoidAt = (x, z) => { const p = avoidPush(x, z, 0.34); return { x: +p.x.toFixed(2), z: +p.z.toFixed(2) }; };
+// 項目4 デバッグ: 指定座標を含む静止物 OBB の一覧
+window.__obbsAt = (x, z) => {
+  const out = [];
+  for (const e of edibles) {
+    if (e.type !== 'obj' && e.type !== 'inst') continue;
+    if (e.state !== 'idle' || e.toppled) continue;
+    const obb = _staticOBB(e);
+    const dx = x - obb.x, dz = z - obb.z;
+    const c = Math.cos(obb.yaw), s = Math.sin(obb.yaw);
+    const lx = dx * c - dz * s, lz = dx * s + dz * c;
+    if (Math.abs(lx) < obb.hx + 0.4 && Math.abs(lz) < obb.hz + 0.4) out.push({ key: e.key, x: obb.x, z: obb.z, hx: obb.hx, hz: obb.hz, yaw: +obb.yaw.toFixed(2), lx: +lx.toFixed(1), lz: +lz.toFixed(1) });
+  }
+  return out;
+};
+
+/* ---------- animals wandering the parks (v5) ---------- */
+// Gobkit 動物 (CC0): walk / idle クリップ付き。公園内をランダムに徘徊し、
+// 歩行者と同じ仕組みで穴に吸い込める（吸われると徘徊エリア内へ補充される）。

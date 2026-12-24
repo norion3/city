@@ -1,0 +1,421 @@
+// audio.js — 音響エンジン (生成/復旧/吸い込み音)
+// main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
+
+import * as THREE from 'three';
+import { M } from './loader.js?v=17';
+import { holeState } from './hole.js?v=17';
+import { fallTotalOf } from './fall.js?v=17';
+
+export let AC = null, sfxMaster = null, sfxNoiseBuf = null;
+export let sfxMuted = false; // v12: 音量ボタンで切り替えるミュート状態
+/* ---------- v14 (項目5) + v15 (項目5): バックグラウンド復帰後の音声復旧 ----------
+ * 設計書 v5.5.0 第6.2章の手順に沿う。iOS WebView では別画面へ出て
+ * 戻ると AudioContext が suspended / interrupted になり、resume()
+ * だけでは復旧しないことがある。手順:
+ *  - 離脱 (hidden / pagehide / blur) で復旧フラグを立てる (音オン時のみ)
+ *  - 復帰 (visible / pageshow / focus) では resume() を試みるだけにし、
+ *    フラグは消さない
+ *  - 復帰後の最初のユーザー操作で 2 段構え復旧 (下記リスナー部)
+ *  - onstatechange と currentTime のゾンビ監視でもフラグを立てる
+ * v15 (項目5) 仕様不適合の修正: v14 実装は (a) 音量ボタンが sfxUnlock
+ * 経由でフラグがあるときしか再初期化せず、(b) 1 段目のタッチで
+ * フラグを消費したのに新 Context が running にならないと、以後
+ * どの操作でも直らない (実機: 「音量ボタンのオンオフでも直らない」)。
+ * 設計書 6.2 の規定どおりに直す:
+ *  - 音量ボタンの ON 切替はフラグ無関係に無条件で hardInitAudio()
+ *    (確認音はハード初期化関数の中から専用に鳴らす = 設計書 6.1)
+ *  - 復旧は 2 段構え: 1 段目 touchstart/mousedown capture で
+ *    hardInitAudio + pendingTouchendUnlock を立て、2 段目
+ *    touchend/click capture で resume + 無音バッファのダメ押し
+ *  - 音量ボタン自身のタップは capture 側の対象から除外する
+ *    (ボタンのハンドラがハード初期化を担い、二重発火させない) */
+export let needsAudioRecovery = false, sfxHardInits = 0, sfxGraceUntil = 0, sfxHardInitBusy = false;
+export let pendingTouchendUnlock = false; // v15 (項目5): 2 段目アンロック待ち
+export function sfxBuildContext() {
+  const Ctor = window.AudioContext || window.webkitAudioContext;
+  if (!Ctor) return false;
+  AC = new Ctor();
+  const comp = AC.createDynamicsCompressor();
+  // v15 (項目1): リミッタ寄りに締める。同時多発時でも合算ピークが
+  // 天井を越えないための最終段 (クラス別ゲインと発音数減衰が主対策)
+  comp.threshold.value = -12; comp.knee.value = 6; comp.ratio.value = 20;
+  comp.attack.value = 0.003; comp.release.value = 0.24;
+  sfxMaster = AC.createGain(); sfxMaster.gain.value = sfxMuted ? 0 : 0.5; // 全体は控えめ
+  sfxMaster.connect(comp); comp.connect(AC.destination);
+  // v14 (項目3): 吸い込み音のノイズ素材 (ブラウンノイズ寄せ、暗い音色)
+  const len = Math.ceil(AC.sampleRate * 1.2);
+  sfxNoiseBuf = AC.createBuffer(1, len, AC.sampleRate);
+  const d = sfxNoiseBuf.getChannelData(0);
+  let last = 0;
+  for (let i = 0; i < len; i++) { const w = Math.random() * 2 - 1; last = (last + 0.035 * w) * 0.995; d[i] = last * 6.0; }
+  AC.onstatechange = () => {
+    if (performance.now() < sfxGraceUntil) return; // 再初期化直後の生成遷移は無視する
+    if (AC && (AC.state === 'interrupted' || AC.state === 'suspended') && !sfxMuted) needsAudioRecovery = true;
+  };
+  return true;
+}
+export async function hardInitAudio(opts = {}) {
+  if (sfxHardInitBusy) return false; // capture 復旧とボタン側の二重起動を防ぐ
+  sfxHardInitBusy = true;
+  let builtOk = false;
+  sfxGraceUntil = performance.now() + 300; // 生成直後の状態遷移も抑止対象に含める
+  try {
+    const old = AC;
+    AC = null; sfxMaster = null;
+    if (old) { try { await old.close(); } catch (_) { /* 閉じられなくても作り直す */ } }
+    if (!sfxBuildContext()) return false;
+    builtOk = true;
+    sfxHardInits++;
+    needsAudioRecovery = false;
+    // v15.1 (項目2): 間引きタイムスタンプをリセットする (時計基準は
+    // performance.now() に移したが、作り直しのたびに初期化しておく)
+    sfxLastDropT = -1e9; sfxLastToppleT = -1e9; sfxLastBlipT = -1e9;
+    sfxGraceUntil = performance.now() + 300; // 再初期化直後の不安定な窓では鳴らさない
+    try {
+      await AC.resume();
+      // v15.1 (項目2): 作り直しても running にならなかった場合は復旧
+      // フラグを立て直し、次の操作で再初期化をやり直せるようにする
+      if (AC.state !== 'running') needsAudioRecovery = true;
+      // 無音バッファを同期的に鳴らし、iOS のアンロックを確実にする
+      const b = AC.createBuffer(1, 1, AC.sampleRate);
+      const src = AC.createBufferSource(); src.buffer = b; src.connect(AC.destination); src.start(0);
+      // v15 (項目5): 確認音はハード初期化関数の中から専用に鳴らす
+      // (設計書 6.1: ON ボタン直後の確認音のみ、停止中発音の遮断の
+      //  例外としてこの関数内から再生する)。短く控えめな 1 音
+      if (opts.confirm && !sfxMuted && sfxMaster) {
+        const t0 = AC.currentTime;
+        const o = AC.createOscillator(); o.type = 'triangle';
+        o.frequency.setValueAtTime(740, t0);
+        o.frequency.exponentialRampToValueAtTime(520, t0 + 0.09);
+        const g = AC.createGain();
+        g.gain.setValueAtTime(0, t0);
+        g.gain.linearRampToValueAtTime(0.13, t0 + 0.012);
+        g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.11);
+        o.connect(g); g.connect(sfxMaster);
+        o.start(t0); o.stop(t0 + 0.12);
+        sfxConfirmPlayed++;
+      }
+    } catch (_) { /* 失敗しても次の操作で再試行される */ }
+  } catch (_) { /* 音が出なくてもゲームは続行 */ }
+  finally { sfxHardInitBusy = false; }
+  return builtOk;
+}
+export let sfxConfirmPlayed = 0;
+export function sfxUnlock() {
+  try {
+    if (needsAudioRecovery) { hardInitAudio(); return; }
+    if (AC) { if (AC.state !== 'running') AC.resume(); return; }
+    if (!sfxBuildContext()) return;
+    if (AC.state !== 'running') AC.resume();
+  } catch (_) { AC = null; }
+}
+{
+  const markLeave = () => { if (!sfxMuted && AC) needsAudioRecovery = true; };
+  const tryResumeOnly = () => { if (AC && AC.state !== 'running') { try { AC.resume(); } catch (_) { } } };
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') markLeave();
+    else tryResumeOnly(); // 復帰時は resume のみ。フラグは消さない
+  });
+  addEventListener('pagehide', markLeave);
+  // v16 (監査 A-中2): blur では復旧フラグを立てない。GRAVITY アプリ内
+  // UI の操作でも blur が発火し得て、通常プレイ中にフラグが立ったまま
+  // 次のタッチがハード初期化 (一瞬の無音) に化ける経路があった。
+  // 離脱の検出は visibilitychange / pagehide に任せる
+  addEventListener('pageshow', tryResumeOnly);
+  addEventListener('focus', tryResumeOnly);
+  // v15 (項目5): 復旧は設計書 6.2 の 2 段構え (capture: ゲーム入力より先)
+  // 音量ボタン自身のタップは capture 側から除外する (ボタンのハンドラが
+  // 無条件ハード初期化を担うため、二重発火させない)
+  const isVolumeBtn = e => !!(e && e.target && e.target.closest && e.target.closest('#btn-volume'));
+  // 1 段目: ハード初期化を実行し、2 段目のダメ押しを予約する
+  const recoverStage1 = e => {
+    if (isVolumeBtn(e) || !needsAudioRecovery) return;
+    // v16 (監査 A-中1): ハード初期化が実行中 (busy) の間はフラグを
+    // 消費しない。旧実装は busy で no-op の初期化でもフラグを落とし、
+    // 状態遷移が生成直後の猶予に隠れて復旧が最大で数秒遅れた
+    if (sfxHardInitBusy) return;
+    needsAudioRecovery = false; // 消費を同期的に確定 (多重起動防止)
+    pendingTouchendUnlock = true;
+    // 初期化に失敗したらフラグを立て直し、次の操作でやり直せるようにする
+    hardInitAudio().then(ok => { if (!ok) needsAudioRecovery = true; });
+  };
+  addEventListener('touchstart', recoverStage1, { capture: true, passive: true });
+  addEventListener('mousedown', recoverStage1, true);
+  // v15.1 (項目2): ゲーム入力は pointer イベント主体なので 1 段目に
+  // pointerdown も加える (touchstart が来ない経路でも復旧が始まる)
+  addEventListener('pointerdown', recoverStage1, true);
+  // 2 段目: 指を離す瞬間 (iOS で User Activation が最も確実に通る) に、
+  // Context は壊さず resume + 無音バッファでダメ押しする
+  const recoverStage2 = e => {
+    if (isVolumeBtn(e) || !pendingTouchendUnlock) return;
+    pendingTouchendUnlock = false;
+    try {
+      if (AC) {
+        if (AC.state !== 'running') AC.resume();
+        const b = AC.createBuffer(1, 1, AC.sampleRate);
+        const src = AC.createBufferSource(); src.buffer = b; src.connect(AC.destination); src.start(0);
+      }
+    } catch (_) { /* 音が出なくてもゲームは続行 */ }
+  };
+  addEventListener('touchend', recoverStage2, true);
+  addEventListener('click', recoverStage2, true);
+  addEventListener('pointerup', recoverStage2, true);
+  // v16 (監査 A-高1): ジョイスティックのドラッグ中 (指を離さない間) は
+  // touchend/click が来ず、2 段目が永遠に発火しなかった。ドラッグ中の
+  // pointermove でも (間引いて) ダメ押しを試みる。ここでは予約を
+  // 消費せず、離した瞬間の本処理に委ねる
+  let lastStage2MoveTry = 0;
+  addEventListener('pointermove', e => {
+    if (isVolumeBtn(e) || !pendingTouchendUnlock) return;
+    const now = performance.now();
+    if (now - lastStage2MoveTry < 300) return;
+    lastStage2MoveTry = now;
+    try {
+      if (AC) {
+        if (AC.state !== 'running') AC.resume();
+        const b = AC.createBuffer(1, 1, AC.sampleRate);
+        const src = AC.createBufferSource(); src.buffer = b; src.connect(AC.destination); src.start(0);
+      }
+    } catch (_) { /* 音が出なくてもゲームは続行 */ }
+  }, true);
+  // ゾンビ監視: running 表示なのに currentTime が進まない状態を検出する
+  setInterval(() => {
+    if (!AC || AC.state !== 'running' || document.visibilityState === 'hidden') return;
+    const t0 = AC.currentTime;
+    setTimeout(() => {
+      if (performance.now() < sfxGraceUntil) return; // 再初期化直後は監視しない
+      if (AC && AC.state === 'running' && AC.currentTime - t0 < 0.001 && !sfxMuted) needsAudioRecovery = true;
+    }, 200);
+  }, 4000);
+}
+window.__texDebug = () => { // v15 (項目4): テクスチャフィルタの適用確認用
+  const F = { 9728: 'NEAREST', 9729: 'LINEAR', 9984: 'NEAREST_MIPMAP_NEAREST', 9985: 'LINEAR_MIPMAP_NEAREST', 9986: 'NEAREST_MIPMAP_LINEAR', 9987: 'LINEAR_MIPMAP_LINEAR' };
+  const out = {};
+  for (const k of ['bicycle', 'moped', 'townhouse', 'hN']) {
+    const g = M[k]; if (!g) { out[k] = null; continue; }
+    let info = null;
+    g.traverse(n => { if (!info && n.isMesh && n.material && n.material.map) info = { mag: F[n.material.map.magFilter] || n.material.map.magFilter, min: F[n.material.map.minFilter] || n.material.map.minFilter, aniso: n.material.map.anisotropy }; });
+    out[k] = info;
+  }
+  return out;
+};
+window.__sfxDebug = () => ({
+  ac: AC ? AC.state : null,
+  ct: AC ? +AC.currentTime.toFixed(2) : null, // ゾンビ監視の検証用
+  recovery: { flag: needsAudioRecovery, hardInits: sfxHardInits, pending: pendingTouchendUnlock, confirms: sfxConfirmPlayed },
+  suck: { played: sfxSuckPlayed, lastKind: sfxSuckLastKind, lastDur: sfxSuckLastDur, lastAtt: sfxSuckLastAtt },
+});
+// v14 (項目3): 音の作り直し。v12 の Kenney drop ポップ (重心
+// 715〜780Hz、0.19s の単音) は実機で「ペコンペコンという高い音」と
+// 再指摘された。v11 の重低音単体 (~100Hz) は「低すぎ」だったため、
+// 単に低くするのでなく「吸い込まれる」形へ変える: 手続き合成の
+// 3層 — (1) 帯域が閉じていくノイズ whoosh (バンドパス中心が下降)、
+// (2) ピッチが落ちるボディ (三角波)、(3) 終端の小さな嚥下。
+// 長さは実際の落下時間に合わせ、スペクトル重心が開始 ~600〜1100Hz
+// から終了 ~270〜490Hz へ下降する軌跡を OfflineAudioContext の
+// 実測で確認済み (旧ポップは 748→659Hz でほぼ平坦・0.19s)。
+// クラス別の性格 (小物は軽く速く、大物は重く) は維持する
+// v15 (項目1): 実機で「大きさに対して音量が合っていない/うるさい」と
+// 再指摘。v14 は vol の幅が 0.30〜0.50 (約4dB) しかなく、小物も大物も
+// ほぼ同じ大きさに聞こえた。クラス別の間隔を広げて全体を下げ、
+// ボディ層 (音色の芯) の比率 bodyMix も小物ほど絞る。同時発音時は
+// sfxDrop 側で発音数減衰を掛け、最終段はコンプレッサが天井になる。
+// 目標 (マスタ 0.5 込み・単発の到達ピーク): 小物 ≈0.09 / 建物 ≈0.27
+export const SUCK_PARAM = {
+  walker:   { vol: 0.21, bodyMix: 0.55, whooshMix: 0.50, fBody: 320, fHi: 1500, fLo: 310 },
+  animal:   { vol: 0.19, bodyMix: 0.50, whooshMix: 0.50, fBody: 350, fHi: 1650, fLo: 330 },
+  prop:     { vol: 0.20, bodyMix: 0.55, whooshMix: 0.50, fBody: 340, fHi: 1600, fLo: 320 },
+  mid:      { vol: 0.24, bodyMix: 0.65, whooshMix: 0.48, fBody: 290, fHi: 1400, fLo: 300 },
+  car:      { vol: 0.28, bodyMix: 0.75, whooshMix: 0.46, fBody: 235, fHi: 1150, fLo: 260 },
+  house:    { vol: 0.30, bodyMix: 0.85, whooshMix: 0.42, fBody: 190, fHi: 980, fLo: 230 },
+  building: { vol: 0.31, bodyMix: 0.95, whooshMix: 0.38, fBody: 145, fHi: 820, fLo: 200 },
+};
+// v15.1 (項目2): 間引き時計は AudioContext.currentTime でなく
+// performance.now() 基準にする。Context を作り直すと currentTime が
+// 0 付近へ戻るため、旧 Context の時刻で記録した最終発音時刻が未来に
+// 残り、「now - lastT < 間引き間隔」が長時間真になって全ての音が
+// 止まっていた (実測: 音量 ON のハード初期化直後の落下が無音になり、
+// 新しい時計が古いタイムスタンプを追い越すまで回復しなかった =
+// 実機の「時間が経つと音が出る場合もある」と一致)
+export const sfxNow = () => performance.now() / 1000;
+export let sfxLastDropT = -1e9, sfxActiveDrops = 0;
+export let sfxSuckPlayed = 0, sfxSuckLastKind = null, sfxSuckLastDur = 0, sfxSuckLastAtt = 1;
+export function sfxPlaySuck(P, dur, att = 1) {
+  const t0 = AC.currentTime;
+  const D = Math.max(0.22, dur);
+  // v15 (項目1): 発音ごとの減衰ノード (同時発音数で sfxDrop が決める)
+  const vg = AC.createGain(); vg.gain.value = att; vg.connect(sfxMaster);
+  // (1) whoosh: バンドパス中心が fHi→fLo へ下降する
+  const src = AC.createBufferSource(); src.buffer = sfxNoiseBuf; src.loop = true;
+  src.playbackRate.value = 0.9 + Math.random() * 0.2;
+  const bp = AC.createBiquadFilter(); bp.type = 'bandpass'; bp.Q.value = 2.4;
+  bp.frequency.setValueAtTime(P.fHi, t0);
+  bp.frequency.exponentialRampToValueAtTime(P.fLo, t0 + D * 0.92);
+  const g1 = AC.createGain();
+  g1.gain.setValueAtTime(0, t0);
+  g1.gain.linearRampToValueAtTime(P.vol * (P.whooshMix ?? 0.5), t0 + D * 0.18);
+  g1.gain.setValueAtTime(P.vol * 0.5, t0 + D * 0.62);
+  g1.gain.linearRampToValueAtTime(0, t0 + D);
+  src.connect(bp); bp.connect(g1); g1.connect(vg);
+  src.start(t0, Math.random() * 0.4); src.stop(t0 + D + 0.05);
+  // (2) body: 三角波のピッチ下降 (重さの芯)。比率はクラス別 bodyMix
+  const osc = AC.createOscillator(); osc.type = 'triangle';
+  osc.frequency.setValueAtTime(P.fBody, t0);
+  osc.frequency.exponentialRampToValueAtTime(P.fBody * 0.36, t0 + D * 0.88);
+  const g2 = AC.createGain();
+  g2.gain.setValueAtTime(0, t0);
+  g2.gain.linearRampToValueAtTime(P.vol * (P.bodyMix ?? 0.85), t0 + D * 0.12);
+  g2.gain.exponentialRampToValueAtTime(0.0001, t0 + D * 0.95);
+  osc.connect(g2); g2.connect(vg);
+  osc.start(t0); osc.stop(t0 + D);
+  // (3) gulp: 終端の小さな収まり
+  const gt = t0 + D * 0.80;
+  const o3 = AC.createOscillator(); o3.type = 'sine';
+  o3.frequency.setValueAtTime(P.fBody * 0.62, gt);
+  o3.frequency.exponentialRampToValueAtTime(Math.max(48, P.fBody * 0.30), gt + 0.10);
+  const g3 = AC.createGain();
+  g3.gain.setValueAtTime(0, gt);
+  g3.gain.linearRampToValueAtTime(P.vol * 0.42, gt + 0.018);
+  g3.gain.exponentialRampToValueAtTime(0.0001, gt + 0.13);
+  o3.connect(g3); g3.connect(vg);
+  o3.start(gt); o3.stop(gt + 0.16);
+  return D;
+}
+// v15.4: 戻り値 = 実際に発音できたか。呼び出し側が成否を知ることで、
+// 取りこぼした音を沈降中に再試行できる
+export function sfxDrop(e) {
+  try {
+    if (!AC) return false;
+    // v15.1 (項目2): 停止中ならまず resume を試みる (設計書 6.1 の
+    // getPlayableAudio と同じ型)
+    if (AC.state !== 'running') { try { AC.resume(); } catch (_) { } return false; }
+    // v16 (原因報告の方針A): 落下音は復旧直後の 300ms 猶予の対象外に
+    // する。猶予は「復旧直後の不安定な窓で鳴らさない」ためのものだが、
+    // 落下音は sinkSoundTry の再試行でも次フレーム以降にずれ込み、
+    // 「落ちたのに無音」の一因になっていた。落下音だけは猶予を
+    // 見ず、鳴らせなければ sinkSounded を立てない再試行に任せる
+    // v15.4: 旧スロットル (70ms 間引き) と同時発音上限 (3件) は廃止
+    // した。どちらも「落ち切ったのに音が鳴らない」経路だった (市場の
+    // 小物を短い間隔で連続して飲むと後発の音が潰れる)。同時発音時の
+    // 音量は下の減衰テーブルとコンプレッサで抑える
+    sfxLastDropT = sfxNow(); sfxActiveDrops++;
+    // v16 (監査 D-中3): 歩行者・動物の edible kind は 'prop' のため、
+    // 従来は walker/animal 専用パラメータに届かなかった。type で引く
+    const P = SUCK_PARAM[e.type === 'walker' ? 'walker' : e.type === 'animal' ? 'animal' : e.kind] || SUCK_PARAM.mid;
+    // v16 (監査 A-中3): 音の長さも FALL_TOTAL (クラス別総時間) から
+    // 決める。旧実装は経路ごとに別式 (縦落ちは自由落下式、B2 は
+    // dropDur) で、見えている沈降時間と音の長さが食い違っていた
+    const dur = THREE.MathUtils.clamp(fallTotalOf(e) * 0.85, 0.22, 2.2);
+    // v15 (項目1): 同時発音数に応じた減衰 (重なるほど個別を下げる)
+    const att = [1, 0.82, 0.68, 0.58][Math.min(3, sfxActiveDrops)];
+    const D = sfxPlaySuck(P, dur, att);
+    sfxSuckPlayed++; sfxSuckLastKind = e.kind; sfxSuckLastDur = +D.toFixed(2); sfxSuckLastAtt = att;
+    setTimeout(() => { sfxActiveDrops = Math.max(0, sfxActiveDrops - 1); }, D * 1000 + 60);
+    return true;
+  } catch (_) { /* 音が出なくてもゲームは続行 */ return false; }
+}
+// v14: 倒れた物が着地する音。低いサイン下降＋ノイズのバーストで「ドサッ」
+export let sfxLastToppleT = -1e9;
+export function sfxTopple(e) {
+  try {
+    if (!AC) return;
+    if (AC.state !== 'running') { try { AC.resume(); } catch (_) { } return; }
+    if (performance.now() < sfxGraceUntil) return;
+    const now = sfxNow(); // 間引き判定は performance 基準 (項目2)
+    if (now - sfxLastToppleT < 0.1) return;
+    sfxLastToppleT = now;
+    const vol = e.kind === 'building' ? 0.22 : e.kind === 'house' ? 0.18 : 0.14;
+    const t0 = AC.currentTime; // スケジューリングは Context の時計で
+    const o = AC.createOscillator(); o.type = 'sine';
+    o.frequency.setValueAtTime(120, t0);
+    o.frequency.exponentialRampToValueAtTime(50, t0 + 0.16);
+    const g = AC.createGain();
+    g.gain.setValueAtTime(0, t0);
+    g.gain.linearRampToValueAtTime(vol, t0 + 0.012);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.20);
+    o.connect(g); g.connect(sfxMaster);
+    o.start(t0); o.stop(t0 + 0.22);
+    if (sfxNoiseBuf) {
+      const src = AC.createBufferSource(); src.buffer = sfxNoiseBuf;
+      const lp = AC.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 320;
+      const g2 = AC.createGain();
+      g2.gain.setValueAtTime(vol * 0.7, t0);
+      g2.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.10);
+      src.connect(lp); lp.connect(g2); g2.connect(sfxMaster);
+      src.start(t0, Math.random() * 0.4); src.stop(t0 + 0.12);
+    }
+  } catch (_) { /* 同上 */ }
+}
+// 成長の小さな確認音: 直径が 2m 刻みの節目を越えたときだけ、控えめに
+export let sfxGrowthStage = 0, sfxLastBlipT = -1e9;
+export function sfxGrowthCheck() {
+  try {
+    const stage = Math.floor(holeState.diameter / 2);
+    if (stage <= sfxGrowthStage) return;
+    sfxGrowthStage = stage;
+    if (!AC) return;
+    if (AC.state !== 'running') { try { AC.resume(); } catch (_) { } return; }
+    const now = sfxNow(); // 間引き判定は performance 基準 (項目2)
+    if (now - sfxLastBlipT < 0.15) return;
+    sfxLastBlipT = now;
+    const t0 = AC.currentTime; // スケジューリングは Context の時計で
+    const osc = AC.createOscillator(); osc.type = 'sine';
+    osc.frequency.setValueAtTime(260, t0); // v12: 本体の pop と帯域を揃え少し持ち上げる
+    osc.frequency.exponentialRampToValueAtTime(340, t0 + 0.09);
+    const g = AC.createGain();
+    g.gain.setValueAtTime(0, t0);
+    g.gain.linearRampToValueAtTime(0.04, t0 + 0.015);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.14);
+    osc.connect(g); g.connect(sfxMaster);
+    osc.start(t0); osc.stop(t0 + 0.16);
+  } catch (_) { /* 同上 */ }
+}
+
+/* ---------- swallowing & growth ---------- */
+// v4.2: 落下モーションを本家式に作り替え（本家分析 §2 / 監査 M3）。
+// 従来の「自中心で倒れて縮小しながら中心へ吸い寄せ」は廃止。物は縮小せず:
+//   フェーズA 不安定化 — 縁に引っかかって小さく揺れる（比率が高いほど長い）
+//   フェーズB 傾倒+滑り込み+沈下 — 縁の接触点を支点に穴中心方向へ倒れ、
+//     重心が内側へ滑り込みながら、地面の下へ加速的に沈む（深さは物の高さ分）
+// v9: フェーズB を B1 倒れ込み + B2 自由落下に分割し、滑り込みを全廃
+// (v10 で秒ベース + 重力モデルへ再々改修。詳細は HANG_DUR のコメント参照)
+// 比率（物の幅 ÷ 穴直径）が 1 を超える物は落ちず、縁に重なると揺れるだけ。
+// v4.3: 支点を対象自身の足元端へ変更し、家/ビルの傾斜拡大・沈下の後倒しと
+// 加速化、フェーズAでの穴追従と離脱キャンセルを追加（詳細は aimSwallow 参照）。
+// v5: 本家実写比較 (city-fall-compare-2026-12-22.md) で調整:
+//   小物は「通過しながら」0.1〜0.3s で消える本家型に寄せ prop を高速化し、
+//   建物は傾きと沈下を同時進行させるため SINK_START を前倒しした
+// v6: 実機フィードバックで再調整。小物は中心ボーナス込みで最短 0.17s しかなく、
+//   実機では「触れた瞬間にパッと消える」ように見えた (沈下も pow 2.2 で終盤に
+//   集中し、過程が追えなかった)。可視化を優先し:
+//   - prop/mid の所要時間を引き上げ、全種に最低時間 (MIN_DUR) を保証
+//   - 小物・中物は沈みながら穴の内側へ寄せ (aimSwallow)、円盤の黒の上で沈む
+//   - 沈下カーブを種別ごとに緩め (SINK_POW)、沈下量の余裕 (SINK_MARGIN) を拡大し、
+//     上端が地面下に隠れてから消えるようにした
+// v10: 実機で「まだ落ちるのが不自然。落ちたものがすぐ暗く見えなくなる
+// から?」と再指摘。ブラウザ実測 (32.6m のビル) では v9 の落下は:
+//   傾き主体の 0.8s の後、33.4m の沈下が 0.3s (平均 155m/s) で終わる
+// 「ゆっくり傾れてから一瞬で消える」動きだった。加えて地面面で
+// コンタクトシャドウの黒が被さり、ピット内は縁直下から真っ黒で、
+// 沈む過程が知覚できなかった。ユーザーの仮説は概ね正しい。
+// v10 の設計 (物理 + 知覚):
+//   - フェーズ時間は全体比でなく秒で直接持つ (HANG_DUR / TIP_DUR)。
+//     比率・中心ボーナスは A (引っかかり) と B1 (倒れ込み) にだけ効かせ、
+//     B2 (落下) の時間は重力モデルから決める: 初速は B1 終端の角速度が
+//     支点まわりの回転から生む接線速度、加速度は DROP_G の等加速度。
+//     高い建物ほど落下距離が長く、自然に時間が延びる (105m で約 3s)
+//   - B1 の傾きは Hermite 補間: 入口勾配をフェーズA末尾の角速度に一致
+//     させ (ポップ防止)、終端勾配 2.2 で「重心が支点を越えて加速する
+//     転倒」にする
+//   - 知覚面: 沈んだ量に応じて物自体を徐々に暗くする深度フェード
+//     (fadeBySink)、ピット内壁のグラデーション緩和、コンタクトシャドウの
+//     環状化 (buildHole 側) を組み合わせ、「沈みながら見え続け、深くで
+//     消える」ようにする
+// v14 (項目4): 落下全体をゆっくりに見直し。縁接触 (hang) と倒れ込み
+// (tip) の時間を延ばし、沈みは FALL_PROFILE の v0/gScale を下げて
+// 「沈んでいく過程が見える」時間を確保する (一律の引き伸ばしではなく
+// フェーズ別。実測はハーネス S1/S7/S8 の所要時間で確認)
+
+// 他モジュールからの書き込みを受けるためのセッター (ES Modules では import 先の let を直接代入できないため)
+export function setSfxMuted(v) { sfxMuted = v; }
+export function setSfxGrowthStage(v) { sfxGrowthStage = v; }
