@@ -41,6 +41,15 @@
 // 沈み (S50)、ズーム廃止 (S49)、新規素材の登録 (S51)、帯3の縁接触
 // 完全無反応 (S44)。S43 は建物総時間の再設計 (大型 約4秒) に合わせ
 // 上限を更新。
+// v19 追加: 建物の飲み込み作り直し (実機FB 2026-12-24)。建物は
+// bldFall (横倒し→支持がある間だけ沈下) に一本化し、半透明化は
+// 全廃、総時間は 2.0〜3.2 秒 (上限 3.5 秒)。S5/S14/S21/S29/S30(b)/
+// S41/S45/S46 を v19 仕様へ書き換え、S43 の上限を 3.5 秒へ更新、
+// S28 の所要時間の絶対範囲を新総時間へ追従。新規 S52〜S56 で
+// 絶対条件 (i)〜(v) を検証する: (i) 落下途中で穴を離しても対地
+// 沈下量ゼロ (ii) 穴が離れた建物は横倒し (約80°以上) で静止
+// (iii) 横倒しの建物は穴が戻れば飲める (iv) 落下中に opacity は
+// 変化しない (v) 建物クラス別の所要時間が上限内。
 // 各シナリオは数値計測 + 機械判定。
 // 結果は window.__harness.results に入り、画面にも表示される。
 // ============================================================
@@ -214,27 +223,38 @@ async function ratioCase(id, ratioWanted) {
   record('S4', `移動中の落下 (縦落ち・その場沈降, 穴 6m/s) [${prop.key} D=${D.toFixed(1)}]`,
     ok ? 'PASS' : 'FAIL', `gone=${r.gone} 落下中の水平移動最大=${maxDrift.toFixed(2)}m (許容 ${allow.toFixed(2)}m = 弱い寄せ上限+物幅)`);
 }
-// ---- S5: 移動しながらの落下 (家のキャッチ帯・倒し込み) ----
+// ---- S5 (v19 書き換え): 移動しながらの落下 (家・帯2 を穴が通過) ----
+// v19: 家は lean を持たない。通過中に覆われ率が閾値へ達すれば
+// bldFall が始まり、穴が去った後は「飲み切られる」か「横倒しで
+// 残る」のどちらかで決着する。傾いたまま立って残るのは不可
 {
   reset();
   const house = findEdible(e => e.kind === 'house', 'house');
   const f = fpOf(house.key, house.x, house.z); house.fpW = f.fpW; house.fpL = f.fpL;
   const D = Math.min(24, Math.max(house.fpW * 1.12, house.fpW / 0.86 * 0.99));
   const startX = house.x - D * 0.22, startZ = house.z; // 中心が開口内へ入り始める位置
-  const r = runFall(house, {
-    D, pos: { x: startX, z: startZ }, maxSec: 10,
-    move: t => ({ x: startX + 3.2 * t, z: startZ }),
-    shotAt: { t: 1.1, id: 'S5' },
-  });
-  const rim = maxOf(r.series, 'rimPen');
-  // v14 (方式c): 穴が通過しきった場合、家は「落ち切る」か「傾いて
-  // 残る (leaning)」が正しい決着。直立の idle へ戻るのは不可
+  G().__setHoleDiameter(D);
+  let rim = 0, gone = false, t = 0;
+  for (; t < 10; t += 1 / 30) {
+    G().__setHolePos(startX + 3.2 * t, startZ);
+    G().__stepSim(1 / 30);
+    const pr = probeNear(house.x, house.z, house.key);
+    if (pr && Math.hypot(pr.x - house.x, pr.z - house.z) <= 2) rim = Math.max(rim, pr.rimPen || 0);
+    const st = stateNear(house.key, house.x, house.z);
+    if (st && st.state === 'gone') { gone = true; break; }
+    if (t > 6 && st && st.state === 'idle') break; // 決着 (横倒し静止 or 無反応) を確認して打ち切る
+  }
   const stEnd = stateNear(house.key, house.x, house.z);
-  const resolved = r.gone || r.endState === 'toppling' || r.endState === 'leaning';
-  const notUpright = r.endState !== 'leaning' || (stEnd && stEnd.leanAngle > 0.02);
-  const ok = resolved && rim <= 0.35 && notUpright;
+  const pose = (G().__poseDebug(house.key) || [])
+    .sort((a, b2) => (Math.abs(a.sx - house.x) + Math.abs(a.sz - house.z)) - (Math.abs(b2.sx - house.x) + Math.abs(b2.sz - house.z)))[0];
+  // 決着の許容形: gone / 横倒し静止 (toppled かつ立位から 1.35rad 以上)
+  // / そもそも捕捉されなかった (直立のまま無反応)。中途半端な傾きで
+  // 立って残る形だけが不可
+  const rested = !!stEnd && stEnd.state === 'idle' && !!stEnd.toppled && !!pose && pose.tiltFromStand >= 1.35;
+  const untouched = !!stEnd && stEnd.state === 'idle' && !stEnd.toppled && !!pose && pose.tiltFromStand < 0.01;
+  const ok = (gone || rested || untouched) && rim <= 0.35;
   record('S5', `移動中の落下 (家・帯2, 穴 3.2m/s で通過) [${house.key} fpW=${house.fpW.toFixed(1)} D=${D.toFixed(1)}]`,
-    ok ? 'PASS' : 'FAIL', `結果=${r.endState} 傾き=${stEnd ? stEnd.leanAngle.toFixed(2) : '-'}rad リングめり込み最大=${rim.toFixed(3)}m 所要=${r.dur.toFixed(2)}s`);
+    ok ? 'PASS' : 'FAIL', `結果=${gone ? 'gone' : rested ? '横倒し静止' : untouched ? '無反応' : (stEnd ? stEnd.state : '?')} 立位からの傾き=${pose ? pose.tiltFromStand.toFixed(2) : '-'}rad リングめり込み最大=${rim.toFixed(3)}m 所要=${t.toFixed(2)}s`);
 }
 // ---- S6: 倒れた物が地面に接地して静止する ----
 // 倒れ (topple) が起きるのは帯2 (fpW が穴の 0.86〜1.22 倍) でキャッチ
@@ -447,9 +467,22 @@ let s7target = null;
     G().__setHolePos(x0 + 6 * t, z0);
     G().__stepSim(1 / 30); t += 1 / 30;
   }
-  G().__setHolePos(150, 150); G().__stepSim(0.5);
+  G().__setHolePos(150, 150);
+  // v19: 倒壊の途中なら横倒し静止まで決着を待つ (最大 3 秒)
+  for (let tw = 0; tw < 3; tw += 1 / 30) {
+    G().__stepSim(1 / 30);
+    const stw = stateNear(house.key, house.x, house.z);
+    if (stw && stw.state === 'idle') break;
+  }
   const stA = stateNear(house.key, house.x, house.z);
-  const aOk = !!stA && stA.state === 'leaning' && stA.leanAngle > 0.03 && stA.leanProg < 1;
+  // v19: 家は lean (傾き蓄積) を持たない。かすめ通過の決着は
+  // 「無反応のまま直立」か「倒れ始めて横倒し静止」のどちらかだけ。
+  // 中途半端な傾きで立って残る形は不可
+  const poseA = (G().__poseDebug(house.key) || [])
+    .sort((a, b2) => (Math.abs(a.sx - house.x) + Math.abs(a.sz - house.z)) - (Math.abs(b2.sx - house.x) + Math.abs(b2.sz - house.z)))[0];
+  const aOk = !!stA && stA.state !== 'gone' && stA.state !== 'swallowing'
+    && ((!!stA.toppled && !!poseA && poseA.tiltFromStand >= 1.35)
+      || (!stA.toppled && !!poseA && poseA.tiltFromStand < 0.01));
   // (b) 戻って覆い続ける: 続きから進行して落ち切る
   let tB = 0, goneB = false;
   G().__setHolePos(house.x, house.z);
@@ -458,12 +491,13 @@ let s7target = null;
     const st = stateNear(house.key, house.x, house.z);
     if (st && st.state === 'gone') { goneB = true; break; }
   }
-  // (c) 完了した落下は全て 5s 以内 (穴に乗ったまま完了しない落下がない)
+  // (c) 完了した落下は全て 3.6s 以内 (v19: 建物の上限 3.5 秒。他
+  // クラスはもっと速い。穴に乗ったまま完了しない落下がないこと)
   const logEv = (G().__swallowLog || []).filter(ev => ev.ev === 'gone' || ev.ev === 'cancel');
   const maxTIn = logEv.reduce((m, ev) => Math.max(m, ev.tIn || 0), 0);
-  const ok = aOk && goneB && maxTIn <= 5.0;
-  record('S14', '方式c (走り抜け=傾いて残る / 覆い直し=落ち切る / 乗り続けない)', ok ? 'PASS' : 'FAIL',
-    `(a) 横断後: state=${stA ? stA.state : '-'} 傾き=${stA ? stA.leanAngle.toFixed(2) : '-'}rad 進行=${stA ? stA.leanProg.toFixed(2) : '-'} / (b) 落ち切り=${goneB} (${tB.toFixed(1)}s) / (c) 完了落下の最大所要=${maxTIn.toFixed(2)}s (n=${logEv.length})`);
+  const ok = aOk && goneB && maxTIn <= 3.6;
+  record('S14', '方式c (走り抜け=無反応か横倒し / 覆い直し=落ち切る / 乗り続けない)', ok ? 'PASS' : 'FAIL',
+    `(a) 横断後: state=${stA ? stA.state : '-'} toppled=${stA ? stA.toppled : '-'} 立位からの傾き=${poseA ? poseA.tiltFromStand.toFixed(2) : '-'}rad / (b) 落ち切り=${goneB} (${tB.toFixed(1)}s) / (c) 完了落下の最大所要=${maxTIn.toFixed(2)}s (n=${logEv.length})`);
 }
 // ---- S15 (v14 項目6): 観覧車 — 小さい穴では無反応、大きい穴では倒れて落ちる ----
 {
@@ -625,36 +659,36 @@ let s7target = null;
     ok ? 'PASS' : 'FAIL',
     `5秒後の最大傾き=${maxTilt.toFixed(4)}rad 穴が離れて1秒後の傾き=${after ? after.tilt.toFixed(4) : '?'}rad 状態維持=${stayedIdle} タンク落下処理中=${tankFalling}`);
 }
-// ---- S21 (v18 書き換え): 家の帯1・真下型は傾き小さく垂直に沈む ----
-// v15〜v17 の「家の帯1は縁支点で大きく傾く」仕様は、v18 の2種方式で
-// 置き換えた。中心が開口内にある家は真下型 (A): 傾きは小さいまま
-// 垂直に沈み、半透明化する。縁支点の倒れ込みは B 型 (S46) 側の役割
+// ---- S21 (v19 書き換え): 家の帯1は横倒しになって沈む (半透明化なし) ----
+// v18 の2種方式 (真下型 A = 垂直沈下+半透明化) は実機FBで廃止。
+// v19 では中心が開口内にある家も、穴方向へ横倒し (約86°) になって
+// から沈む。opacity は落下中ずっと 1 のまま
 {
   reset();
   const h = findEdible(e => e.kind === 'house', 'house');
   const fh = fpOf(h.key, h.x, h.z); h.fpW = fh.fpW; h.fpL = fh.fpL;
-  const D = +(h.fpL * 1.1).toFixed(2); // 帯1 (fpL <= D) → 縦落ち vertTip
+  const D = +(h.fpL * 1.1).toFixed(2); // 帯1 (fpL <= D) → bldFall
   G().__setHoleDiameter(D);
   G().__setHolePos(h.x, h.z);
-  let mode = null, maxTilt = 0, ghostMin = 1, tiltAt2m = null, goneAt = null, drift = 0, shotDone = false;
+  let maxTilt = 0, minOp = 1, anyTransp = false, goneAt = null, drift = 0, sawBld = false, shotDone = false;
   for (let t = 0; t < 6; t += 1 / 30) {
     G().__stepSim(1 / 30);
-    const pr = probeNear(h.x, h.z, h.key); // penProbe: mode / wy / tiltNow / ghost を持つ
+    const pr = probeNear(h.x, h.z, h.key); // penProbe: wy / tiltNow / minOp / bldPhase を持つ
     const st = stateNear(h.key, h.x, h.z);
     if (pr && Math.hypot(pr.x - h.x, pr.z - h.z) <= 2) {
-      mode = pr.mode;
+      if (pr.bldPhase) sawBld = true;
       if (pr.tiltNow > maxTilt) maxTilt = pr.tiltNow;
-      if (pr.ghost !== undefined && pr.ghost < ghostMin) ghostMin = pr.ghost;
-      if (tiltAt2m === null && pr.wy < -1.9) tiltAt2m = pr.tiltNow;
+      if (pr.minOp !== undefined && pr.minOp < minOp) minOp = pr.minOp;
+      if (pr.anyTransp) anyTransp = true;
     }
     if (st) drift = Math.max(drift, Math.hypot(st.x - h.x, st.z - h.z));
     if (!shotDone && t >= 0.9) { shotDone = true; shot('S21'); }
     if (st && st.state === 'gone') { goneAt = +t.toFixed(2); break; }
   }
-  const ok = mode === 'V' && goneAt !== null && maxTilt < 0.55 && ghostMin <= 0.8 && drift <= 0.35;
-  record('S21', `家の帯1・真下型は傾き小さく垂直沈降 (半透明化・中心寄せなし) [${h.key} fpL=${h.fpL.toFixed(1)} D=${D}]`,
+  const ok = sawBld && goneAt !== null && goneAt <= 3.5 && maxTilt >= 1.2 && minOp >= 0.999 && !anyTransp && drift <= 0.35;
+  record('S21', `家の帯1は横倒しになって沈む (半透明化なし) [${h.key} fpL=${h.fpL.toFixed(1)} D=${D}]`,
     ok ? 'PASS' : 'FAIL',
-    `mode=${mode} 所要=${goneAt}s 最大傾き=${maxTilt.toFixed(3)}rad ゴースト最小=${ghostMin.toFixed(2)} 沈下2m時の傾き=${tiltAt2m} 水平移動=${drift.toFixed(2)}m`);
+    `bldFall=${sawBld} 所要=${goneAt}s 最大傾き=${maxTilt.toFixed(3)}rad 最小opacity=${minOp} 透明化=${anyTransp} 水平移動=${drift.toFixed(2)}m`);
 }
 
 // ---- S22 (v15 項目5): 音量ボタン ON 切替は無条件ハード初期化 ----
@@ -888,18 +922,19 @@ let s7target = null;
     const house = findEdible(e => e.kind === 'house' && !/^(hj|sh|kk)/.test(e.key) && (fpOf(e.key, e.x, e.z) || {}).fpL >= 8 && (fpOf(e.key, e.x, e.z) || {}).fpL <= 13, 'house D20');
     const hOff = runWall(house, 20, t => ({ x: t.x + 7.5, z: t.z }), true);
     const hOn = runWall(house, 20, t => ({ x: t.x + 7.5, z: t.z }), false);
-    // 家の帯1 vertTip (中心)
-    const house2 = findEdible(e => e.kind === 'house' && !/^(hj|sh|kk)/.test(e.key), 'house vertTip');
+    // 家の帯1 (中心)。v19 では bldFall (横倒し→沈下)
+    const house2 = findEdible(e => e.kind === 'house' && !/^(hj|sh|kk)/.test(e.key), 'house band1');
     const vOff = runWall(house2, +(house2.fpL * 1.1).toFixed(2), t => ({ x: t.x, z: t.z }), true);
     const vOn = runWall(house2, +(house2.fpL * 1.1).toFixed(2), t => ({ x: t.x, z: t.z }), false);
     // v16: 所要時間はクラス別総時間 (FALL_TOTAL) が決め、クランプは軌道の
     // 横ずれ補正に徹するため A/B で時間は変わらない設計。時間条件は
-    // 「総時間 (家 1.4 秒) + 開始までの余裕」の絶対範囲で確認する
+    // 絶対範囲で確認する (v19: 家の総時間 2.0 秒 + 開始までの余裕。
+    // 貫通量の閾値 0.55 / 0.5 と比率条件は v18 から変更しない)
     ok = hOn.gone && vOn.gone
       && hOn.pen <= 0.55 && hOn.pen <= hOff.pen * 0.7
-      && vOn.pen <= 0.5 && vOn.pen <= vOff.pen + 0.02 // 中心 vertTip の残量は支点角の rim 接触 (不可避分) が主体でクランプ中立。悪化しないこと (計測ノイズ 0.02m 以内) を条件にする
-      && hOn.dur <= 2.2 && vOn.dur <= 2.2;
-    detail = `大穴の縁の家: pen ${hOff.pen.toFixed(2)}→${hOn.pen.toFixed(2)}m (${hOn.dur.toFixed(2)}s) / 家vertTip: ${vOff.pen.toFixed(2)}→${vOn.pen.toFixed(2)}m (${vOn.dur.toFixed(2)}s) ※残量は支点の角の rim 接触+対角の不可避分`;
+      && vOn.pen <= 0.5 && vOn.pen <= vOff.pen + 0.02 // 中心落下の残量は支点角の rim 接触 (不可避分) が主体でクランプ中立。悪化しないこと (計測ノイズ 0.02m 以内) を条件にする
+      && hOn.dur <= 2.6 && vOn.dur <= 2.6;
+    detail = `大穴の縁の家: pen ${hOff.pen.toFixed(2)}→${hOn.pen.toFixed(2)}m (${hOn.dur.toFixed(2)}s) / 家帯1: ${vOff.pen.toFixed(2)}→${vOn.pen.toFixed(2)}m (${vOn.dur.toFixed(2)}s) ※残量は支点の角の rim 接触+対角の不可避分`;
   } catch (err) { detail = '例外: ' + err.message; }
   record('S28', '落下物がピット内壁に沿って滑り落ちる (浅層スコープの貫通を大幅削減)', ok ? 'PASS' : 'FAIL', detail);
 }
@@ -948,95 +983,99 @@ let s7target = null;
   record('S27', '移動体のすり抜け解消 (斥力+分離+車間保持) と細かな部品の可食化', ok ? 'PASS' : 'FAIL', detail);
 }
 
-// ---- S29 (v15.2 → v17 で仕様更新): 経路ごとの離脱挙動 ----
-// v17 の切り分け: 「穴が離れてもその場で落ち切る」のは建物経路
-// (vertTip 確定後・帯2 commit 後の B2) だけ。縦落ち drop (小物以外)
-// と確定前の傾きは v15.2 以来の支持ゲート+精算が正しい挙動として
-// ユーザーの実機手順でも確認されており、離れたら沈まず地面に残り、
-// 戻れば続きから落ちる。対象は4経路: (a) 帯1縦落ち drop /
-// (b) 家の vertTip 確定前 / (c) 帯2 commit 後の B2 /
-// (d) 建物の vertTip 確定後
+// ---- S29 (v19 書き換え): 経路ごとの離脱挙動 ----
+// v19 の絶対条件: 建物は「確定後でも」穴が離れたら沈まない。
+// (a) 帯1縦落ち drop (非建物) は v15.2 以来の支持ゲート+精算が正
+// (離れたら沈まず残り、戻れば続きから落ちる)。
+// (b) 建物の tip (倒壊) 中に穴が離れる → 倒れ切って横倒し静止。
+//     沈下は tip では構造的にゼロ (bldSink は sink でのみ進む)
+// (c) 建物の sink (沈下) 中に穴が離れる → 沈下は即止まり、沈んだ
+//     分は地表へ戻って (settle) 横倒し静止。穴が戻れば飲み切る
 {
   let ok = false, detail = '';
   try {
-    // 汎用ドライバ: waitCond を満たすまで穴を物に置いて進め、穴を
-    // 遠方へ離して awaySec 観察し、穴を戻して gone を待つ
-    const drive = (tg, D, waitCond, awaySec = 3, backSec = 8) => {
+    const fpNear29 = (key, x, z) => (G().__fallProbe() || [])
+      .filter(p => p.key === key)
+      .sort((a, b2) => ((a.x - x) ** 2 + (a.z - z) ** 2) - ((b2.x - x) ** 2 + (b2.z - z) ** 2))[0] || null;
+    const poseNear29 = (key, x, z) => (G().__poseDebug(key) || [])
+      .sort((a, b2) => ((a.sx - x) ** 2 + (a.sz - z) ** 2) - ((b2.sx - x) ** 2 + (b2.sz - z) ** 2))[0] || null;
+    // (a) 帯1縦落ちの小物 (drop フェーズで離脱) — v15.2 仕様のまま
+    const propA = findEdible(e => e.kind === 'prop' && e.size >= 0.9 && e.size <= 1.6 && e.height <= 2.2, 'S29 prop');
+    let a = { met: false, gone: false, stayed: false };
+    {
       reset();
-      G().__setHoleDiameter(D); G().__setHolePos(tg.x, tg.z);
-      let met = false;
+      const D = Math.max(2.2, propA.fpW / (0.86 * 0.55));
+      G().__setHoleDiameter(D); G().__setHolePos(propA.x, propA.z);
+      let met = false, wyLeave = 0, minWy = 0;
       for (let t = 0; t < 15 && !met; t += 1 / 30) {
         G().__stepSim(1 / 30);
-        const pr = probeNear(tg.x, tg.z, tg.key);
-        if (pr && waitCond(pr)) met = true;
+        const pr = probeNear(propA.x, propA.z, propA.key);
+        if (pr && pr.vPhase === 'drop') { met = true; wyLeave = pr.wy; minWy = pr.wy; }
       }
-      const prL = probeNear(tg.x, tg.z, tg.key);
-      const wyLeave = prL ? prL.wy : 0;
-      G().__setHolePos(150, 150); // 穴を遠くへ離す
-      let minWy = wyLeave;
-      for (let t = 0; t < awaySec; t += 1 / 30) {
+      G().__setHolePos(150, 150);
+      for (let t = 0; t < 3; t += 1 / 30) {
         G().__stepSim(1 / 30);
-        const pr = probeNear(tg.x, tg.z, tg.key);
+        const pr = probeNear(propA.x, propA.z, propA.key);
         if (pr) minWy = Math.min(minWy, pr.wy);
       }
+      const stAway = stateNear(propA.key, propA.x, propA.z);
+      G().__setHoleDiameter(D); G().__setHolePos(propA.x, propA.z);
+      let gone = false;
+      for (let t = 0; t < 8; t += 1 / 30) {
+        G().__stepSim(1 / 30);
+        const st = stateNear(propA.key, propA.x, propA.z);
+        if (st && st.state === 'gone') { gone = true; break; }
+      }
+      a = { met, gone, stayed: !!stAway && stAway.state === 'swallowing' && minWy >= wyLeave - 0.1, wyLeave, minWy };
+    }
+    // (b)/(c) 共通ドライバ: waitCond まで穴を置き、遠方へ離して
+    // awaySec 観察し、横倒し静止の確定を見てから穴を戻す
+    const driveBld = (tg, D, waitCond, awaySec = 4) => {
+      reset();
+      G().__setHoleDiameter(D); G().__setHolePos(tg.x, tg.z);
+      let met = false, sinkAtLeave = 0;
+      for (let t = 0; t < 15 && !met; t += 1 / 30) {
+        G().__stepSim(1 / 30);
+        const fp = fpNear29(tg.key, tg.x, tg.z);
+        if (fp && waitCond(fp)) { met = true; sinkAtLeave = fp.bldSink || 0; }
+      }
+      G().__setHolePos(150, 150); // 穴を遠くへ離す
+      let maxSinkAfter = 0, goneAway = false;
+      for (let t = 0; t < awaySec; t += 1 / 30) {
+        G().__stepSim(1 / 30);
+        const fp = fpNear29(tg.key, tg.x, tg.z);
+        if (fp) maxSinkAfter = Math.max(maxSinkAfter, fp.bldSink || 0);
+        const st = stateNear(tg.key, tg.x, tg.z);
+        if (st && st.state === 'gone') { goneAway = true; break; }
+      }
       const stAway = stateNear(tg.key, tg.x, tg.z);
-      const prAway = probeNear(tg.x, tg.z, tg.key);
+      const poseAway = poseNear29(tg.key, tg.x, tg.z);
       G().__setHoleDiameter(D); G().__setHolePos(tg.x, tg.z); // 穴を戻す
       let gone = false;
-      for (let t = 0; t < backSec; t += 1 / 30) {
+      for (let t = 0; t < 10; t += 1 / 30) {
         G().__stepSim(1 / 30);
         const st = stateNear(tg.key, tg.x, tg.z);
         if (st && st.state === 'gone') { gone = true; break; }
       }
-      return { met, wyLeave, minWy, stAway, wyAway: prAway ? prAway.wy : null, tiltAway: stAway ? stAway.tilt : 0, gone };
+      return { met, sinkAtLeave, maxSinkAfter, goneAway, stAway, poseAway, gone };
     };
-    // (a) 帯1縦落ちの小物 (drop フェーズで離脱)
-    const propA = findEdible(e => e.kind === 'prop' && e.size >= 0.9 && e.size <= 1.6 && e.height <= 2.2, 'S29 prop');
-    const a = drive(propA, Math.max(2.2, propA.fpW / (0.86 * 0.55)), pr => pr.vPhase === 'drop');
-    // (b) 家の vertTip (tip フェーズで離脱)。傾いたまま残ること
+    // (b) 家の tip 中に離脱
     const houseB = findEdible(e => e.kind === 'house', 'S29 house');
-    const b = drive(houseB, +(houseB.fpL * 1.1).toFixed(2), pr => pr.vPhase === 'tip');
-    // (c) 帯2 commit 後の B2 (倒れ込みの沈降で離脱)
-    const houseC = findEdible(e => e.kind === 'house' && fpOf(e.key, e.x, e.z).fpW >= 6.0 && fpOf(e.key, e.x, e.z).fpW <= 6.8, 'S29 lean house');
-    const c = drive(houseC, Math.min(8.5, Math.max(6.5, houseC.fpW / 0.87)), pr => pr.mode === 'T' && pr.phase === 'B2');
-    // (d) 建物の vertTip 確定後 (tip 沈降が始まってから離脱)。
-    // D は帯1 (vertTip) が保証される値にし、離脱のタイミングは
-    // __fallProbe の sinkCommit (確定フラグ) で厳密に決める
-    const bldD = findEdible(e => e.key === 'skyE', 'S29 skyE');
-    reset();
-    const DD = Math.max(bldD.fpL * 1.1, bldD.fpW / 0.86 * 1.05);
-    G().__setHoleDiameter(+DD.toFixed(2)); G().__setHolePos(bldD.x, bldD.z);
-    let committedD = false;
-    for (let t = 0; t < 8 && !committedD; t += 1 / 30) {
-      G().__stepSim(1 / 30);
-      const fp = (G().__fallProbe() || []).find(p => p.key === bldD.key && Math.abs(p.x - bldD.x) < 0.6 && Math.abs(p.z - bldD.z) < 0.6);
-      if (fp && fp.vertPhase === 'tip' && fp.sinkCommit) committedD = true;
-    }
-    const stMidD = stateNear(bldD.key, bldD.x, bldD.z);
-    G().__setHolePos(150, 150);
-    let goneD = false;
-    for (let t = 0; t < 3; t += 1 / 30) {
-      G().__stepSim(1 / 30);
-      const st = stateNear(bldD.key, bldD.x, bldD.z);
-      if (st && st.state === 'gone') { goneD = true; break; }
-    }
-    const d = { met: committedD && !!stMidD && stMidD.state === 'swallowing', goneAway: goneD };
-    // 判定 (v17): (a) 縦落ち drop・(b) vertTip 確定前 → 消えず、
-    // 沈下が進まず (minWy は離脱時点 -0.1m 以内)、地面へ静置され
-    // (wy ほぼ 0 以上)、穴が戻れば落ち切る。(b) は傾きも残る。
-    // (c) B2 確定後・(d) vertTip 確定後 → 離脱期間中にその場で
-    // 落ち切る (gone)
-    const caseOk = r => r.met && !!r.stAway && r.stAway.state === 'swallowing'
-      && r.minWy >= r.wyLeave - 0.1 && r.wyAway !== null && r.wyAway >= -0.08 && r.gone;
-    const okA = caseOk(a);
-    const okB = caseOk(b) && b.tiltAway > 0.08;
-    const okC = c.met && !!c.stAway && c.stAway.state === 'gone';
-    const okD = d.met && d.goneAway;
-    ok = okA && okB && okC && okD;
-    const fmt = r => `met=${r.met} 離脱時wy=${r.wyLeave.toFixed(2)} 離脱中min=${r.minWy.toFixed(2)} 静置wy=${r.wyAway} 状態=${r.stAway ? r.stAway.state : '?'} 復帰後gone=${r.gone}`;
-    detail = `(a)縦落ち[${propA.key}] ${fmt(a)} / (b)vertTip確定前[${houseB.key}] ${fmt(b)} 傾き残=${b.tiltAway.toFixed(2)}rad / (c)B2[${houseC.key}] ${fmt(c)} / (d)vertTip確定後[${bldD.key}] 確定到達=${committedD} 離脱前=${stMidD ? stMidD.state : '?'} 離脱中gone=${d.goneAway}`;
+    const b = driveBld(houseB, +(houseB.fpL * 1.1).toFixed(2), fp => fp.bldPhase === 'tip' && fp.bldAngle >= 0.25);
+    // (c) 建物の sink 中に離脱 (沈下が 0.8m 以上進んでから)
+    const bldC = findEdible(e => e.kind === 'building' && e.height >= 14 && e.height <= 34, 'S29 building');
+    const fC = fpOf(bldC.key, bldC.x, bldC.z); bldC.fpL = fC.fpL; bldC.fpW = fC.fpW;
+    const c = driveBld(bldC, +(Math.max(bldC.fpL * 1.12, bldC.fpW / 0.86 * 1.05)).toFixed(2), fp => fp.bldPhase === 'sink' && fp.bldSink >= 0.8);
+    const restedOk = r => !!r.stAway && r.stAway.state === 'idle' && !!r.stAway.toppled
+      && !!r.poseAway && r.poseAway.tiltFromStand >= 1.35;
+    const okA = a.met && a.stayed && a.gone;
+    const okB = b.met && !b.goneAway && b.maxSinkAfter <= 0.02 && restedOk(b) && b.gone;
+    const okC = c.met && !c.goneAway && c.maxSinkAfter <= c.sinkAtLeave + 0.02 && restedOk(c) && c.gone;
+    ok = okA && okB && okC;
+    const fmtB = r => `到達=${r.met} 離脱中gone=${r.goneAway} 静止=${r.stAway ? r.stAway.state + '/toppled=' + r.stAway.toppled : '?'} 傾き=${r.poseAway ? r.poseAway.tiltFromStand.toFixed(2) : '-'}rad 復帰後gone=${r.gone}`;
+    detail = `(a)縦落ち[${propA.key}] met=${a.met} 離脱時wy=${a.wyLeave.toFixed(2)} 離脱中min=${a.minWy.toFixed(2)} 残存=${a.stayed} 復帰後gone=${a.gone} / (b)tip離脱[${houseB.key}] ${fmtB(b)} 離脱後の沈下最大=${b.maxSinkAfter.toFixed(2)}m / (c)sink離脱[${bldC.key}] ${fmtB(c)} 離脱時沈下=${c.sinkAtLeave.toFixed(2)}m 離脱後の沈下最大=${c.maxSinkAfter.toFixed(2)}m`;
   } catch (err) { detail = '例外: ' + err.message; }
-  record('S29', '縦落ち/確定前は穴が離れると残り、建物の確定後は離れてもその場で落ち切る (4経路)', ok ? 'PASS' : 'FAIL', detail);
+  record('S29', '縦落ちは離れると残り、建物は tip/sink どちらの途中でも穴が離れたら沈まず横倒しで残る', ok ? 'PASS' : 'FAIL', detail);
 }
 
 // ---- S30 (v15.3): 高速通過 → 離脱 → 再接近で勝手に消えない ----
@@ -1097,10 +1136,10 @@ let s7target = null;
       && velAway <= 2.0 // 離脱後に速度が保持されていない (v15.2: 11.9)
       && durA !== null && durA >= 0.35 // 支持復帰→消滅 (v15.2: 0.27)
       && ratio3m !== null && ratio3m <= 0.45; // 穴が 3m 手前で沈み切っていない (v15.2: 0.65)
-    // (b) 家の vertTip: 傾きを確定 (phaseT 比 0.5) の手前まで進めて
-    // から離し、戻す。v17 では確定後は穴が離れても落ち切るのが仕様
-    // なので、ここでは確定前の精算 (隠れ進行が残らないこと) を見る。
-    // 傾きは残り、再開後は通常の時間をかけて倒れて落ちる
+    // (b) 家の bldFall: tip (倒壊) の途中で離し、戻す。v19 では
+    // 傾きの保持 (lean) は建物に無く、離脱中は倒れ切って横倒し
+    // 静止になる。沈下は tip では構造的にゼロで、隠れ進行は無い。
+    // 戻れば横倒しから沈んで、通常の時間をかけて落ち切る
     const houseB = findEdible(e => e.kind === 'house', 'S30 house');
     reset();
     const DB = +(houseB.fpL * 1.1).toFixed(2);
@@ -1109,13 +1148,18 @@ let s7target = null;
     for (let tt = 0; tt < 15 && !metB; tt += step) {
       G().__stepSim(step);
       const fp = fpNear(houseB.key, houseB.x, houseB.z);
-      if (fp && fp.vertPhase === 'tip' && fp.phaseT >= 0.35) metB = true;
+      if (fp && fp.bldPhase === 'tip' && fp.bldAngle >= 0.3) metB = true;
     }
     G().__setHolePos(120, 120);
-    for (let tt = 0; tt < 4; tt += step) G().__stepSim(step);
-    const fpAwayB = fpNear(houseB.key, houseB.x, houseB.z);
+    let maxSinkAwayB = 0;
+    for (let tt = 0; tt < 4; tt += step) {
+      G().__stepSim(step);
+      const fp = fpNear(houseB.key, houseB.x, houseB.z);
+      if (fp) maxSinkAwayB = Math.max(maxSinkAwayB, fp.bldSink || 0);
+    }
     const stAwayB = stateNear(houseB.key, houseB.x, houseB.z);
-    const hiddenB = fpAwayB ? fpAwayB.vertSink - fpAwayB.restLift : 99;
+    const poseAwayB = (G().__poseDebug(houseB.key) || [])
+      .sort((a2, b2) => ((a2.sx - houseB.x) ** 2 + (a2.sz - houseB.z) ** 2) - ((b2.sx - houseB.x) ** 2 + (b2.sz - houseB.z) ** 2))[0];
     G().__setHoleDiameter(DB); G().__setHolePos(houseB.x, houseB.z);
     let durB = null;
     for (let tt = 0; tt < 10; tt += step) {
@@ -1123,13 +1167,14 @@ let s7target = null;
       const st = stateNear(houseB.key, houseB.x, houseB.z);
       if (st && st.state === 'gone') { durB = tt; break; }
     }
-    const okB = metB && !!stAwayB && stAwayB.state !== 'gone' && hiddenB <= 0.6
-      && stAwayB.tilt > 0.1 // 傾き (見えている姿勢) は残る
-      && durB !== null && durB >= 0.55; // 沈降時計が巻き戻り通常時間で落ちる (v16: 家の総時間 1.40 秒に再校正。即完了だった v15.2 の欠陥とは hiddenB=0 と合わせて区別する)
+    const okB = metB && !!stAwayB && stAwayB.state === 'idle' && !!stAwayB.toppled
+      && maxSinkAwayB <= 0.02 // 離脱中に沈下は一切進んでいない
+      && !!poseAwayB && poseAwayB.tiltFromStand >= 1.35 // 横倒しで残った
+      && durB !== null && durB >= 0.4; // 戻ってから通常の時間をかけて落ちる (瞬間完了ではない)
     ok = okA && okB;
-    detail = `(a)縦落ち[${tg.key}] 通過後=${stPass ? stPass.state : '?'} 離脱後=${stAway ? stAway.state : '?'} 保持速度=${velAway.toFixed(2)}m/s 再接近: 支持復帰→消滅=${durA !== null ? durA.toFixed(2) : '-'}秒 3m手前の沈下率=${ratio3m !== null ? (ratio3m * 100).toFixed(0) : '-'}% / (b)vertTip[${houseB.key}] 到達=${metB} 離脱後の隠れ沈下=${hiddenB.toFixed(2)}m 傾き残=${stAwayB ? stAwayB.tilt.toFixed(2) : '-'}rad 復帰後消滅まで=${durB !== null ? durB.toFixed(2) : '-'}秒`;
+    detail = `(a)縦落ち[${tg.key}] 通過後=${stPass ? stPass.state : '?'} 離脱後=${stAway ? stAway.state : '?'} 保持速度=${velAway.toFixed(2)}m/s 再接近: 支持復帰→消滅=${durA !== null ? durA.toFixed(2) : '-'}秒 3m手前の沈下率=${ratio3m !== null ? (ratio3m * 100).toFixed(0) : '-'}% / (b)bldFall[${houseB.key}] 到達=${metB} 離脱中の沈下最大=${maxSinkAwayB.toFixed(2)}m 横倒し静止=${!!stAwayB && !!stAwayB.toppled} 傾き=${poseAwayB ? poseAwayB.tiltFromStand.toFixed(2) : '-'}rad 復帰後消滅まで=${durB !== null ? durB.toFixed(2) : '-'}秒`;
   } catch (err) { detail = '例外: ' + err.message; }
-  record('S30', '高速通過→離脱→再接近で勝手に消えず、通常の時間で沈む (縦落ち/vertTip)', ok ? 'PASS' : 'FAIL', detail);
+  record('S30', '高速通過→離脱→再接近で勝手に消えず、通常の時間で沈む (縦落ち/建物bldFall)', ok ? 'PASS' : 'FAIL', detail);
 }
 
 // ============================================================
@@ -1630,54 +1675,55 @@ function findIsolatedCrate() {
 }
 
 
-// ---- S41 (v17): 確定した建物は穴が離れてもその場で倒れ切る ----
-// FB項目4 の中核。帯2の家を倒れ込み (B2 = 確定後) まで進めてから
-// 穴を遠方へ離す。旧実装では支持ゲートと壁クランプのアンカー
-// 書き戻しで建物が穴に付いて移動した (実機で最大約14秒)。合格は
-// (i) 離脱中に gone になる (ii) 消えるまでの間、開始位置から
-// 0.6m 以上横へ動かない (iii) 音は落下全体でちょうど1回
+// ---- S41 (v19 書き換え): 建物は穴が離れたら沈まず横倒しで残る ----
+// v17/v18 の「確定した建物は穴が離れてもその場で落ち切る」は
+// 実機FB (穴のない地面へ沈み込むのは絶対にだめ) で廃止された。
+// v19 の合格形: sink (沈下) まで進んだ建物でも、穴を遠方へ離すと
+// (i) 沈下はそれ以上進まない (ii) gone にならず横倒しで残る
+// (iii) 開始位置から横へ引きずられない (iv) 音は沈下開始の1回だけ
 {
   let ok = false, detail = '';
   try {
     const house = findEdible(e => e.kind === 'house' && fpOf(e.key, e.x, e.z).fpW >= 6.0 && fpOf(e.key, e.x, e.z).fpW <= 6.8, 'S41 house');
     reset();
-    const played0 = G().__sfxDebug().suck.played;
     const D = Math.min(8.5, Math.max(6.5, house.fpW / 0.87));
     G().__setHoleDiameter(D); G().__setHolePos(house.x, house.z);
-    let met = false;
-    for (let t = 0; t < 15 && !met; t += 1 / 30) {
-      G().__stepSim(1 / 30);
-      const pr = probeNear(house.x, house.z, house.key);
-      if (pr && pr.mode === 'T' && pr.phase === 'B2') met = true;
-    }
-    const prC = probeNear(house.x, house.z, house.key);
-    const ax = prC ? prC.wx : house.x, az = prC ? prC.wz : house.z;
-    // 音の判定は対象物基準で __fallProbe の sinkSounded を使う
-    // (probeNear は __penProbe 由来で sinkSounded を含まない)。
-    // 確定の瞬間ではなく落下全体を通して一度でも立てばよい
     const fpSink = () => {
       const l = (G().__fallProbe() || []).filter(p => p.key === house.key);
       let b = null, bd = 1e18;
       for (const p of l) { const dd = (p.x - house.x) ** 2 + (p.z - house.z) ** 2; if (dd < bd) { bd = dd; b = p; } }
       return b;
     };
-    let soundedEver = !!(fpSink() && fpSink().sinkSounded);
-    G().__setHolePos(150, 150); // 穴を遠くへ離す
-    let goneT = null, maxDrift = 0;
-    for (let t = 0; t < 4; t += 1 / 30) {
+    let met = false, sinkAtLeave = 0, soundedEver = false;
+    for (let t = 0; t < 15 && !met; t += 1 / 30) {
       G().__stepSim(1 / 30);
       const fp = fpSink();
       if (fp && fp.sinkSounded) soundedEver = true;
-      const st = stateNear(house.key, house.x, house.z);
-      if (st && st.state === 'gone') { goneT = t; break; }
-      const pr = probeNear(house.x, house.z, house.key);
-      if (pr) maxDrift = Math.max(maxDrift, Math.hypot(pr.wx - ax, pr.wz - az));
+      if (fp && fp.bldPhase === 'sink' && fp.bldSink >= 0.5) { met = true; sinkAtLeave = fp.bldSink; }
     }
-    const playedTotal = G().__sfxDebug().suck.played - played0;
-    ok = met && soundedEver && goneT !== null && goneT <= 3.0 && maxDrift <= 0.6;
-    detail = `家[${house.key}] B2到達=${met} 本体の発音=${soundedEver} 離脱後gone=${goneT !== null ? goneT.toFixed(2) + 's' : 'なし'} 横移動最大=${maxDrift.toFixed(2)}m (町全体の音=${playedTotal})`;
+    const prC = probeNear(house.x, house.z, house.key);
+    const ax = prC ? prC.wx : house.x, az = prC ? prC.wz : house.z;
+    G().__setHolePos(150, 150); // 穴を遠くへ離す
+    let goneAway = false, maxSinkAfter = 0, maxDrift = 0;
+    for (let t = 0; t < 4; t += 1 / 30) {
+      G().__stepSim(1 / 30);
+      const fp = fpSink();
+      if (fp) { maxSinkAfter = Math.max(maxSinkAfter, fp.bldSink || 0); if (fp.sinkSounded) soundedEver = true; }
+      const st = stateNear(house.key, house.x, house.z);
+      if (st && st.state === 'gone') { goneAway = true; break; }
+      const pr = probeNear(house.x, house.z, house.key);
+      // inst の同一キーは町中に複数ある。対象の近く (3m 以内) の
+      // エントリだけを対象として数える (別個体の混入防止)
+      if (pr && Math.hypot(pr.x - house.x, pr.z - house.z) <= 3) maxDrift = Math.max(maxDrift, Math.hypot(pr.wx - ax, pr.wz - az));
+    }
+    const stEnd = stateNear(house.key, house.x, house.z);
+    const pose = (G().__poseDebug(house.key) || [])
+      .sort((a, b2) => ((a.sx - house.x) ** 2 + (a.sz - house.z) ** 2) - ((b2.sx - house.x) ** 2 + (b2.sz - house.z) ** 2))[0];
+    const okRested = !!stEnd && stEnd.state === 'idle' && !!stEnd.toppled && !!pose && pose.tiltFromStand >= 1.35;
+    ok = met && soundedEver && !goneAway && maxSinkAfter <= sinkAtLeave + 0.02 && okRested && maxDrift <= 0.6;
+    detail = `家[${house.key}] sink到達=${met} 本体の発音=${soundedEver} 離脱時沈下=${sinkAtLeave.toFixed(2)}m 離脱後の沈下最大=${maxSinkAfter.toFixed(2)}m 離脱中gone=${goneAway} 横倒し静止=${okRested} (傾き=${pose ? pose.tiltFromStand.toFixed(2) : '-'}rad) 横移動最大=${maxDrift.toFixed(2)}m`;
   } catch (err) { detail = '例外: ' + err.message; }
-  record('S41', '確定した建物は穴が離れてもその場で倒れ切り、引きずられない', ok ? 'PASS' : 'FAIL', detail);
+  record('S41', '建物は穴が離れたら沈まず横倒しで残り、引きずられない', ok ? 'PASS' : 'FAIL', detail);
 }
 
 // ---- S42 (v17): ポール類の二値化 — かすり無反応 / 中心侵入で完了 ----
@@ -1721,10 +1767,10 @@ function findIsolatedCrate() {
   record('S42', 'ポール類はかすりで無反応、中心が開口内に入れば短時間で落ち切る', ok ? 'PASS' : 'FAIL', detail);
 }
 
-// ---- S43 (v17 新設 / v18 上限更新): 最大の建物が最大穴で上限時間内に倒れ切る ----
+// ---- S43 (v17 新設 / v19 上限更新): 最大の建物が最大穴で上限時間内に倒れ切る ----
 // megaTorre (実測 fp 20.3x19.5m / 高さ 118.8m) を D=34 で飲む。
-// v18 で建物の総時間を再設計した (大型は全体 約4秒)。真下型 (A) で
-// 垂直に沈み切ること、音は1回
+// v19 で建物の総時間を再設計した (全体 2.0〜3.2 秒、上限 3.5 秒)。
+// 横倒しになってから沈み切ること、音は1回
 {
   let ok = false, detail = '';
   try {
@@ -1751,7 +1797,7 @@ function findIsolatedCrate() {
     const played = G().__sfxDebug().suck.played - played0;
     // 音は町全体 (D=34 では近傍も同時に落ちる) ではなく megaTorre
     // 自身の発音済みフラグで判定する
-    ok = hd.displayDiameter >= 33.9 && dur !== null && dur >= 3.0 && dur <= 5.4 && sounded;
+    ok = hd.displayDiameter >= 33.9 && dur !== null && dur >= 2.2 && dur <= 3.5 && sounded;
     detail = `megaTorre (fp ${f ? f.fpL.toFixed(1) + 'x' + f.fpW.toFixed(1) : '?'}m / 高さ ${mega.height.toFixed(0)}m) 径=${hd.displayDiameter.toFixed(1)} 落下所要=${dur !== null ? dur.toFixed(2) + 's' : '未完'} 本体の発音=${sounded} (町全体=${played})`;
   } catch (err) { detail = '例外: ' + err.message; }
   record('S43', '最大の建物 (megaTorre) が最大穴で上限時間内に倒れ切る', ok ? 'PASS' : 'FAIL', detail);
@@ -1787,17 +1833,16 @@ function findIsolatedCrate() {
   record('S44', '帯3 建物は縁接触でも完全無反応 (傾き・状態・音すべてゼロ)', ok ? 'PASS' : 'FAIL', detail);
 }
 
-// ---- S45 (v18): 建物の真下型 (A) — 垂直沈み + 半透明化、傾きは小さい ----
-// 対象は rtOffice (fp 比率 0.78 の長方形フットプリント。帯1 に確実に
-// 入る)。プローブ列は対象の論理位置 ±2m で絞る (同キーの隣接棟の
-// 落下を拾わないため)。ランブルは同時発音上限 (実時間で2件) が
-// あるため、開始前に実時間で枠が空くのを待つ
+// ---- S45 (v19 書き換え): 中心が開口内の建物も横倒しで沈む ----
+// v18 の真下型 (A: 垂直沈下+半透明化) は廃止。v19 では中心が
+// 開口内にある建物も穴方向へ横倒し (約86°) になってから沈む。
+// opacity は全行程で 1、ランブルは1回
 {
   let ok = false, detail = '';
   try {
     await sleep(6500); // 前シナリオのランブル (最長 5.2s) を実時間で排出
     reset();
-    const b = findEdible(e => e.key === 'rtOffice', 'typeA rtOffice');
+    const b = findEdible(e => e.key === 'rtOffice', 'band1 rtOffice');
     const fb = fpOf(b.key, b.x, b.z); b.fpW = fb.fpW; b.fpL = fb.fpL;
     const D = +(b.fpL * 1.12).toFixed(2);
     const rumble0 = G().__sfxDebug().layers.rumble;
@@ -1813,25 +1858,26 @@ function findIsolatedCrate() {
       const st = stateNear(b.key, b.x, b.z);
       if (st && st.state === 'gone') { gone = true; dur = t; break; }
     }
-    const sawA = series.some(s => s.vertMode === 'A');
-    const ghostMin = series.reduce((m, s) => Math.min(m, s.ghost ?? 1), 1);
+    const sawBld = series.some(s => s.bldPhase === 'tip') && series.some(s => s.bldPhase === 'sink');
     const maxTilt = maxOf(series, 'tiltNow');
+    const minOp = series.reduce((m, s) => Math.min(m, s.minOp ?? 1), 1);
+    const anyTransp = series.some(s => s.anyTransp);
     const rumble = G().__sfxDebug().layers.rumble - rumble0;
-    ok = gone && sawA && ghostMin <= 0.75 && maxTilt < 0.62 && (rumble >= 1 || maxActive >= 1);
-    detail = `建物[${b.key} 高さ=${b.height.toFixed(0)}m fpL=${b.fpL.toFixed(1)} fpW=${b.fpW.toFixed(1)} D=${D}] gone=${gone} 所要=${dur.toFixed(2)}s 型A確認=${sawA} 最大傾き=${maxTilt.toFixed(2)}rad ゴースト最小=${ghostMin.toFixed(2)} ランブル=${rumble} 同時ランブル最大=${maxActive}`;
+    ok = gone && sawBld && maxTilt >= 1.2 && dur <= 3.5 && minOp >= 0.999 && !anyTransp && (rumble >= 1 || maxActive >= 1);
+    detail = `建物[${b.key} 高さ=${b.height.toFixed(0)}m fpL=${b.fpL.toFixed(1)} fpW=${b.fpW.toFixed(1)} D=${D}] gone=${gone} 所要=${dur.toFixed(2)}s tip>sink確認=${sawBld} 最大傾き=${maxTilt.toFixed(2)}rad 最小opacity=${minOp} 透明化=${anyTransp} ランブル=${rumble} 同時ランブル最大=${maxActive}`;
   } catch (err) { detail = '例外: ' + err.message; }
-  record('S45', '建物の真下型 (A): 垂直に沈み半透明化する', ok ? 'PASS' : 'FAIL', detail);
+  record('S45', '中心が開口内の建物も横倒しで沈む (半透明化なし)', ok ? 'PASS' : 'FAIL', detail);
 }
 
-// ---- S46 (v18): 建物の縁えぐり型 (B) — 穴方向へ大きく倒れて落ちる ----
-// tip フェーズの開始を観測してから穴を縁側 (判定点が開口縁の外に
-// 出る位置) へずらし、確定を覆われ率側の条件で起こさせる
+// ---- S46 (v19 書き換え): 縁に掛かった建物は穴方向へ横倒しで沈む ----
+// 落下開始後に穴を縁側へずらしても (判定点が開口縁の近くに来ても)、
+// 建物は穴方向へ約86°まで倒れて沈み切る。半透明化はしない
 {
   let ok = false, detail = '';
   try {
     await sleep(6500);
     reset();
-    const b = findEdible(e => e.key === 'rtOffice', 'typeB rtOffice');
+    const b = findEdible(e => e.key === 'rtOffice', 'edge rtOffice');
     const fb = fpOf(b.key, b.x, b.z); b.fpW = fb.fpW; b.fpL = fb.fpL;
     const D = +(b.fpL * 1.12).toFixed(2), hr = D / 2;
     const rumble0 = G().__sfxDebug().layers.rumble;
@@ -1845,21 +1891,21 @@ function findIsolatedCrate() {
       const pr = probeNear(b.x, b.z, b.key);
       const prNear = pr && Math.hypot(pr.x - b.x, pr.z - b.z) <= 2 ? pr : null;
       if (prNear) series.push({ t: +t.toFixed(2), ...prNear });
-      if (!moved && prNear && prNear.vPhase === 'tip') {
+      if (!moved && prNear && prNear.bldPhase === 'tip') {
         moved = true;
         G().__setHolePos(b.x + hr * 0.94, b.z);
       }
       const st = stateNear(b.key, b.x, b.z);
       if (st && st.state === 'gone') { gone = true; dur = t; break; }
     }
-    const sawB = series.some(s => s.vertMode === 'B');
     const maxTilt = maxOf(series, 'tiltNow');
-    const ghostMin = series.reduce((m, s) => Math.min(m, s.ghost ?? 1), 1);
+    const minOp = series.reduce((m, s) => Math.min(m, s.minOp ?? 1), 1);
+    const anyTransp = series.some(s => s.anyTransp);
     const rumble = G().__sfxDebug().layers.rumble - rumble0;
-    ok = gone && sawB && maxTilt >= 0.55 && dur <= 11 && (rumble >= 1 || maxActive >= 1);
-    detail = `建物[${b.key} 高さ=${b.height.toFixed(0)}m fpL=${b.fpL.toFixed(1)} D=${D}] gone=${gone} 所要=${dur.toFixed(2)}s 型B確認=${sawB} 最大傾き=${maxTilt.toFixed(2)}rad ゴースト最小=${ghostMin.toFixed(2)} ランブル=${rumble} 同時ランブル最大=${maxActive}`;
+    ok = gone && moved && maxTilt >= 1.2 && dur <= 3.5 && minOp >= 0.999 && !anyTransp && (rumble >= 1 || maxActive >= 1);
+    detail = `建物[${b.key} 高さ=${b.height.toFixed(0)}m fpL=${b.fpL.toFixed(1)} D=${D}] gone=${gone} 所要=${dur.toFixed(2)}s 縁ずらし=${moved} 最大傾き=${maxTilt.toFixed(2)}rad 最小opacity=${minOp} 透明化=${anyTransp} ランブル=${rumble} 同時ランブル最大=${maxActive}`;
   } catch (err) { detail = '例外: ' + err.message; }
-  record('S46', '建物の縁えぐり型 (B): 穴方向へ大きく倒れ込んで落ちる', ok ? 'PASS' : 'FAIL', detail);
+  record('S46', '縁に掛かった建物は穴方向へ横倒しで沈む (半透明化なし)', ok ? 'PASS' : 'FAIL', detail);
 }
 
 // ---- S47 (v18): 歩行者は 0.33 秒級で横倒しに落ち、人の声が鳴る ----
@@ -1949,6 +1995,240 @@ function findIsolatedCrate() {
   record('S51', '新規素材ミックスが町に配置され吸い込み対象になる',
     ok ? 'PASS' : 'FAIL', `KayKit=${hasKk} Seahill=${hasSh} haruka=${hasHj} 対象総数=${edibles().length}`);
 }
+
+// ============================================================
+// v19 追加シナリオ (S52〜S56): 絶対条件 (i)〜(v) の検証
+// ============================================================
+// (i) 落下途中で穴を大きく離しても建物の対地沈下量は 0 のまま
+//     (sink の進行中でも、離れた後は沈下が一切進まない)
+// (ii) 穴が離れた建物は最終的に横倒し (約80°以上) で静止する
+// (iii) 横倒しの建物に穴が戻ると、横倒しの状態から飲み込める
+// (iv) 建物の落下中に opacity は変化しない
+// (v) 代表的な建物 (中層・高層・最高層) の落下所要時間が上限内
+//     で、倒れが加速するカーブになっている
+{
+  const fpOf52 = (key, x, z) => (G().__fallProbe() || [])
+    .filter(p => p.key === key)
+    .sort((a, b2) => ((a.x - x) ** 2 + (a.z - z) ** 2) - ((b2.x - x) ** 2 + (b2.z - z) ** 2))[0] || null;
+  const poseOf52 = (key, x, z) => (G().__poseDebug(key) || [])
+    .sort((a, b2) => ((a.sx - x) ** 2 + (a.sz - z) ** 2) - ((b2.sx - x) ** 2 + (b2.sz - z) ** 2))[0] || null;
+  const toppleErrOf52 = (key, x, z) => {
+    let b = null, bd = 1e18;
+    for (const p of (G().__toppleProbe() || [])) {
+      if (p.key !== key) continue;
+      const d = (p.x - x) ** 2 + (p.z - z) ** 2;
+      if (d < bd) { bd = d; b = p; }
+    }
+    return b;
+  };
+  // 対象を飲める D (立位 fp から)
+  const diaFor = tg => +(Math.max(tg.fpL * 1.12, tg.fpW / 0.86 * 1.05)).toFixed(2);
+  const runCenterFall = (tg, D, capSec = 8) => {
+    // 中心で飲み切るまでの所要 (落下開始→gone) を返す
+    reset();
+    G().__setHoleDiameter(D); G().__setHolePos(tg.x, tg.z);
+    let t0 = null, goneAt = null;
+    for (let t = 0; t < capSec; t += 1 / 30) {
+      G().__stepSim(1 / 30);
+      const fp = fpOf52(tg.key, tg.x, tg.z);
+      if (fp && t0 === null && fp.bldPhase) t0 = t;
+      const st = stateNear(tg.key, tg.x, tg.z);
+      if (st && st.state === 'gone') { goneAt = t; break; }
+    }
+    return { dur: (goneAt !== null && t0 !== null) ? +(goneAt - t0).toFixed(2) : null, goneAt };
+  };
+
+  // ---- S52 (i)+(ii): sink 途中で穴を大きく離す ----
+  {
+    let ok = false, detail = '';
+    try {
+      const tg = findEdible(e => e.kind === 'building' && e.height >= 14 && e.height <= 34, 'S52 building');
+      const f = fpOf(tg.key, tg.x, tg.z); tg.fpW = f.fpW; tg.fpL = f.fpL;
+      const D = diaFor(tg);
+      reset();
+      G().__setHoleDiameter(D); G().__setHolePos(tg.x, tg.z);
+      let met = false, sinkAtLeave = 0;
+      for (let t = 0; t < 15 && !met; t += 1 / 30) {
+        G().__stepSim(1 / 30);
+        const fp = fpOf52(tg.key, tg.x, tg.z);
+        if (fp && fp.bldPhase === 'sink' && fp.bldSink >= 0.6) { met = true; sinkAtLeave = fp.bldSink; }
+      }
+      G().__setHolePos(150, 150); // 穴を大きく離す
+      let maxSinkAfter = 0, goneAway = false, minSinkAfter = Infinity;
+      for (let t = 0; t < 4; t += 1 / 30) {
+        G().__stepSim(1 / 30);
+        const fp = fpOf52(tg.key, tg.x, tg.z);
+        if (fp) { maxSinkAfter = Math.max(maxSinkAfter, fp.bldSink || 0); minSinkAfter = Math.min(minSinkAfter, fp.bldSink || 0); }
+        const st = stateNear(tg.key, tg.x, tg.z);
+        if (st && st.state === 'gone') { goneAway = true; break; }
+      }
+      const stEnd = stateNear(tg.key, tg.x, tg.z);
+      const pose = poseOf52(tg.key, tg.x, tg.z);
+      const tp = toppleErrOf52(tg.key, pose ? pose.x : tg.x, pose ? pose.z : tg.z);
+      ok = met && !goneAway
+        && maxSinkAfter <= sinkAtLeave + 0.02 // 離れた後は沈下が一切進まない
+        && minSinkAfter <= 0.05 // 沈んだ分は地表へ戻っている (settle)
+        && !!stEnd && stEnd.state === 'idle' && !!stEnd.toppled // 横倒し静止
+        && !!pose && pose.tiltFromStand >= 1.40 // 約80°以上
+        && !!tp && tp.err <= 0.1; // 接地誤差
+      detail = `建物[${tg.key} h=${tg.height.toFixed(0)}] sink到達=${met} 離脱時沈下=${sinkAtLeave.toFixed(2)}m 離脱後の沈下最大=${maxSinkAfter.toFixed(2)}m 最終沈下=${minSinkAfter === Infinity ? '-' : minSinkAfter.toFixed(2)}m 離脱中gone=${goneAway} 静止=${stEnd ? stEnd.state + '/toppled=' + stEnd.toppled : '?'} 立位からの傾き=${pose ? pose.tiltFromStand.toFixed(2) : '-'}rad 接地誤差=${tp ? tp.err.toFixed(3) : '-'}m`;
+    } catch (err) { detail = '例外: ' + err.message; }
+    record('S52', '絶対条件(i)(ii): sink 途中で穴を大きく離すと沈下は進まず、建物は横倒しで残る', ok ? 'PASS' : 'FAIL', detail);
+  }
+
+  // ---- S53 (ii): tip 途中で穴を離す → 横倒しで残る (gone にならない) ----
+  {
+    let ok = false, detail = '';
+    try {
+      const tg = findEdible(e => e.kind === 'building' && e.height >= 14 && e.height <= 34, 'S53 building');
+      const f = fpOf(tg.key, tg.x, tg.z); tg.fpW = f.fpW; tg.fpL = f.fpL;
+      const D = diaFor(tg);
+      reset();
+      G().__setHoleDiameter(D); G().__setHolePos(tg.x, tg.z);
+      let met = false;
+      for (let t = 0; t < 15 && !met; t += 1 / 30) {
+        G().__stepSim(1 / 30);
+        const fp = fpOf52(tg.key, tg.x, tg.z);
+        if (fp && fp.bldPhase === 'tip' && fp.bldAngle >= 0.2) met = true;
+      }
+      G().__setHolePos(150, 150);
+      let goneAway = false, sinkEver = 0;
+      for (let t = 0; t < 4; t += 1 / 30) {
+        G().__stepSim(1 / 30);
+        const fp = fpOf52(tg.key, tg.x, tg.z);
+        if (fp) sinkEver = Math.max(sinkEver, fp.bldSink || 0);
+        const st = stateNear(tg.key, tg.x, tg.z);
+        if (st && st.state === 'gone') { goneAway = true; break; }
+      }
+      const stEnd = stateNear(tg.key, tg.x, tg.z);
+      const pose = poseOf52(tg.key, tg.x, tg.z);
+      ok = met && !goneAway && sinkEver <= 0.02
+        && !!stEnd && stEnd.state === 'idle' && !!stEnd.toppled
+        && !!pose && pose.tiltFromStand >= 1.40;
+      detail = `建物[${tg.key} h=${tg.height.toFixed(0)}] tip到達=${met} 離脱中の沈下最大=${sinkEver.toFixed(2)}m 離脱中gone=${goneAway} 静止=${stEnd ? stEnd.state + '/toppled=' + stEnd.toppled : '?'} 立位からの傾き=${pose ? pose.tiltFromStand.toFixed(2) : '-'}rad`;
+    } catch (err) { detail = '例外: ' + err.message; }
+    record('S53', '絶対条件(ii): tip 途中で穴を離すと建物は横倒しで残る (沈下ゼロ)', ok ? 'PASS' : 'FAIL', detail);
+  }
+
+  // ---- S54 (iii): 横倒しの建物に穴が戻ると飲み込める ----
+  {
+    let ok = false, detail = '';
+    try {
+      const tg = findEdible(e => e.kind === 'building' && e.height >= 14 && e.height <= 34, 'S54 building');
+      const f = fpOf(tg.key, tg.x, tg.z); tg.fpW = f.fpW; tg.fpL = f.fpL;
+      const D = diaFor(tg);
+      // まず穴を途中で離して横倒しにする
+      reset();
+      G().__setHoleDiameter(D); G().__setHolePos(tg.x, tg.z);
+      let met = false;
+      for (let t = 0; t < 15 && !met; t += 1 / 30) {
+        G().__stepSim(1 / 30);
+        const fp = fpOf52(tg.key, tg.x, tg.z);
+        if (fp && fp.bldPhase === 'tip' && fp.bldAngle >= 0.2) met = true;
+      }
+      G().__setHolePos(150, 150);
+      for (let t = 0; t < 4; t += 1 / 30) {
+        G().__stepSim(1 / 30);
+        const st = stateNear(tg.key, tg.x, tg.z);
+        if (st && st.state === 'idle' && st.toppled) break;
+      }
+      const stRest = stateNear(tg.key, tg.x, tg.z);
+      const pose = poseOf52(tg.key, tg.x, tg.z);
+      // 穴を立位位置へ戻す。径は横倒しフットプリント (長辺 = 高さ
+      // 込み) を基準にする
+      const D2 = Math.min(34, Math.max(tg.fpL, tg.height) * 1.12);
+      G().__setHoleDiameter(D2);
+      G().__setHolePos(pose ? pose.sx : tg.x, pose ? pose.sz : tg.z);
+      let goneAt = null, sinkCommitted = false;
+      for (let t = 0; t < 10; t += 1 / 30) {
+        G().__stepSim(1 / 30);
+        const fp = fpOf52(tg.key, tg.x, tg.z);
+        if (fp && fp.sinkCommit) sinkCommitted = true;
+        const st = stateNear(tg.key, tg.x, tg.z);
+        if (st && st.state === 'gone') { goneAt = t; break; }
+      }
+      ok = met && !!stRest && stRest.state === 'idle' && !!stRest.toppled && goneAt !== null && sinkCommitted;
+      detail = `建物[${tg.key} h=${tg.height.toFixed(0)}] 横倒し成立=${!!stRest && !!stRest.toppled} (傾き=${pose ? pose.tiltFromStand.toFixed(2) : '-'}rad) 戻し径D=${D2.toFixed(1)} 飲み切り=${goneAt !== null} 所要=${goneAt !== null ? goneAt.toFixed(2) + 's' : '-'} 沈下開始=${sinkCommitted}`;
+    } catch (err) { detail = '例外: ' + err.message; }
+    record('S54', '絶対条件(iii): 横倒しの建物に穴が戻ると飲み込める', ok ? 'PASS' : 'FAIL', detail);
+  }
+
+  // ---- S55 (iv): 建物の落下中、opacity は変化しない ----
+  {
+    let ok = false, detail = '';
+    try {
+      const tg = findEdible(e => e.kind === 'building' && e.height >= 14 && e.height <= 34, 'S55 building');
+      const f = fpOf(tg.key, tg.x, tg.z); tg.fpW = f.fpW; tg.fpL = f.fpL;
+      const D = diaFor(tg);
+      reset();
+      G().__setHoleDiameter(D); G().__setHolePos(tg.x, tg.z);
+      let minOp = 1, anyTransp = false, samples = 0, gone = false;
+      for (let t = 0; t < 8; t += 1 / 30) {
+        G().__stepSim(1 / 30);
+        const pr = probeNear(tg.x, tg.z, tg.key);
+        if (pr && Math.hypot(pr.x - tg.x, pr.z - tg.z) <= 2) {
+          samples++;
+          if (pr.minOp !== undefined && pr.minOp < minOp) minOp = pr.minOp;
+          if (pr.anyTransp) anyTransp = true;
+        }
+        const st = stateNear(tg.key, tg.x, tg.z);
+        if (st && st.state === 'gone') { gone = true; break; }
+      }
+      ok = gone && samples >= 10 && minOp >= 0.999 && !anyTransp;
+      detail = `建物[${tg.key}] gone=${gone} サンプル数=${samples} 最小opacity=${minOp} transparent使用=${anyTransp}`;
+    } catch (err) { detail = '例外: ' + err.message; }
+    record('S55', '絶対条件(iv): 建物の落下中に opacity は変化しない', ok ? 'PASS' : 'FAIL', detail);
+  }
+
+  // ---- S56 (v): 建物クラス別の所要時間と加速カーブ ----
+  {
+    let ok = false, detail = '';
+    try {
+      const mid = findEdible(e => e.kind === 'building' && e.height >= 14 && e.height <= 34, 'S56 mid');
+      const high = findEdible(e => e.key === 'megaTorre', 'S56 mega');
+      const fm = fpOf(mid.key, mid.x, mid.z); mid.fpW = fm.fpW; mid.fpL = fm.fpL;
+      const fh = fpOf(high.key, high.x, high.z); high.fpW = fh.fpW; high.fpL = fh.fpL;
+      const rMid = runCenterFall(mid, diaFor(mid));
+      const rHigh = runCenterFall(high, 34);
+      // 加速確認 (決定的に同じ落下を3回測る): tip 全体に対する
+      // 「角度が最大角の35%へ達する時刻」の比。均一速度なら 0.35、
+      // 加速カーブ (u^2.2) なら約 0.62 になる
+      reset();
+      G().__setHoleDiameter(diaFor(mid)); G().__setHolePos(mid.x, mid.z);
+      let aMax = 0;
+      for (let t = 0; t < 8; t += 1 / 30) {
+        G().__stepSim(1 / 30);
+        const fp = fpOf52(mid.key, mid.x, mid.z);
+        if (fp && fp.bldPhase === 'tip') aMax = Math.max(aMax, fp.bldAngle);
+        const st = stateNear(mid.key, mid.x, mid.z);
+        if (st && st.state === 'gone') break;
+      }
+      reset();
+      G().__setHoleDiameter(diaFor(mid)); G().__setHolePos(mid.x, mid.z);
+      let tTip0 = null, tTipEnd = null, t35 = null;
+      for (let t = 0; t < 8; t += 1 / 30) {
+        G().__stepSim(1 / 30);
+        const fp = fpOf52(mid.key, mid.x, mid.z);
+        if (fp && fp.bldPhase === 'tip') {
+          if (tTip0 === null) tTip0 = t;
+          tTipEnd = t;
+          if (t35 === null && aMax > 0 && fp.bldAngle >= aMax * 0.35) t35 = t;
+        }
+        const st = stateNear(mid.key, mid.x, mid.z);
+        if (st && st.state === 'gone') break;
+      }
+      const tipDur = (tTip0 !== null && tTipEnd !== null) ? (tTipEnd - tTip0) : null;
+      const frac35 = (t35 !== null && tTip0 !== null && tipDur) ? +((t35 - tTip0) / tipDur).toFixed(2) : null;
+      const okMid = rMid.dur !== null && rMid.dur <= 3.5;
+      const okHigh = rHigh.dur !== null && rHigh.dur <= 3.5;
+      const okAccel = frac35 !== null && frac35 >= 0.45; // 前半が緩やか = 加速カーブ
+      ok = okMid && okHigh && okAccel;
+      detail = `中層[${mid.key} h=${mid.height.toFixed(0)}] 所要=${rMid.dur}s / 最高層[megaTorre h=${high.height.toFixed(0)}] 所要=${rHigh.dur}s (最大穴34) / 加速: 角度35%到達は tip の ${(frac35 !== null ? (frac35 * 100).toFixed(0) : '-')} % 地点 (均一速度なら 35%)`;
+    } catch (err) { detail = '例外: ' + err.message; }
+    record('S56', '絶対条件(v): 建物クラス別の所要時間が上限内で、倒れが加速する', ok ? 'PASS' : 'FAIL', detail);
+  }
+}
+
 
 const fails = results.filter(r => r.status === 'FAIL').length;
 log(`\n=== 完了: PASS=${results.filter(r => r.status === 'PASS').length} FAIL=${fails} SKIP=${results.filter(r => r.status === 'SKIP').length} ===`,

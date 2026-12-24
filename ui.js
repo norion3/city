@@ -3,15 +3,15 @@
 // v18: ユーザーズーム廃止 (ボタン・状態・フックを削除)
 
 import * as THREE from 'three';
-import { setCamSnapPending } from './config.js?v=18';
-import { camDistFor, setCamDistSmooth } from './engine.js?v=18';
-import { edibles } from './edibles.js?v=18';
-import { respawnCar } from './traffic.js?v=18';
-import { respawnWalker } from './walkers.js?v=18';
-import { respawnAnimal, setAnimalMode } from './animals.js?v=18';
-import { HOLE_D0, applyHoleScale, holeState } from './hole.js?v=18';
-import { hardInitAudio, setSfxGrowthStage, setSfxMuted, sfxMaster, sfxMuted, sfxUnlock } from './audio.js?v=18';
-import { _probeQ, _pv, _qInv, applyDepthFade, applyEdiblePose, applyGhost, clearEdgeLean, edibleTransform, resetWobble } from './fall.js?v=18';
+import { setCamSnapPending } from './config.js?v=19';
+import { camDistFor, setCamDistSmooth } from './engine.js?v=19';
+import { edibles } from './edibles.js?v=19';
+import { respawnCar } from './traffic.js?v=19';
+import { respawnWalker } from './walkers.js?v=19';
+import { respawnAnimal, setAnimalMode } from './animals.js?v=19';
+import { HOLE_D0, applyHoleScale, holeState } from './hole.js?v=19';
+import { hardInitAudio, setSfxGrowthStage, setSfxMuted, sfxMaster, sfxMuted, sfxUnlock } from './audio.js?v=19';
+import { _probeQ, _pv, _qInv, applyDepthFade, applyEdiblePose, clearEdgeLean, edibleTransform, resetWobble } from './fall.js?v=19';
 
 export function clearFallFlags(e) {
   // v16 (監査 F-中8): 落下まわりのフラグを一括で初期状態へ戻す。
@@ -20,6 +20,7 @@ export function clearFallFlags(e) {
   e.vertPhase = undefined; e.vertSink = 0; e.vertVel = 0; e.dropT = 0; e.dropSinkT = 0; e.tipSinkT = 0;
   e.phaseT = 0; e.unsupT = 0; e.rebasedAway = false; e.supPrev = true; e.restLift = 0;
   e.committed = false; e.held = false; e.holdT = 0;
+  e.bldFall = false; e.bldPhase = null; e.bldSink = 0; e.bldSinkT = 0; e.bldT = 0; e.bldAngle = 0; // v19
 }
 export function resetTown() {
   for (const e of edibles) {
@@ -29,7 +30,7 @@ export function resetTown() {
     if (e.toppled || e.state === 'toppling') {
       if (e.standPos && e.standQuat) {
         if (e.type === 'obj') e.obj.visible = true;
-        if (e.type === 'obj' || e.type === 'inst') { applyDepthFade(e, 1); applyGhost(e, 1); } // v18: ゴーストも戻す
+        if (e.type === 'obj' || e.type === 'inst') { applyDepthFade(e, 1); }
         applyEdiblePose(e, e.standPos, e.standQuat);
         e.baseQuat.copy(e.standQuat);
       }
@@ -58,7 +59,7 @@ export function resetTown() {
     if (e.state === 'leaning') {
       // v14: 傾いたまま残った物も、リセットでは静止姿勢へ戻す
       if (e.type === 'obj') e.obj.visible = true;
-      if (e.type === 'obj' || e.type === 'inst') { applyDepthFade(e, 1); applyGhost(e, 1); }
+      if (e.type === 'obj' || e.type === 'inst') { applyDepthFade(e, 1); }
       applyEdiblePose(e, _pv.set(e.pos.x, e.pos.y, e.pos.z), e.baseQuat);
       e.leanProg = 0; e.leanAngle = 0;
       e.state = 'idle';
@@ -99,7 +100,7 @@ export function resetTown() {
     // obj / inst: 開始時に保存した静止姿勢 (fromPos/fromQuat) へ戻す
     if (e.fromPos && e.fromQuat) {
       if (e.type === 'obj') e.obj.visible = true;
-      applyDepthFade(e, 1); applyGhost(e, 1); // v13: inst の instanceColor フェードも戻す / v18: ゴーストも戻す
+      applyDepthFade(e, 1); // v13: inst の instanceColor フェードも戻す
       // v16: 縁接触の傾きを蓄積したまま落下が始まった物は fromQuat に
       // その傾きが含まれている。リセットは町の初期状態へ揃えるため、
       // 蓄積傾きがある物は baseQuat (配置時の姿勢) で戻し、蓄積も消す
