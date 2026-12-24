@@ -2,14 +2,14 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { scene } from './engine.js?v=21';
-import { M } from './loader.js?v=21';
-import { EDIBLE_DEFS, _zeroM4, edibles } from './edibles.js?v=21';
-import { cars, simTime } from './traffic.js?v=21';
-import { walkers } from './walkers.js?v=21';
-import { animals } from './animals.js?v=21';
-import { EAT_C, EAT_P, HOLE_DMAX, applyHoleScale, groundYAt, holeGroundY, holeState, pitDepthFor } from './hole.js?v=21';
-import { sfxDrop, sfxGrowthCheck, sfxTopple } from './audio.js?v=21';
+import { scene } from './engine.js?v=22';
+import { M } from './loader.js?v=22';
+import { EDIBLE_DEFS, _zeroM4, edibles } from './edibles.js?v=22';
+import { cars, simTime } from './traffic.js?v=22';
+import { walkers } from './walkers.js?v=22';
+import { animals } from './animals.js?v=22';
+import { EAT_C, EAT_P, HOLE_DMAX, applyHoleScale, groundYAt, holeGroundY, holeState, pitDepthFor } from './hole.js?v=22';
+import { sfxDrop, sfxGrowthCheck, sfxTopple } from './audio.js?v=22';
 
 export const HANG_DUR = { prop: 0.11, mid: 0.22, car: 0.28, house: 0.44, building: 0.55 };
 export const TIP_DUR = { prop: 0.26, mid: 0.36, car: 0.44, house: 0.68, building: 0.95 };
@@ -526,12 +526,10 @@ export function bldSupportToppled(e) {
   return _bldS;
 }
 /* 物理状態から姿勢を組み立てる: 支点まわりの回転 (立位開始のみ)
- * → 垂直沈下 → 表面モデル (hullLift) で接地を解く。開口の外では
- * 地面への沈み込みを作らないため、穴が離れた建物は持ち上がって
- * 地表に静止する絵になる。ただし大きく倒れて覆われ率が高い
- * 場合はリング帯だけを見る (v19 の sink と同じ: 開口の外の地面
- * への貫通は地面メッシュに遮られて見えず、そちらまで持ち上げ
- * ると穴をまたいだ長い建物が永遠に沈めなくなる) */
+ * → 垂直沈下 → 厳密な地面拘束 (hullLiftGround) で接地を解く。
+ * 開口の外では地面への沈み込みを一切作らないため、穴が離れた
+ * 建物は持ち上がって地表に静止する絵になる (v22 で帯だけ解決を
+ * 廃止し、地面側も含めて厳密に解く) */
 export function poseBldPhys(e) {
   const ax = e.physBasePos.x + e.physSlideX, az = e.physBasePos.z + e.physSlideZ;
   if (!e.physToppled && e.physAng > 0.0001) {
@@ -544,25 +542,18 @@ export function poseBldPhys(e) {
     _pv.set(ax, e.fromY, az);
   }
   _pv.y -= e.physSink;
-  // v21: 覆われ率が 0.30 以上なら、倒れていなくても帯だけの解決
-  // (win 0.9) に切り替える。旧実装は立位の間ずっと全面解決
-  // (win 40) で、四隅が開口の外に残る建物は角の支持に沈下が
-  // 全て相殺され、穴の真下でも永遠に沈まなかった (v20 実機で
-  // 「建物が落ちない・残る」の主因)。閾値は開口 (0.86R) 基準の
-  // 覆われ率で、穴より一回り大きい家 (D=8 対 11.3×7.0m で
-  // cov≈0.31) も届く値にした。覆われ率が低い間は従来どおり
-  // 全面解決で地面にしっかり乗せる (穴のない所は沈まない)
-  const bandOnly = (e.physToppled || e.physAng >= 1.2) || (e.physCov || 0) >= 0.30;
-  let lift = hullLift(e, _pv, _q2, bandOnly, bandOnly ? 0.9 : 40);
-  // v21: 覆われ率が高い立位の建物ではリフトを 0.35m で頭打ちに
-  // する。帯の内側寄りの点は本来ピット壁面に沿って沈むはずだが、
-  // 帯を平坦な縁として解くと沈下と同量のリフトが返り続け、
-  // 「可視沈下 + 0.35m」クランプと噛み合って沈下が 0 に固定
-  // される (真下に穴がある建物が永遠に沈まない主因の残り)。
-  // 頭打ちにより、支持の効きは最初の 0.35m だけに限定され、
-  // それを超えた分は穴へ沈んでいく。覆われ率が低い間は従来
-  // どおり全面のリフトで地面に乗る (穴のない所は沈まない)
-  if (bandOnly && !e.physToppled && e.physAng < 1.2) lift = Math.min(lift, 0.35);
+  // v22: 地面拘束は厳密版 (hullLiftGround) に一本化する。v20 の全面
+  // 解決は「四隅が開口の外に残る建物が永遠に沈まない」詰まりを生み、
+  // v21 の「帯だけ解決 + リフト 0.35m 頭打ち」はその解消と引き換えに
+  // 地面側の角が沈下総量まるごと地面下へ入る漏れを仕様化していた
+  // (v21 実機FB の主因)。v22 では、開口の外の部分は絶対に沈まない
+  // ことを優先する: 沈下の進行は physVisSink (= 厳密リフト後の可視
+  // 沈下) を基準にクランプされるため、支持が残る建物は沈まずに
+  // トルク (倒れ) とスライド (穴への寄せ) でだけ進み、覆われ率が
+  // 進んで支持が外れた分だけ沈んでいく。真下に穴があるのに沈まない
+  // 詰まりは、覆われ率が高い建物では四隅がカット円内に入るため
+  // 起きない (カット円内は拘束対象外)
+  const lift = hullLiftGround(e, _pv, _q2);
   if (lift > 0.002) _pv.y += lift;
   e.physVisSink = Math.max(0, e.physSink - (lift > 0.002 ? lift : 0));
   applyEdiblePose(e, _pv, _q2);
@@ -622,7 +613,14 @@ export function updateBldFall(e, dt) {
       e.tiltAxis.set(s.uz, 0, -s.ux);
       const target = THREE.MathUtils.clamp(s.edgeU, 0.05, s.halfU);
       const dS = target - e.physPivotS;
-      e.physPivotS += THREE.MathUtils.clamp(dS, -1.5 * dt, 1.5 * dt);
+      // v22: 支点が倒れ方向へ近づく (トルクが立つ側への) 移動は即時に
+      // 合わせる。傾きがほぼ 0 の間は支点を変えても姿勢は変わらず、
+      // 速度制限 (1.5m/s) のままだと 5m/s で横切る穴では支持端に
+      // 追いつけず、倒れが始まる前に穴が通り過ぎてしまう (v22 実測:
+      // 横切る穴で建物が全く倒れず立ったまま戻った)。支点が遠ざかる
+      // 側は従来どおり速度制限で滑らかにする
+      if (dS < 0) e.physPivotS = target;
+      else e.physPivotS += THREE.MathUtils.clamp(dS, -1.5 * dt, 1.5 * dt);
     }
     const ax = e.physBasePos.x + e.physSlideX, az = e.physBasePos.z + e.physSlideZ;
     if (!e.physPivot) e.physPivot = new THREE.Vector3();
@@ -906,6 +904,15 @@ export function applyEdiblePose(e, pos, quat) {
   // (window.__clampOff=true で無効化でき、検証時の A/B 比較に使う)
   if (!window.__clampOff && (e.state === 'leaning' ||
     (e.state === 'swallowing' && (!e.vertical || (e.vertTip && e.vertPhase !== 'drop'))))) clampPitWall(e, pos, quat);
+  // v22: 最終保証 — 落下中の姿勢は、どの経路で組み立てられても適用の
+  // 直前に厳密な地面拘束を通す。壁クランプの水平シフトで姿勢が変わった
+  // 後の残差や、経路側の近似で漏れた分もここで解く (開口の外にある
+  // 部分は地面へ絶対に沈まない)。立っている物の揺れ・リセット復帰は
+  // 対象外 (state で限定する)
+  if (!window.__groundOff && (e.state === 'swallowing' || e.state === 'leaning' || e.state === 'toppling')) {
+    const gl = hullLiftGround(e, pos, quat);
+    if (gl > 0.002) pos.y += gl;
+  }
   const o = edibleTransform(e);
   o.position.copy(pos);
   o.quaternion.copy(quat);
@@ -1235,6 +1242,72 @@ export function hullLift(e, pos, quat, bandOnly = false, win = PEN_WINDOW) {
   return bandOnly ? bandPen : lift;
 }
 
+/* ---------- v22: 厳密な地面拘束 (落下姿勢専用) ----------
+ * 実機FB (2026-12-24, v21): 吸い込まれる物が穴の開口だけでなく地面も
+ * すり抜けて落ちて見える (例: 縁に掛かった車の外側が地面へ沈む)。
+ * コードで確定した原因は3つ:
+ *  (1) hullLift の bandOnly モードはリング帯 (0.86R〜1.0R) の点しか
+ *      解かず、帯の外 (通常の地面) の点は一様沈下のまま地面下へ入る。
+ *      縦落ち・lean・フェーズA/B1/B2・建物物理の全経路がこのモードを
+ *      使っていた (車両は poseVertical の型ガードで無補正だった)
+ *  (2) hullLift はウィンドウ (0.5/0.9m) を超えるめり込みを無視する
+ *      ため、支点回転で角が深く入るフレームは補正が効かない
+ *  (3) poseBldPhys は v21 で「立位のリフトを 0.35m で頭打ち」にする
+ *      設計のため、地面側の角が (沈下量−0.35m) だけ沈むことが仕様化
+ *      されていた (実測: 建物の地面側ハル点は沈下総量まるごと地面下)
+ * hullLiftGround は、地面カット円 (0.97R = engine.js の HOLE_CUT の
+ * 実寸) の外側にある全ハル点について、地面 (groundYAt) への相対
+ * めり込み (静止時の埋まりを差し引いた値) の最大値を返す。一様な
+ * 持ち上げで適用するため、適用後はカット円外の全点が地面以上に
+ * 来ることが数学的に保証される。深さ GROUND_LAYER (3m) より深い
+ * 点は地中に遮られて見えないため対象外とするが (clampPitWall の
+ * 浅層スコープと同じ考え)、毎フレーム解くため浅い層を突き抜けて
+ * 深く入ることは起きない。カット円の内側は穴の内側であり、そちら
+ * はピット壁クランプ (clampPitWall) の領域として扱う */
+export function hullLiftGround(e, pos, quat) {
+  // v22: 歩行者・動物はスキニングされた bind ポーズ頂点では表面を
+  // 表せない (腕等の突起が地面下に来て拘束が永久に効いてしまう)。
+  // この2型は接地表現として設計された basePts (size/2 の円周点、
+  // measureFall と同じ基準) を使う
+  const useBase = (e.type === 'walker' || e.type === 'animal') && e.basePts && e.basePts.length;
+  const pts = useBase ? e.basePts : collectHullPts(e);
+  if (!pts.length) return 0;
+  const restArr = useBase ? e.baseRestPen : e.hullRest;
+  const s = edibleTransform(e).scale.x;
+  const R = holeState.displayD / 2, cutR = R * CUT_R;
+  const ri = R * RIM_IN, ro = R * RIM_OUT;
+  const hx = holeState.pos.x, hz = holeState.pos.z;
+  let lift = 0;
+  // 2パス: 1パス目の持ち上げで層内に入ってくる点も拾い切る
+  for (let pass = 0; pass < 2; pass++) {
+    let add = 0;
+    for (let i = 0; i < pts.length; i++) {
+      _hp.copy(pts[i]).multiplyScalar(s).applyQuaternion(quat).add(pos);
+      const dx = _hp.x - hx, dz = _hp.z - hz;
+      if (dx * dx + dz * dz < cutR * cutR) continue; // カット円内 = 穴の内側
+      const pen = (groundYAt(_hp.x, _hp.z) - (_hp.y + lift)) - (restArr ? restArr[i] : 0);
+      if (pen > 0 && pen <= GROUND_LAYER && pen > add) add = pen;
+    }
+    if (add <= 0.0005) break;
+    lift += add;
+  }
+  // 検証互換: 帯の表面スラブに残るめり込みを rimPenRaw へ記録する
+  // (hullLift と同じ定義。持ち上げ適用後の姿勢で測る)
+  {
+    let resid = 0;
+    for (let i = 0; i < pts.length; i++) {
+      _hp.copy(pts[i]).multiplyScalar(s).applyQuaternion(quat).add(pos);
+      const dx = _hp.x - hx, dz = _hp.z - hz;
+      const d2 = dx * dx + dz * dz;
+      if (d2 < ri * ri || d2 >= ro * ro) continue;
+      const penA = (holeGroundY + RIM_LIFT - (_hp.y + lift)) - (restArr ? restArr[i] : 0);
+      if (penA > 0 && penA <= RIM_SLAB && penA > resid) resid = penA;
+    }
+    e.rimPenRaw = resid;
+  }
+  return lift;
+}
+
 // 現在の姿勢で支持率と最大めり込み (相対値) を測り、e.supportNow /
 // e.penNow に記録する。姿勢適用後に呼ぶこと (内部で行列を更新する)
 export function measureFall(e) {
@@ -1294,6 +1367,50 @@ window.__penProbe = () => edibles
       dropV0: +(e.dropV0 || 0).toFixed(2), dropDur: +(e.dropDur || 0).toFixed(2),
       peakSink: e.dropStarted ? +((e.dropV0 || 0) + (e.dropG || 60) * (e.dropDur || 0)).toFixed(1) : 0,
       sinkTotal: +(e.sinkTotal || 0).toFixed(2), toppled: !!e.toppled,
+    };
+  });
+/* ---------- v22 検証用: 地面めり込みの実測フック ----------
+ * 現在の描画姿勢から、ハル点ごとに「開口の外での地面めり込み」を測る。
+ * 領域の定義は描画の実寸に合わせる: 地面カット円 (0.97R、engine.js の
+ * HOLE_CUT) の内側は穴の内側として数えず、外側は groundYAt を地面と
+ * する。帯 (0.86R〜1.0R) はリング上面 (holeGroundY+RIM_LIFT) 基準で
+ * 別枠に記録する。深さは「可視層 3m 以内」と「無制限」の両方を返す
+ * (3m より深い点は地中に遮られて見えない。clampPitWall の浅層と同値) */
+export const GROUND_LAYER = 3.0;
+export const CUT_R = 0.97; // 地面カット半径の表示半径比 (hole.js の HOLE_CUT.radius = displayD/2*0.97 と一致)
+window.__groundPen = () => edibles
+  .filter(e => e.state === 'swallowing' || e.state === 'leaning' || e.state === 'toppling')
+  .map(e => {
+    const o = edibleTransform(e);
+    if (e.type === 'inst') o.updateMatrix(); else o.updateMatrixWorld(true);
+    // 歩行者・動物は hullLiftGround と同じく basePts 基準で測る
+    // (bind ポーズ頂点は見た目の表面ではないため)
+    const useBase = (e.type === 'walker' || e.type === 'animal') && e.basePts && e.basePts.length;
+    const pts = useBase ? e.basePts : collectHullPts(e);
+    const restArr = useBase ? e.baseRestPen : e.hullRest;
+    const s = o.scale.x;
+    const R = holeState.displayD / 2, cutR = R * CUT_R, ri = R * RIM_IN, ro = R * RIM_OUT;
+    const hx = holeState.pos.x, hz = holeState.pos.z;
+    let penLayer = 0, penRaw = 0, penBand = 0;
+    for (let i = 0; i < pts.length; i++) {
+      _hp.copy(pts[i]).multiplyScalar(s).applyQuaternion(o.quaternion).add(o.position);
+      const dx = _hp.x - hx, dz = _hp.z - hz;
+      const d2 = dx * dx + dz * dz;
+      const rest = restArr ? restArr[i] : 0;
+      if (d2 >= ri * ri && d2 < ro * ro) {
+        const pb = (holeGroundY + RIM_LIFT - _hp.y) - rest;
+        if (pb > 0 && pb <= 0.5 && pb > penBand) penBand = pb;
+      }
+      if (d2 < cutR * cutR) continue; // カット円内 = 穴の内側 (ピット壁の領域)
+      const pen = (groundYAt(_hp.x, _hp.z) - _hp.y) - rest;
+      if (pen > penRaw) penRaw = pen;
+      if (pen > 0 && pen <= GROUND_LAYER && pen > penLayer) penLayer = pen;
+    }
+    return {
+      key: e.key, kind: e.kind, state: e.state,
+      x: +e.pos.x.toFixed(1), z: +e.pos.z.toFixed(1),
+      cls: e.fallProf ? Object.keys(FALL_PROFILE).find(k => FALL_PROFILE[k] === e.fallProf) : null,
+      penGround: +penLayer.toFixed(3), penGroundRaw: +Math.max(0, penRaw).toFixed(3), penBand: +penBand.toFixed(3),
     };
   });
 // v15.3 検証用: 落下中の内部進行度 (沈降量・速度・静置リフト・支持)
@@ -1783,10 +1900,12 @@ export function updateTopple(e, dt) {
   _q2.copy(_tiltQ).multiply(e.fromQuat);
   _pv.copy(e.fromPos); _pv.y = e.fromY;
   _pv.sub(e.pivot).applyQuaternion(_tiltQ).add(e.pivot);
-  // v13: 倒れ込み中も表面 (地面+固いリング帯) へめり込まないよう、
-  // ハル基準で持ち上げて接触を解く。縁にまたがって倒れる場合は、
-  // 開口側は自由・リング/地面側は乗る、という形で破綻しない
-  const lift = hullLift(e, _pv, _q2);
+  // v13: 倒れ込み中も表面へめり込まないよう、ハル基準で持ち上げて
+  // 接触を解く。縁にまたがって倒れる場合は、開口側は自由・地面側は
+  // 乗る、という形で破綻しない
+  // v22: 厳密な地面拘束に切替 (従来の win 0.5 では深いめり込みが
+  // 抜けていた)
+  const lift = hullLiftGround(e, _pv, _q2);
   if (lift > 0.002) _pv.y += lift;
   applyEdiblePose(e, _pv, _q2);
 }
@@ -2070,7 +2189,7 @@ export function updateLean(e, dt) {
   _pv.sub(e.pivot).applyQuaternion(_tiltQ).add(e.pivot);
   _pv.y = e.leanFromY - (e.pivotDist || 0) * Math.sin(ang) * 0.12;
   if (e.type === 'obj' || e.type === 'inst') {
-    const lift = hullLift(e, _pv, _q2, true);
+    const lift = hullLiftGround(e, _pv, _q2); // v22: 厳密な地面拘束
     if (lift > 0.002) _pv.y += lift;
   }
   applyEdiblePose(e, _pv, _q2);
@@ -2106,14 +2225,18 @@ export function poseVertical(e, sink, tilt) {
   _tiltQ.setFromAxisAngle(e.tiltAxis, tilt);
   _q2.copy(_tiltQ).multiply(e.fromQuat);
   _pv.set(e.vertAnchor.x, e.fromY - sink, e.vertAnchor.z);
-  // 静止物はリング帯へのめり込みだけを解く (帯に乗る形)。開口より
-  // 広い部分は地面メッシュに遮られて見えないため持ち上げ対象にせず、
-  // 「沈めない詰み」を作らない。動く物は動きの中で交差するので対象外
-  if (e.type === 'obj' || e.type === 'inst') {
-    const lift = hullLift(e, _pv, _q2, true);
-    if (lift > 0.002) _pv.y += lift;
-  }
+  // v22: 厳密な地面拘束 (hullLiftGround) を全型に適用する。従来は
+  // 静止物 (obj/inst) だけ帯だけの解決で、車両 (type 'car') や歩行者・
+  // 動物は無補正だったため、縁に掛かった車の開口外の部分が一様沈下
+  // のまま地面へ沈んで見えた (v21 実機FB)。開口より広い部分は
+  // 「地面メッシュに遮られる」ではなく、地面に乗ったままになる:
+  // 呼び出し側 (updateSwallowVertical) はリフト分を差し引いた
+  // 可視沈下で時計を進めるため、乗ったまま消えることもない。
+  // 適用したリフト量を返す
+  const lift = hullLiftGround(e, _pv, _q2);
+  if (lift > 0.002) _pv.y += lift;
   applyEdiblePose(e, _pv, _q2);
+  return lift;
 }
 export function poseVerticalContact(e, tilt, sink) {
   // v14 (方式c): 支点は落下開始時点の穴から見たリム点で固定する
@@ -2128,10 +2251,10 @@ export function poseVerticalContact(e, tilt, sink) {
   _pv.copy(e.contactBase).add(_cv2).sub(_cv1)  // 回転分の変位
      .add(_cpv).sub(e.contactPivot0);          // 支点の移動分 (穴追従)
   _pv.y -= sink;
-  if (e.type === 'obj' || e.type === 'inst') {
-    const lift = hullLift(e, _pv, _q2, true);
-    if (lift > 0.002) _pv.y += lift;
-  }
+  // v22: 厳密な地面拘束 (全型。接触フェーズは沈みゼロだが、支点回転で
+  // 地面側の角が沈む分をここで解く)
+  const lift = hullLiftGround(e, _pv, _q2);
+  if (lift > 0.002) _pv.y += lift;
   applyEdiblePose(e, _pv, _q2);
 }
 export function startVerticalDrop(e) {
@@ -2303,9 +2426,20 @@ export function updateSwallowVertical(e, dt) {
     if (e.type === 'walker') dropTiltNow = Math.max(dropTiltNow, 1.25 * Math.pow(duD, 0.7));
     else if (fallClassOf(e) === 'vehicle') dropTiltNow = Math.max(dropTiltNow, 0.50 * Math.pow(duD, 0.8));
   }
-  poseVertical(e, e.vertSink, dropTiltNow);
-  fadeBySink(e, e.vertSink);
+  const liftV = poseVertical(e, e.vertSink, dropTiltNow);
   applyRestLift(e, dt, supDrop); // v15.2: 離れている間は地面に静置
+  // v22: 可視沈下 (= 進行量 − 地面拘束リフト − 静置リフト) でフェード
+  // と時計を進める。縁に乗ってリフトで阻止されている間に時計だけが
+  // 終わり、地面に乗った姿勢のまま消える事態を防ぐ (v15.3 の精算を
+  // 「支持はあるが拘束で沈めない」場合にも拡張する)。小物は v16.1 の
+  // 確定仕様 (中心が開口内なら吸い込み切る) を優先し、巻き戻さない
+  const liftAll = liftV + (e.restLift || 0);
+  const visSink = Math.max(0, e.vertSink - liftAll);
+  fadeBySink(e, visSink);
+  if (supDrop && !e.smallProp && liftAll > 0.02 && visSink < e.vertSink - 0.02) {
+    e.vertSink = visSink;
+    e.dropT = (e.dropDurV || 0.3) * Math.pow(THREE.MathUtils.clamp(visSink / Math.max(0.1, e.sinkTotal), 0, 1), 1 / 1.6);
+  }
   // v16: 再試行は沈降が実際に進むフレーム (支持あり) だけ。支持が無い
   // フレームで鳴らすと、精算で戻した発音フラグがその場で再消費され、
   // 「沈んでいないのに音だけ鳴る」症状が再発する
@@ -2500,8 +2634,8 @@ export function updateSwallow(dt) {
       // v9: 支点回転で中心が浮き上がる分は、支持を失って沈む分で相殺する
       // (底面が地面から離れて見えないように)
       _pv.y = e.fromY - (e.pivotDist || 0) * Math.sin(e.tiltMax * LEAN_FRAC * u) * 0.12;
-      if (e.type === 'obj' || e.type === 'inst') { // v13: リング帯へのめり込み解消
-        const lift = hullLift(e, _pv, _q2, true);
+      if (e.type === 'obj' || e.type === 'inst') { // v22: 厳密な地面拘束
+        const lift = hullLiftGround(e, _pv, _q2);
         if (lift > 0.002) _pv.y += lift;
       }
       applyEdiblePose(e, _pv, _q2);
@@ -2529,10 +2663,10 @@ export function updateSwallow(dt) {
       // 浮き上がりを相殺し、わずかな沈みに変える (フェーズAと同式)
       _pv.y = e.fromY - (e.pivotDist || 0) * Math.sin(tiltA) * 0.12;
       fadeBySink(e, (e.pivotDist || 0) * Math.sin(tiltA) * 0.12);
-      if (e.type === 'obj' || e.type === 'inst') { // v13: リング帯へのめり込み解消
-        // 倒し込み中は支点近くの底角が帯へ潜る量が大きいため窓を広げる
-        // (縁に乗り上げる形で解け、落下の進行は止めない)
-        const lift = hullLift(e, _pv, _q2, true, 0.9);
+      if (e.type === 'obj' || e.type === 'inst') { // v22: 厳密な地面拘束
+        // 倒し込み中は支点近くの底角が地面へ潜る量が大きいが、厳密版は
+        // 窓なしで全点を見るため、縁に乗り上げる形で解ける
+        const lift = hullLiftGround(e, _pv, _q2);
         if (lift > 0.002) _pv.y += lift;
       }
       applyEdiblePose(e, _pv, _q2);
@@ -2593,6 +2727,10 @@ export function updateSwallow(dt) {
         _pv.sub(e.pivot).applyQuaternion(_tiltQ).add(e.pivot);
         _pv.y = e.fromY - e.settle - distF;
         fadeBySink(e, e.settle + distF);
+        if (e.type === 'obj' || e.type === 'inst') { // v22: 厳密な地面拘束 (静置リフトの追従待ちを作らない)
+          const lift = hullLiftGround(e, _pv, _q2);
+          if (lift > 0.002) _pv.y += lift;
+        }
         applyEdiblePose(e, _pv, _q2);
         applyRestLift(e, dt, false);
         // v15.3: 支持喪失が続いたら、静置リフトで隠れていた沈降分を
@@ -2647,12 +2785,24 @@ export function updateSwallow(dt) {
       fadeBySink(e, e.settle + distNow);
       // v14 (方式c): B2 でも穴追従はしない。その場倒れのまま沈む
       applyEdiblePose(e, _pv, _q2);
-      if (e.type === 'obj' || e.type === 'inst') { // v13: リング帯へのめり込み解消
+      let liftB2 = 0;
+      if (e.type === 'obj' || e.type === 'inst') { // v22: 厳密な地面拘束
         const o = edibleTransform(e);
-        const lift = hullLift(e, o.position, o.quaternion, true, 0.9);
-        if (lift > 0.002) { _pv.copy(o.position); _pv.y += lift; applyEdiblePose(e, _pv, o.quaternion); }
+        liftB2 = hullLiftGround(e, o.position, o.quaternion);
+        if (liftB2 > 0.002) { _pv.copy(o.position); _pv.y += liftB2; applyEdiblePose(e, _pv, o.quaternion); }
       }
       applyRestLift(e, dt, true); // v15.2: 穴が戻っていれば静置リフトを解きながら沈める
+      // v22: 地面拘束で沈下が阻止された分は沈降時計から差し引く
+      // (v15.3 の精算を「支持はあるが拘束で沈めない」場合にも拡張)。
+      // 縁に乗ったまま時計だけ終わって消える事態を防ぎ、傾き (dropT)
+      // だけが先に進んで収まりが変われば沈下が再開する
+      if (liftB2 + (e.restLift || 0) > 0.02) {
+        const visDist = Math.max(0, distNow - liftB2 - (e.restLift || 0));
+        if (visDist < distNow - 0.02) {
+          const gB2 = e.dropG || DROP_G, v0B2 = e.dropV0 || 0;
+          e.dropSinkT = gB2 > 0 ? Math.max(0, (-v0B2 + Math.sqrt(v0B2 * v0B2 + 2 * gB2 * visDist)) / gB2) : 0;
+        }
+      }
       measureFall(e); // v11: 支持率・めり込み計測
       // 支持率が高い間は縁に乗っている (held)。沈下は支持が外れてから。
       // window.__guardOff=true で v10 挙動 (ゲート無効・計測のみ) になる
@@ -2698,7 +2848,9 @@ export function updateSwallow(dt) {
         e.committed = true; // ゲートを外して倒し込みを完了させる
         e.held = false;
       }
-      if (tt >= e.dropDur && !e.held) dropFinished = true; // v15.3: 完了は沈降時計で判定
+      // v22: 完了判定は巻き戻し後の沈降時計で見る (拘束で沈めなかった
+      // フレームの tt は古い値のため)
+      if (Math.min(e.dropSinkT ?? e.dropT, e.dropDur) >= e.dropDur && !e.held) dropFinished = true; // v15.3: 完了は沈降時計で判定
     }
     if (dropFinished) finishSwallow(e);
   }
