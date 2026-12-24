@@ -2,14 +2,14 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { scene } from './engine.js?v=17';
-import { M } from './loader.js?v=17';
-import { EDIBLE_DEFS, _zeroM4, edibles } from './edibles.js?v=17';
-import { cars, simTime } from './traffic.js?v=17';
-import { walkers } from './walkers.js?v=17';
-import { animals } from './animals.js?v=17';
-import { EAT_C, EAT_P, HOLE_DMAX, applyHoleScale, groundYAt, holeGroundY, holeState, pitDepthFor } from './hole.js?v=17';
-import { sfxDrop, sfxGrowthCheck, sfxTopple } from './audio.js?v=17';
+import { scene } from './engine.js?v=18';
+import { M } from './loader.js?v=18';
+import { EDIBLE_DEFS, _zeroM4, edibles } from './edibles.js?v=18';
+import { cars, simTime } from './traffic.js?v=18';
+import { walkers } from './walkers.js?v=18';
+import { animals } from './animals.js?v=18';
+import { EAT_C, EAT_P, HOLE_DMAX, applyHoleScale, groundYAt, holeGroundY, holeState, pitDepthFor } from './hole.js?v=18';
+import { sfxDrop, sfxGrowthCheck, sfxTopple } from './audio.js?v=18';
 
 export const HANG_DUR = { prop: 0.11, mid: 0.22, car: 0.28, house: 0.44, building: 0.55 };
 export const TIP_DUR = { prop: 0.26, mid: 0.36, car: 0.44, house: 0.68, building: 0.95 };
@@ -29,7 +29,10 @@ export const DROP_G = 60;
  * 値の考え方 (ユーザー指示 2026-12-24): 小物は穴が下を通った瞬間に
  * 吸い込まれるくらい速く (0.3s級)。街灯級 (pole) は傾き倒れる過程が
  * 見える長さ。家・ビルは傾きと沈降の両方が見て取れる長さ */
-export const FALL_TOTAL = { prop: 0.32, vehicle: 0.85, walker: 0.55, animal: 0.45, pole: 0.95, flat: 0.38, house: 1.40, building: 1.90 };
+export const FALL_TOTAL = { prop: 0.32, vehicle: 0.85, walker: 0.34, animal: 0.45, pole: 0.55, flat: 0.38, house: 1.40, building: 4.60 };
+// v18: walker 0.55→0.34 (本家は 0.33 秒級で横倒しに落ちる)、pole 0.95→0.55
+// (本家は 0.5 秒級)、building は fallTotalOf 側で高さ別の総時間 (中層
+// 約5秒 / 大型 約4秒) に作り替えたため、表の値は代表値として置く
 export const FALL_SPLIT = { // hang (縁での引っかかり) / tip (傾き・倒れ込み) / drop (沈降) の配分
   prop:     { hang: 0.15, tip: 0.30, drop: 0.55 },
   vehicle:  { hang: 0.18, tip: 0.32, drop: 0.50 },
@@ -43,9 +46,15 @@ export const FALL_SPLIT = { // hang (縁での引っかかり) / tip (傾き・�
 export function fallTotalOf(e) {
   const c = fallClassOf(e);
   let t = FALL_TOTAL[c] || FALL_TOTAL.prop;
-  // ビルだけは高さによる延長を総時間そのものへ明示的に持つ (旧実装の
-  // 「vertTip だけ高さ比例で他経路と食い違う」形をやめ、全経路共通にする)
-  if (c === 'building') t += THREE.MathUtils.clamp(((e.height || 0) - 25) * 0.006, 0, 0.5);
+  // v18 (建物の時間再設計): ビルの総時間は高さで決める。本家実測では
+  // 中層ビル (看板棟) が全体 約6〜7秒 (主相 4〜4.5秒)、大型は群落下で
+  // むしろ速く沈む。city の目安はユーザー指定: 中層 全体5秒前後・
+  // 大型 約4秒。高さ 12m で 5.0 秒、72m 以上で 4.0 秒に線形で寄せる
+  // (旧式の「高いほど +0.5 秒までの延長」は廃止)
+  if (c === 'building') {
+    const h = e.height || 12;
+    t = 5.0 - THREE.MathUtils.clamp((h - 12) / 60, 0, 1) * 1.0;
+  }
   // prop でも背の高い物 (街路樹など) は小物と同じ 0.32 秒では速すぎて、
   // 高速通過でも落ち切ってしまう。高さに応じて総時間を引き上げる
   if (c === 'prop') t = Math.min(1.2, t + Math.max(0, (e.height || 0) - 2) * 0.22);
@@ -66,7 +75,12 @@ export function fallSplitOf(e) { return FALL_SPLIT[fallClassOf(e)] || FALL_SPLIT
 //     加速しながら沈む。回転は倒れ込みの継続として控えめに増えるだけ
 // 大きな物ほど B1 の割合を長くし「縁で傾いてからストンと落ちる」重さを
 // 出す。傾き自体は v7 の抑制基調を維持 (ビルでも 0.30rad ≒ 17°)
-export const TILT_MAX = { prop: 0.55, mid: 0.5, car: 0.52, house: 0.38, building: 0.30 };
+export const TILT_MAX = { prop: 0.55, mid: 0.5, car: 0.52, house: 0.38, building: 0.78 };
+// v18: building の上限を 0.30 rad (約17°) から 0.78 rad (約45°) へ。
+// v7 以来の抑制は「何でも強く傾く」作りへの実機指摘への対処だったが、
+// 縦沈み主体の「エレベーター式」落下の主因になっていた。v18 では
+// 建物を2種に分ける: 真下型 (中心が開口内) はほぼ倒さず垂直に沈め、
+// 縁えぐり型だけがこの上限まで穴方向へ倒れ込む (本家方式)
 // 沈下量 = 物の高さ + この余裕 (消去時点で上端が確実に地面下へ隠れる量)
 export const SINK_MARGIN = { prop: 0.55, mid: 0.55, car: 0.5, house: 0.8, building: 0.8 };
 // フェーズA終了時点の傾き（最大傾斜に対する割合）。フェーズBはここから連続する
@@ -191,7 +205,8 @@ export function logSwallow(e, ev, extra = {}) {
 export function startSwallow(e, catchMode = false, vertical = false) {
   e.__t0 = simTime; // v14 検証用
   e.state = 'swallowing';
-  e.edgeLean = 0; // v15 (項目3): 縁接触の蓄積傾きは落下側が引き継ぐ (fromQuat に含まれる)
+  applyGhost(e, 1); // v18: 前回の落下で残った半透明化は開始時に必ず解除する
+  e.edgeLean = 0; e.edgeSnap = null; // v18: edge lean 全廃後もフィールドは初期化しておく (残置参照用)
   e.catchMode = catchMode; // v11: 引っかかり帯 (比率 1.0〜1.3) の落下か
   e.vertical = !!vertical; // v13: 帯1は縦落ちパス (updateSwallowVertical)
   e.smallProp = false; // v16.1: 縦落ちブロック内で再判定する
@@ -226,8 +241,11 @@ export function startSwallow(e, catchMode = false, vertical = false) {
   e.dropStarted = false; // B2 (落下) に入ったか。落下音のトリガーにも使う
   // 最大傾斜: 長い物ほど抑える（遠端が大きく振れて隣接物にめり込むのを防ぐ）。
   // v5: 下限 0.35→0.55。本家建物は 30〜55° 傾くが、従来は実効 14〜28° に潰れていた
+  // v18: 建物・住宅は下限を 0.75 へ上げる。縁えぐり型の倒れ込みが
+  // 「長さ比」で 25° 程度に潰れると本家の約45°に届かないため
+  const tiltFloor = (e.kind === 'building' || e.kind === 'house') ? 0.75 : 0.55;
   e.tiltMax = (TILT_MAX[e.kind] || 1.0) *
-    THREE.MathUtils.clamp(holeState.displayD / Math.max(e.len, holeState.displayD), 0.55, 1);
+    THREE.MathUtils.clamp(holeState.displayD / Math.max(e.len, holeState.displayD), tiltFloor, 1);
   if (catchMode) {
     // v11: 端から入るには、B2 開始時点で長軸の水平投影が開口に収まる
     // 角度まで倒れている必要がある (不足すると両端が開口の外で沈む。
@@ -320,7 +338,7 @@ export function startSwallow(e, catchMode = false, vertical = false) {
       // なる。総時間が fallTotalOf に一致するよう逆算する (旧式は
       // 高さ比例の独立式で、コメントの「tipDurV ちょうどで沈み切る」
       // という説明とも実挙動 (約1.5倍) が食い違っていた。監査 F-低1)
-      e.tipDurV = THREE.MathUtils.clamp((fallTotalOf(e) - e.hangDur) / 1.5, 0.35, 2.4);
+      e.tipDurV = THREE.MathUtils.clamp((fallTotalOf(e) - e.hangDur) / 1.5, 0.35, 3.4); // v18: ビル総時間の拡大 (約5秒) に合わせ上限 2.4→3.4
     }
     // v16.1 (ユーザー実機FB 2026-12-24): 小物は「穴が真下に来た瞬間に
     // 吸い込まれている」のが正しい姿で、半分落ちかけて元に戻る動きは
@@ -361,6 +379,7 @@ export function cancelSwallow(e) {
   e.vertical = false;
   applyDepthFade(e, 1); // v13 総点検: 沈下途中で取りやめた場合、深度フェードが
   // かかったまま姿勢だけ戻り「暗いまま立つ」不具合があったため明示的に解除
+  applyGhost(e, 1); // v18: 半透明化も同様に解除する
   _pv.copy(e.fromPos); _pv.y = e.fromY;
   applyEdiblePose(e, _pv, e.fromQuat);
   if (e.type === 'car') e.car.dead = false;
@@ -565,6 +584,21 @@ export function applyEdiblePose(e, pos, quat) {
 // inst 型は全インスタンスでマテリアル共有のため対象外 (小物が大半で
 // 落下も速く、本家でも小物は素早く消える)
 export const _fadeCol = new THREE.Color();
+// v18: 深度フェードとゴースト半透明化で共有する複製マテリアル集合を
+// 返す (初回だけ元マテリアルを複製し、ベース色・発光色を保持する)
+export function ensureFadeMats(n) {
+  let fm = n.userData.__fadeMats;
+  if (!fm) {
+    const src = Array.isArray(n.material) ? n.material : [n.material];
+    fm = src.map(m => {
+      const c = m.clone();
+      return { c, col: c.color ? c.color.clone() : null, emi: c.emissive ? c.emissive.clone() : null };
+    });
+    n.material = Array.isArray(n.material) ? fm.map(x => x.c) : fm[0].c;
+    n.userData.__fadeMats = fm;
+  }
+  return fm;
+}
 export function applyDepthFade(e, bright) {
   if (e.type === 'inst') {
     // v13 総点検: inst はマテリアル共有で従来フェード対象外だったため、
@@ -585,19 +619,33 @@ export function applyDepthFade(e, bright) {
   if (!o) return;
   o.traverse(n => {
     if (!n.isMesh) return;
-    let fm = n.userData.__fadeMats;
-    if (!fm) {
-      const src = Array.isArray(n.material) ? n.material : [n.material];
-      fm = src.map(m => {
-        const c = m.clone();
-        return { c, col: c.color ? c.color.clone() : null, emi: c.emissive ? c.emissive.clone() : null };
-      });
-      n.material = Array.isArray(n.material) ? fm.map(x => x.c) : fm[0].c;
-      n.userData.__fadeMats = fm;
-    }
+    const fm = ensureFadeMats(n);
     for (const mm of fm) {
       if (mm.col) mm.c.color.copy(mm.col).multiplyScalar(bright);
       if (mm.emi) mm.c.emissive.copy(mm.emi).multiplyScalar(bright);
+    }
+  });
+}
+/* ---------- v18: 落下中ゴースト (半透明化) ----------
+ * 本家では穴の真下で沈む建物が半透明になり、重なり・すり抜けが
+ * 目立たなくなる。obj 型 (建物・住宅は全て個別オブジェクト) だけに
+ * 適用する (inst は instanceColor に alpha が無いため対象外)。
+ * opacity は複製マテリアル側へ書き、深度フェード (色の乗算) とは
+ * 独立に効く。半透明の間は depthWrite を切り、建物同士の重なりで
+ * 奥が消える破綻を抑える */
+export function applyGhost(e, op) {
+  if (e.type !== 'obj') return;
+  if (e.__ghostV !== undefined && Math.abs(e.__ghostV - op) < 0.02) return;
+  e.__ghostV = op;
+  const o = edibleTransform(e);
+  if (!o) return;
+  o.traverse(n => {
+    if (!n.isMesh) return;
+    const fm = ensureFadeMats(n);
+    for (const mm of fm) {
+      mm.c.transparent = op < 0.999;
+      mm.c.opacity = op;
+      mm.c.depthWrite = op >= 0.999;
     }
   });
 }
@@ -613,11 +661,15 @@ export function fadeBySink(e, sink) {
   // 見える時間が短く「地面で溶けて消える」絵になっていた。上端が
   // fadeDepth の約3割まで沈む間は明るさを保ち (黒の中で見え続け)、
   // 底近くで暗転が完了する
+  // v18: 暗転をさらに弱める。本家は物が明るいまま黒い開口に遮蔽
+  // されて消えるため、暗転の開始を fadeDepth の 55% まで遅らせ、
+  // 最下点でも明るさ 0.35 を残す。消去の主役は開口の遮蔽とピットの
+  // 黒に移し、暗転は補助に留める
   const fd = e.fadeDepth ?? 2;
-  const start = fd * 0.30;
+  const start = fd * 0.55;
   const f = THREE.MathUtils.clamp(
     (topDepth - start) / Math.max(0.6, fd - start), 0, 1);
-  applyDepthFade(e, 1 - 0.97 * f);
+  applyDepthFade(e, 1 - 0.65 * f);
 }
 /* ---------- v11: 縁すり抜け対策 (支持率ゲート + 引っかかり帯) ---------- */
 // 実機指摘: 穴より少し大きい物や縁にまたがった物が、穴の縁をすり抜けて
@@ -910,6 +962,8 @@ window.__penProbe = () => edibles
       leanProg: +(e.leanProg || 0).toFixed(3), committed: !!e.committed,
       vPhase: e.vertPhase || null, vRatio: +(e.vertRatio || 0).toFixed(2), contactC: +(e.contactC || 0).toFixed(2),
       tiltNow: +tiltNow.toFixed(3),
+      ghost: +(e.__ghostV ?? 1).toFixed(2), // v18: ゴースト半透明化の現在値 (1=不透明)
+      vertMode: e.vertMode || null, // v18: 建物の2種方式 (A=真下型 / B=縁えぐり型)
       tiltMax: +(e.tiltMax || 0).toFixed(2), pivotDist: +(e.pivotDist || 0).toFixed(2),
       extraTilt: +(e.dropExtraTilt || 0).toFixed(2),
       phase: e.state === 'leaning' ? 'L' : (e.dropStarted ? 'B2' : (e.t > (e.hangDur || 0) ? 'B1' : 'A')),
@@ -1581,8 +1635,10 @@ export function aimLean(e, first) {
   e.pivot.set(e.leanFromPos.x + dx / l * pd, e.leanFromY, e.leanFromPos.z + dz / l * pd);
   e.pivotDist = pd;
   // バランスポイント: この角度まで傾いたら重心が支点を越えて倒れ切る
+  // v18: 建物・住宅は長さ比の下限を 0.75 に揃える (startSwallow と同じ)
+  const leanFloor = (e.kind === 'building' || e.kind === 'house') ? 0.75 : 0.55;
   e.leanBalance = (TILT_MAX[e.kind] || 1.0) *
-    THREE.MathUtils.clamp(holeState.displayD / Math.max(e.len, holeState.displayD), 0.55, 1) * 0.62;
+    THREE.MathUtils.clamp(holeState.displayD / Math.max(e.len, holeState.displayD), leanFloor, 1) * 0.62;
   e.leanAngleBase = first ? 0 : (e.leanAngle || 0);
   e.leanProgBase = first ? 0 : (e.leanProg || 0);
 }
@@ -1666,67 +1722,17 @@ export function updateLean(e, dt) {
   }
   applyEdiblePose(e, _pv, _q2);
 }
-/* ---------- v15 (項目3): 縁接触の傾き蓄積 (edge lean) ----------
- * 帯1の中心トリガーにも、帯2の傾き開始 (覆われ率 COV_ENTER) にも
- * 届かない「フットプリントの端だけが開口に掛かっている」静止物は、
- * 従来は完全に無反応だった (実機: 黄色タンクの端が開口に掛かった
- * まま約5秒微動だにせず、覆われ率を測ると実質 0.06 程度で、帯1の
- * 中心距離トリガー外・帯2でも開始閾値未満だった)。
- * 対策: 中心が開口の外にある物に限り、覆われ率に応じた傾きを
- * 蓄積して「触れている」ことを見える形にする。穴が離れても傾きは
- * 残る (直立へは戻さない = ユーザー決定)。落下の開始自体は従来の
- * 帯判定に委ね、浅い接触で無理に落とすことはしない。傾きが進んだ
- * 物が帯2の傾き状態へ入るときは、蓄積角を leanProg へ引き継ぐ */
-export const EDGE_COV_MIN = 0.02;   // これ以上の覆われで「掛かっている」とみなす
-export const EDGE_LEAN_RATE = 0.16; // rad/s (覆われ率で変調)
-export const EDGE_LEAN_MAX = { building: 0.04, house: 0.08, prop: 0.14, mid: 0.14, car: 0.10 };
-export function applyEdgeLeanPose(e) {
-  const s = e.edgeSnap;
-  if (!s) return;
-  _tiltQ.setFromAxisAngle(e.edgeAxis, e.edgeLean || 0);
-  _q2.copy(_tiltQ).multiply(s.quat);
-  _pv.copy(s.pos);
-  _pv.sub(e.edgePivot).applyQuaternion(_tiltQ).add(e.edgePivot);
-  _pv.y = s.y - (e.edgePivotDist || 0) * Math.sin(e.edgeLean || 0) * 0.12;
-  if (e.type === 'obj' || e.type === 'inst') {
-    const lift = hullLift(e, _pv, _q2, true);
-    if (lift > 0.002) _pv.y += lift;
-  }
-  applyEdiblePose(e, _pv, _q2);
-}
-export function updateEdgeLean(e, dt) {
-  if (e.toppled || e.state !== 'idle') return;
-  if (e.type !== 'obj' && e.type !== 'inst') return; // 静止物だけ (車・歩行者・動物は対象外)
-  const D = holeState.displayD, hr = D / 2;
-  const dx = holeState.pos.x - e.pos.x, dz = holeState.pos.z - e.pos.z;
-  const dist = Math.hypot(dx, dz);
-  const inRange = dist < hr + (e.fpL || e.len || e.size) * 0.6 + 0.5;
-  if (inRange && !e.wobbling) {
-    const cov = coverageOf(e);
-    e.edgeCov = cov;
-    // 中心が開口内にある物は縁接触ではない (真下の飲めない建物を
-    // 揺らさない v14 項目8 の判定と競合させない)
-    const centerCovered = dist <= hr * RIM_IN;
-    if (!centerCovered && cov >= EDGE_COV_MIN) {
-      if (!e.edgeSnap) { // 立ち姿勢のスナップショットは一度だけ取る
-        const o = edibleTransform(e);
-        e.edgeSnap = { pos: o.position.clone(), quat: o.quaternion.clone(), y: o.position.y };
-        e.edgeAxis = new THREE.Vector3(1, 0, 0);
-        e.edgePivot = new THREE.Vector3();
-      }
-      const l = dist || 1;
-      e.edgeAxis.set(dz / l, 0, -dx / l); // aimLean と同じ向き (穴側へ倒れる)
-      const pd = THREE.MathUtils.clamp(dist - hr * RIM_IN, 0.2, Math.max(0.25, (e.fpW || e.size) * 0.5));
-      e.edgePivot.set(e.edgeSnap.pos.x + dx / l * pd, e.edgeSnap.y, e.edgeSnap.pos.z + dz / l * pd);
-      e.edgePivotDist = pd;
-      const cap = EDGE_LEAN_MAX[e.kind] ?? 0.12;
-      const rate = EDGE_LEAN_RATE * THREE.MathUtils.clamp((cov - 0.02) / 0.25, 0, 1);
-      e.edgeLean = Math.min(cap, (e.edgeLean || 0) + dt * rate);
-    }
-  }
-  // 蓄積した傾きは、穴が離れても姿勢として残し続ける
-  if (!e.wobbling && (e.edgeLean || 0) > 0.0005 && e.edgeSnap) applyEdgeLeanPose(e);
-}
+/* ---------- v18 (判断B): edge lean 全廃 ----------
+ * v15 (項目3) で入れた「縁接触の傾き蓄積」は、帯の条件なく効いて
+ * いたため、絶対に飲めない大きなビルでも縁に小さい穴が掛かると
+ * 最大約2.3° (家は約4.6°) まで傾いて残る問題の原因だった
+ * (holeio-video-analysis-2026-12-24.md の必須修正 #1)。
+ * ユーザー判断 (2026-12-24): 「穴が小さくて全く飲み込めない物の
+ * 下に穴が入っても、その物が動くのはおかしい」。v18 では edge lean
+ * 経路そのものを全帯で廃止し、傾きは捕捉が始まった物 (帯1の縦落ち /
+ * 帯2の lean / 倒れ候補の揺れ) だけに一本化した。帯3は完全に無反応。
+ * clearEdgeLean はリセット経路 (ui.js) の後方互換のため残す
+ * (フィールド初期化だけを行う) */
 export function clearEdgeLean(e, restorePose) {
   e.edgeLean = 0; e.edgeSnap = null; e.edgeCov = null;
   if (restorePose && (e.type === 'obj' || e.type === 'inst')) {
@@ -1864,7 +1870,12 @@ export function updateSwallowVertical(e, dt) {
     // tipSinkT から差し引いて精算する (傾きは見えている姿勢なので
     // 保持する)。完了判定も沈降時計で行う
     const supTip = holeSupports(e);
-    const hT = prof.hangTilt || 0.2, fT = prof.tipFinal || 0.6;
+    const hT = prof.hangTilt || 0.2;
+    // v18 (建物の2種方式): 最終傾きは種別で決める。縁えぐり型 (B) は
+    // ビル 0.80 rad (約45°) / 家は従来の tipFinal。真下型 (A) の目標は
+    // ほぼ直立 (ビル 0.10 / 家 0.15) で、確定時に決まる e.vertMode で選ぶ
+    const fT = e.kind === 'building' ? 0.80 : (prof.tipFinal || 0.6);
+    const fTA = e.kind === 'building' ? 0.10 : 0.15;
     if (!e.sinkCommit) {
       // v15.4: 沈降は未確定。傾き時計 (phaseT) だけを支持がある間
       // 進め、沈降時計は 0 のままにする → 見える沈みはゼロ。
@@ -1882,13 +1893,28 @@ export function updateSwallowVertical(e, dt) {
           e.sinkCommit = true;
           e.tipSinkDur = e.tipDurV; // 沈降時計の長さ (FALL_TOTAL から逆算済み)
           e.dropStarted = true;
+          // v18: 確定した瞬間に2種を振り分ける。中心 (判定位置) が
+          // 開口の内側にある = 真下型 (A: ほぼ直立のまま沈む+半透明化)。
+          // それ以外 = 縁えぐり型 (B: 穴方向へ約45°まで倒れ込んで沈む)
+          {
+            const jp = judgePos(e);
+            const dc = Math.hypot(jp.x - holeState.pos.x, jp.z - holeState.pos.z);
+            e.vertMode = dc <= hr * RIM_IN ? 'A' : 'B';
+            const u0c = Math.min(1, e.phaseT / e.tipDurV);
+            const fTpreC = e.kind === 'building' ? 0.55 : fT;
+            e.vertTilt0 = hT + (fTpreC - hT) * Math.pow(u0c, 1.7);
+          }
           // v16: ここでは鳴らさない。発音は確定後ブランチで沈降時計が
           // 実際に進み始めたフレームに統一する (全経路共通の規則)
         }
       } else { e.unsupT = (e.unsupT || 0) + dt; e.supPrev = false; }
       const u0 = Math.min(1, e.phaseT / e.tipDurV);
       e.vertSink = 0;
-      poseVerticalContact(e, hT + (fT - hT) * Math.pow(u0, 1.7), 0);
+      // v18: 確定前の傾きは従来水準 (ビル 0.55) までに抑える。約45°への
+      // 倒れ込みは確定後 (B型) にだけ進める (A型が大きく傾いてから
+      // 直立へ戻る不自然さを避ける)
+      const fTpre = e.kind === 'building' ? 0.55 : fT;
+      poseVerticalContact(e, hT + (fTpre - hT) * Math.pow(u0, 1.7), 0);
       fadeBySink(e, 0);
       return;
     }
@@ -1901,11 +1927,25 @@ export function updateSwallowVertical(e, dt) {
     void supTip;
     e.phaseT += dt; e.tipSinkT = (e.tipSinkT ?? 0) + dt;
     e.unsupT = 0; e.rebasedAway = false; e.supPrev = true;
-    const u = Math.min(1, e.phaseT / e.tipDurV);
-    const tilt = hT + (fT - hT) * Math.pow(u, 1.7);
-    e.vertSink = tipSinkAt(e, Math.min(1, (e.tipSinkT ?? 0) / sinkDur));
+    // v18: 確定後の姿勢は沈降時計 (su) で駆動する。A型は確定時の傾き
+    // からほぼ直立へ戻しながら (倒さず) 垂直に沈み、沈むほど半透明化
+    // する。B型は確定時の傾きから最終傾き (ビル約45°) へ倒れ込みを
+    // 続け、傾きが深くなってから半透明化する。どちらも沈降自体は
+    // tipSinkAt の加速カーブで速く進む (バランス点を越えた後は速く)
+    const su = Math.min(1, (e.tipSinkT ?? 0) / sinkDur);
+    const tilt0 = e.vertTilt0 ?? hT;
+    let tilt, ghost = 1;
+    if (e.vertMode === 'A') {
+      tilt = tilt0 * (1 - su) + fTA * su;
+      ghost = 1 - 0.55 * su; // 真下型は沈む間ずっと半透明 (本家のゴースト)
+    } else {
+      tilt = tilt0 + (fT - tilt0) * Math.min(1, su * 1.15);
+      ghost = 1 - 0.35 * THREE.MathUtils.clamp((tilt - 0.5) / 0.3, 0, 1);
+    }
+    e.vertSink = tipSinkAt(e, su);
     poseVerticalContact(e, tilt, e.vertSink);
     fadeBySink(e, e.vertSink);
+    applyGhost(e, ghost);
     applyRestLift(e, dt, true); // 確定後は静置リフトを解きながら沈める
     sinkSoundTry(e);
     if ((e.tipSinkT ?? 0) >= sinkDur) finishSwallow(e);
@@ -2004,7 +2044,17 @@ export function updateSwallowVertical(e, dt) {
   // 傾きかけた物が直立に戻って真っ直ぐ沈む見た目になっていた
   const dropTiltAbs = Math.max(e.vertLean * prof.dropTilt, (e.contactTilt || 0) * 0.55);
   const tiltGrow = 1 + 0.3 * Math.min(1, e.vertSink / Math.max(0.5, e.sinkTotal));
-  poseVertical(e, e.vertSink, dropTiltAbs * tiltGrow);
+  let dropTiltNow = dropTiltAbs * tiltGrow;
+  // v18 (項目5): 人は横倒しの姿勢で落ちる (本家: 横向きに倒れて落ちる。
+  // 総時間も 0.34 秒級へ短縮済み)。車は鼻先から沈む順序にする
+  // (本家: 半分掛かったら前部から傾いて沈む)。どちらも穴方向への
+  // 傾き (tiltAxis) を大きく取ることで近似する
+  {
+    const duD = Math.min(1, (e.dropT || 0) / Math.max(0.05, e.dropDurV || 0.3));
+    if (e.type === 'walker') dropTiltNow = Math.max(dropTiltNow, 1.25 * Math.pow(duD, 0.7));
+    else if (fallClassOf(e) === 'vehicle') dropTiltNow = Math.max(dropTiltNow, 0.50 * Math.pow(duD, 0.8));
+  }
+  poseVertical(e, e.vertSink, dropTiltNow);
   fadeBySink(e, e.vertSink);
   applyRestLift(e, dt, supDrop); // v15.2: 離れている間は地面に静置
   // v16: 再試行は沈降が実際に進むフレーム (支持あり) だけ。支持が無い
@@ -2093,8 +2143,8 @@ export function updateSwallow(dt) {
         // 内側 (hr × RIM_IN) に入ったこと」を必須とする。従来は中心距離
         // トリガーだけで、重心が縁の外にある物まで捕捉が始まっていた
         // (実測: 屋台 magStand は中心を開口の外 0.55m に置いたまま
-        // 0.40 秒で捕捉開始)。縁接触だけの物は下の updateEdgeLean の
-        // 傾き蓄積までで止まり、穴が覆いに行けば通常どおり落ちる
+        // 0.40 秒で捕捉開始)。縁接触だけの物は一切反応せず (v18 で
+        // edge lean を全廃)、穴が覆いに行けば通常どおり落ちる
         if (dist <= trig && dist <= hr * RIM_IN) {
           // v6: 大物の同時開始を 0.15s ずらし、隣同士の同時傾倒による
           // めり込みを抑える (開始待ちの間はそのまま留まる)
@@ -2103,8 +2153,8 @@ export function updateSwallow(dt) {
             fell = true;
           }
         }
-        // v15 (項目3): 帯1でも中心トリガー外の縁接触は無反応にしない
-        if (!fell) updateEdgeLean(e, dt);
+        // v18 (判断B): 縁接触だけでは一切反応しない。帯1で中心トリガー
+        // に届かない物は、捕捉が始まるまで完全に静止する (edge lean 全廃)
       } else if (band === 2 || band === 3) {
         // v11: 引っかかり帯 — 中心 (重心) が開口内へ十分入ったときだけ、
         // 遠側のリム接点を支点とする落下を開始する (catch)。帯 3 は
@@ -2123,16 +2173,9 @@ export function updateSwallow(dt) {
           // 覆われ率が COV_FULL 以上) を見る (v15.1 項目1)
           if (coverageOf(e) >= COV_ENTER) {
             if (e.wobbling) resetWobble(e);
-            // v15 (項目3): 縁接触で蓄積した傾きは、傾き状態へ引き継ぐ
-            // (立ち姿勢を基準に、蓄積角ぶんの進行度から再開する)
-            const banked = e.edgeLean || 0, snap = e.edgeSnap;
+            // v18 (判断B): 傾きは捕捉経路 (この lean) に一本化した。
+            // 縁接触の蓄積傾き (edge lean) は全廃し、引き継ぎもしない
             startLean(e);
-            if (banked > 0.001 && snap) {
-              e.leanFromPos.copy(snap.pos); e.leanFromQuat.copy(snap.quat); e.leanFromY = snap.y;
-              e.leanProg = Math.min(0.92, banked / (e.leanBalance || 0.5));
-              e.leanProgBase = 0; e.leanAngleBase = 0;
-              e.edgeLean = 0; e.edgeSnap = null;
-            }
             leanStarted = true;
           }
         }
@@ -2165,9 +2208,8 @@ export function updateSwallow(dt) {
           if (e.wobbling) resetWobble(e);
           e.wobbleT = Math.max(0, (e.wobbleT || 0) - dt * 2);
         }
-        // v15 (項目3): 傾き状態にも揺れにもならなかった縁接触は、
-        // 覆われ率に応じた傾き蓄積で「触れている」反応を見せる
-        if (!leanStarted && !e.wobbling && e.state === 'idle') updateEdgeLean(e, dt);
+        // v18 (判断B): 帯3・帯2とも、捕捉 (lean/倒れ候補) に入らなかった
+        // 縁接触は完全無反応。旧 edge lean の呼び出しは廃止した
       } else if (e.wobbling) resetWobble(e);
     }
     if (e.state !== 'swallowing') continue;
@@ -2338,6 +2380,10 @@ export function updateSwallow(dt) {
       _pv.sub(e.pivot).applyQuaternion(_tiltQ).add(e.pivot);
       _pv.y = e.fromY - e.settle - distNow;
       fadeBySink(e, e.settle + distNow);
+      // v18: 帯2 (縁えぐり型) の家・ビルは沈降が進むほど半透明化し、
+      // 倒れ込み中の重なり・すり抜けを目立たなくする (本家のゴースト)
+      if (e.kind === 'house' || e.kind === 'building')
+        applyGhost(e, 1 - 0.45 * Math.min(1, distNow / Math.max(1, e.sinkTotal)));
       // v14 (方式c): B2 でも穴追従はしない。その場倒れのまま沈む
       applyEdiblePose(e, _pv, _q2);
       if (e.type === 'obj' || e.type === 'inst') { // v13: リング帯へのめり込み解消

@@ -2,13 +2,13 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { TILE } from './config.js?v=17';
-import { HOLE_CUT, camDistSmooth, camera, scene } from './engine.js?v=17';
-import { edibles } from './edibles.js?v=17';
-import { BLOCKS } from './town-data.js?v=17';
-import { PARK_BLOCKS } from './town-build.js?v=17';
-import { simTime } from './traffic.js?v=17';
-import { measureFootprint } from './fall.js?v=17';
+import { TILE } from './config.js?v=18';
+import { HOLE_CUT, camDistSmooth, camera, scene } from './engine.js?v=18';
+import { edibles } from './edibles.js?v=18';
+import { BLOCKS } from './town-data.js?v=18';
+import { PARK_BLOCKS } from './town-build.js?v=18';
+import { simTime } from './traffic.js?v=18';
+import { measureFootprint } from './fall.js?v=18';
 
 export const HOLE_D0 = 1.6, HOLE_DMAX = 34, EAT_C = 0.46, EAT_P = 2.4;
 // v17 (FB項目6/8): 最大径 29 → 34。根拠は実測: 現行最大の建物
@@ -105,14 +105,16 @@ export function buildHole() {
   {
     const posA = wallGeo.attributes.position;
     const colors = [];
-    const topC = new THREE.Color(0x20262f), botC = new THREE.Color(0x000000), tmpC = new THREE.Color();
+    const topC = new THREE.Color(0x05070a), botC = new THREE.Color(0x000000), tmpC = new THREE.Color();
     for (let i = 0; i < posA.count; i++) {
       const t = THREE.MathUtils.clamp(-posA.getY(i), 0, 1); // 0=上端, 1=下端
-      tmpC.copy(topC).lerp(botC, Math.pow(t, 1.45));
+      tmpC.copy(topC).lerp(botC, Math.pow(t, 1.1));
       // v17 (FB項目12): ピットの「器」化。旧上端色 #5b6a8c は水色の
       // 浅いボウルに見え、沈む物が「地面に溶ける」絵になっていた。
       // 上端から黒基調にし、縁直下にだけ細いグラデーション帯を残して
       // 深さを読ませる (本家は真っ黒な開口、All in Hole は内壁+黒底)
+      // v18: 内壁は完全な黒へ寄せる。上端色を #05070a まで落とし、
+      // 減衰も速めて、内壁は実質「見えない黒」にする (本家準拠)
       colors.push(tmpC.r, tmpC.g, tmpC.b);
     }
     wallGeo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));

@@ -2,8 +2,7 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { zoomSmooth } from './config.js?v=17';
-import { DOM } from './dom.js?v=17';
+import { DOM } from './dom.js?v=18';
 
 export const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
@@ -51,6 +50,11 @@ export function camDistFor(d) {
   return THREE.MathUtils.clamp(21 * Math.pow(Math.max(d, 1.6) / 1.6, 0.62), CAM_DIST_MIN, CAM_DIST_MAX);
 }
 export let camDistSmooth = CAM_DIST_MIN; // イージング後のカメラ距離
+// v18: 成長の節目 (直径 2m 刻みのステージ上昇) で一瞬だけカメラを
+// 引く演出 (文字なし)。stepFrame 側がステージ上昇を検出して 1 を
+// セットし、約0.9秒で減衰させる。距離へは camOffset で乗算する
+export let camPulse = 0;
+export function setCamPulse(v) { camPulse = v; }
 export function camOffset() {
   // v7 追加A: 真上寄りの画では高層ビルの「高さ」が伝わらないため、成長に
   // 合わせて俯角を少しずつ緩める。height 比率 0.87 (仰角 約60°) → 0.80
@@ -58,9 +62,9 @@ export function camOffset() {
   // なってカメラが引くほど建物の立面が見える割合を増やす
   const hFrac = 0.87 - 0.07 * growthSmooth;
   const bFrac = Math.sqrt(Math.max(0.05, 1 - hFrac * hFrac));
-  // v11: 手動ズームは自動距離 (camDistSmooth) へ割算で重ねる二層構造。
-  // 倍率 1.6 でかなり寄り、0.4 で広く見渡せる。距離は 13〜150m に制限
-  const dist = THREE.MathUtils.clamp(camDistSmooth / zoomSmooth, 13, 300); // v12: ズームアウト拡張に合わせ上限を拡大
+  // v18: ユーザーズーム廃止に伴い、距離は穴サイズ連動の自動距離のみ。
+  // 成長節目のプルバック (camPulse) だけを一時的な倍率として重ねる
+  const dist = THREE.MathUtils.clamp(camDistSmooth * (1 + 0.16 * camPulse), 13, 300);
   return { height: dist * hFrac, back: dist * bFrac };
 }
 
@@ -72,7 +76,11 @@ export const sun = new THREE.DirectionalLight(0xfff2dd, 2.2);
 // 高度を約68°に上げ影を 0.40 倍まで短縮する: 60m→24m (約1ブロック)、
 // 30m→12m (道路+歩道分)、15m→6m (道路内)。方位は北西のまま維持し、
 // 影は南東の道路側へ逃がす。追従側 (stepFrame) も同じオフセットを使う
-sun.position.set(-34, 105, -24);
+sun.position.set(-46, 92, -32);
+// v18: 影を長めにして高さ感を出す。太陽高度を約68°→約59°へ下げ、
+// 影の長さを高さの 0.40 倍→約0.61 倍にする (60m の塔で約37m)。
+// v6 で高度を上げたのは町全体が影に沈む対策だったため、下げ幅は
+// 「南東の道路側へ逃げる」範囲に留める。方位 (北西) は維持
 sun.castShadow = true;
 sun.shadow.mapSize.set(2048, 2048);
 // v4.2: 影範囲は穴の周囲 ±62m に絞り、位置は穴に追従させる（stepFrame 内）。
@@ -86,11 +94,11 @@ sun.shadow.bias = -0.0006;
 // stepFrame 側のテクセルスナップ (下記 SUN_TEXEL)
 sun.shadow.normalBias = 0.06;
 scene.add(sun);
-// v10: テクセルスナップ用の光源空間基底。太陽オフセット (-34,105,-24) は
+// v10: テクセルスナップ用の光源空間基底。太陽オフセット (-46,92,-32) は
 // 固定なので光源空間の向きは不変であり、基底は一度だけ求めればよい。
 // _sunZ は視線の逆向き (target→光源)、_sunX/_sunY が影カメラの右/上
 export const SUN_TEXEL = 124 / 2048; // 影カメラ幅 124m ÷ マップ 2048 = 1テクセル (m)
-export const _sunZ = new THREE.Vector3(-34, 105, -24).normalize();
+export const _sunZ = new THREE.Vector3(-46, 92, -32).normalize(); // v18: 太陽オフセット変更に合わせる
 export const _sunX = new THREE.Vector3(0, 1, 0).cross(_sunZ).normalize();
 export const _sunY = new THREE.Vector3().crossVectors(_sunZ, _sunX);
 

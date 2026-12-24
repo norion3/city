@@ -2,12 +2,12 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { TILE, hash2 } from './config.js?v=17';
-import { patchGroundMaterial, renderer, scene } from './engine.js?v=17';
-import { M, loadModel, place, setLoadProgress } from './loader.js?v=17';
-import { defEdibles, flushInstanced, placeI } from './edibles.js?v=17';
-import { BLOCKS, DT_CENTER, ROAD_XS, ROAD_ZS, TILE_MAX, TILE_MIN, ZONES, blockOf, isRoadT, prepareRoofVariants, roadDir } from './town-data.js?v=17';
-import { initTraffic } from './traffic.js?v=17';
+import { TILE, hash2 } from './config.js?v=18';
+import { patchGroundMaterial, renderer, scene } from './engine.js?v=18';
+import { M, loadModel, place, setLoadProgress } from './loader.js?v=18';
+import { defEdibles, flushInstanced, placeI } from './edibles.js?v=18';
+import { BLOCKS, DT_CENTER, ROAD_XS, ROAD_ZS, TILE_MAX, TILE_MIN, ZONES, blockOf, isRoadT, prepareRoofVariants, roadDir } from './town-data.js?v=18';
+import { initTraffic } from './traffic.js?v=18';
 
 export async function buildCity() {
   const paths = {
@@ -140,6 +140,29 @@ export async function buildCity() {
     moped: 'assets/town/moped.glb', bicycle: 'assets/town/bicycle.glb',
     streetTree: 'assets/town/street-tree.glb', postBox: 'assets/town/post-box.glb',
     newsStand: 'assets/town/news-stand.glb',
+    // v18: 素材ミックス (KayKit / Seahill / haruka、全て CC0)
+    kkA: 'assets/buildings/kk-building-a-withoutbase.glb', kkB: 'assets/buildings/kk-building-b-withoutbase.glb',
+    kkC: 'assets/buildings/kk-building-c-withoutbase.glb', kkD: 'assets/buildings/kk-building-d-withoutbase.glb',
+    kkE: 'assets/buildings/kk-building-e-withoutbase.glb', kkF: 'assets/buildings/kk-building-f-withoutbase.glb',
+    kkG: 'assets/buildings/kk-building-g-withoutbase.glb', kkH: 'assets/buildings/kk-building-h-withoutbase.glb',
+    kkAw: 'assets/buildings/kk-building-a.glb', kkBw: 'assets/buildings/kk-building-b.glb',
+    kkCw: 'assets/buildings/kk-building-c.glb', kkDw: 'assets/buildings/kk-building-d.glb',
+    kkEw: 'assets/buildings/kk-building-e.glb', kkFw: 'assets/buildings/kk-building-f.glb',
+    kkGw: 'assets/buildings/kk-building-g.glb', kkHw: 'assets/buildings/kk-building-h.glb',
+    kkSedan: 'assets/cars/kk-car-sedan.glb', kkTaxi: 'assets/cars/kk-car-taxi.glb',
+    kkPolice: 'assets/cars/kk-car-police.glb', kkWagon: 'assets/cars/kk-car-stationwagon.glb',
+    kkHatch: 'assets/cars/kk-car-hatchback.glb',
+    kkLight: 'assets/props/kk-streetlight.glb', kkHydrant: 'assets/props/kk-firehydrant.glb',
+    kkDumpster: 'assets/props/kk-dumpster.glb', kkBench: 'assets/props/kk-bench.glb',
+    kkBush: 'assets/props/kk-bush.glb', kkBoxA: 'assets/props/kk-box-a.glb',
+    kkBoxB: 'assets/props/kk-box-b.glb', kkTrashA: 'assets/props/kk-trash-a.glb',
+    kkTrashB: 'assets/props/kk-trash-b.glb',
+    shHouse3: 'assets/buildings/sh-house_age3.glb', shHouse4: 'assets/buildings/sh-house_age4.glb',
+    shHouse5: 'assets/buildings/sh-house_age5.glb', shMarket: 'assets/buildings/sh-market_age4.glb',
+    shTemple: 'assets/buildings/sh-temple_age4.glb', shCenter: 'assets/buildings/sh-town_center_age5.glb',
+    shWatch: 'assets/buildings/sh-watch_tower_age4.glb', shWall: 'assets/buildings/sh-wall_age4.glb',
+    shWallGate: 'assets/buildings/sh-wall_gate_age4.glb', shWallPost: 'assets/buildings/sh-wall_post_age4.glb',
+    hjHouseS: 'assets/houses/hj-house-small.glb', hjHouseT: 'assets/houses/hj-house-trad.glb',
   };
   const entries = Object.entries(paths);
   // v4.2: 1モデルの読み込み失敗で全体が黒画面にならないよう、失敗したモデルは
@@ -199,6 +222,27 @@ export async function buildCity() {
     }
   }
 
+  // v18: 新規素材 (KayKit/Seahill/haruka) は原点の高さがモデルごとに
+  // ずれている (withoutBase 建物は +0.1 浮き、kk 車は -0.061 沈み、
+  // Seahill の家/塔は -0.23/-0.24 沈み)。ao 車両と同じ方式で子要素を
+  // ずらして接地させる (配置側は無改修)
+  {
+    const groundKeys = ['kkA', 'kkB', 'kkC', 'kkD', 'kkE', 'kkF', 'kkG', 'kkH',
+      'kkAw', 'kkBw', 'kkCw', 'kkDw', 'kkEw', 'kkFw', 'kkGw', 'kkHw', 'kkTower',
+      'kkSedan', 'kkTaxi', 'kkPolice', 'kkWagon', 'kkHatch',
+      'kkLight', 'kkHydrant', 'kkDumpster', 'kkBench', 'kkBush', 'kkBoxA', 'kkBoxB', 'kkTrashA', 'kkTrashB',
+      'shHouse3', 'shHouse4', 'shHouse5', 'shMarket', 'shTemple', 'shCenter', 'shWatch',
+      'shWall', 'shWallGate', 'shWallPost', 'hjHouseS', 'hjHouseT'];
+    for (const k of groundKeys) {
+      const t = M[k];
+      if (!t) continue;
+      t.updateMatrixWorld(true);
+      const bb = new THREE.Box3().setFromObject(t);
+      if (isFinite(bb.min.y) && Math.abs(bb.min.y) > 0.001)
+        for (const ch of t.children) ch.position.y -= bb.min.y;
+    }
+  }
+
   // v6: 地面タイル (道路・歩道) のマテリアルに穴の開口カットを注入する
   {
     const groundMats = new Set();
@@ -219,6 +263,7 @@ export async function buildCity() {
   buildTiles();
   buildBlocks();
   for (const [pbc, pbr] of PARK_BLOCKS) buildPark(pbc, pbr);
+  buildWater();
   buildStreetProps();
   buildLights();
   buildParked();
@@ -244,7 +289,9 @@ export function buildTiles() {
     } else if (hRoad) {
       const nearCross = isRoadT(tx - 1) || isRoadT(tx + 1);
       placeI(nearCross ? M.roadCrossing : M.roadStraight, x, z, 0, TILE, { cast: false });
-    } else if (zone !== 'P') {
+    } else if (zone !== 'P' && zone !== 'H' && zone !== 'J' && zone !== 'K') {
+      // v18: H (歴史地区) / J (和風区画) / K (駐車場) は専用の地面プレートを
+      // buildDistrict 側で敷くため tileLow を置かない
       placeI(M.tileLow, x, z, 0, TILE, { cast: false });
     }
   }
@@ -257,6 +304,10 @@ export const commercialPool = [
   ['cafe', 1.3], ['bookshop', 1.35], ['townhouse', 1.25],
   // v6: Kenney commercial 追加棟 + kit-cidade 中層 + retro オフィス
   ['bG', 8], ['bH', 8], ['bL', 8], ['kcMisto', 4.6], ['rtOffice', 0.5], // v16: kc 系は実測 1.9 グリッド寸法に対し scale 8 では幅 15.2m になり 8m ピッチで重なっていた (監査 T-中1)。kc は 4.6、rtOffice は 0.5 へ
+  // v18: KayKit 建物 (withoutBase)。A〜D は scale 5 で幅 6.0〜8.0m・高さ
+  // 7.8〜11.3m、E〜H は scale 4.5 で幅 9.0m・高さ 10.1〜13.3m の中層帯
+  ['kkA', 5], ['kkB', 5], ['kkC', 5], ['kkD', 5],
+  ['kkE', 4.5], ['kkF', 4.5], ['kkG', 4.5], ['kkH', 4.5],
 ];
 // v6: [key, scale] 形式に統一。kit-cidade の家は実測 1.9 グリッド寸法なので
 // scale 3.4 で従来の家 (scale 6.2、実効 ~6.5m) と同等の大きさにする
@@ -290,11 +341,87 @@ export const shopPool = [
   // v11: kcMercado は実機で壁面がちらつくため除外し、同クラス (幅15.6m・
   // building 種) の kcShopping に置換
   ['kcShopping', 3.4], ['kcShopping', 3.4], ['kcShopping', 3.4], ['kcRest', 4.4], ['kcLoja', 4.4], // v16: 重なり対策
+  // v18: KayKit 建物 (土台付き) を scale 3.5 で 7x7m の店舗棟として追加
+  ['kkAw', 3.5], ['kkCw', 3.5], ['kkEw', 3.5], ['kkGw', 3.5],
 ];
 export const indPool = ['indA', 'indB', 'indC', 'indD', 'indE', 'indF', 'indG', 'indH', 'indI', 'indJ',
   'indK', 'indL', 'indM', 'indN', 'indQ', 'indR', 'indO', 'indP', 'indS', 'indT'];
 export let poolIdx = 0;
 export const pickFrom = (pool, a, b) => pool[Math.floor(hash2(a * 1.7 + poolIdx++ * 0.13, b * 2.3) * pool.length) % pool.length];
+
+/* ----- v18: 特別区画 (歴史地区 H / 和風区画 J / 駐車場 K) と水辺 ----- */
+// 区画ごとの地面プレート (色で区画の性格を分ける。開口カット対象に
+// して穴が区画内でも開くようにする)
+export function districtGround(cx, cz, mat) {
+  const g = new THREE.Mesh(new THREE.PlaneGeometry(24.6, 24.6), patchGroundMaterial(mat));
+  g.rotation.x = -Math.PI / 2;
+  g.position.set(cx, 0.03, cz);
+  g.receiveShadow = true;
+  scene.add(g);
+}
+export function buildDistrict(zone, cx, cz) {
+  const P = (model, u, v, rotY = 0, scale = 1, opts = {}) => placeI(model, cx + u, cz + v, rotY, scale, opts);
+  if (zone === 'H') {
+    // 歴史地区 (Seahill european、倍率2): 町の中心棟 + 家4棟 + 寺院と
+    // 見張り塔、南辺は城壁と門で縁取る
+    districtGround(cx, cz, new THREE.MeshLambertMaterial({ color: 0x9a8a72 }));
+    P(M.shCenter, 0, 0, 0, 1.7);
+    P(M.shHouse3, -8.2, -8.2, 0.6, 2); P(M.shHouse4, 8.2, -8.2, -0.6, 2);
+    P(M.shHouse5, -8.2, 8.2, 2.5, 2); P(M.shMarket, 8.2, 8.2, -2.5, 2);
+    P(M.shTemple, -8.2, 0, Math.PI / 2, 2);
+    P(M.shWatch, 8.2, 0, 0, 2);
+    P(M.shWallGate, 0, 11.2, 0, 0.8);
+    P(M.shWall, -4.6, 11.2, 0, 0.8); P(M.shWall, 4.6, 11.2, 0, 0.8);
+    P(M.shWallPost, -8.6, 11.2, 0, 0.8); P(M.shWallPost, 8.6, 11.2, 0, 0.8);
+    P(M.kkBush, -3.4, -5.6, 0.4, 3.5, { cast: false }); P(M.kkBush, 3.6, 5.4, 2.2, 3.5, { cast: false });
+  } else if (zone === 'J') {
+    // 和風区画 (haruka の家2棟、間引き済み): 間隔を広く取り、庭の
+    // 小物で余白を作る
+    districtGround(cx, cz, new THREE.MeshLambertMaterial({ color: 0x87917a }));
+    P(M.hjHouseS, -6, 5.5, 0.25, 1);
+    P(M.hjHouseT, 5.4, -5.2, Math.PI / 2 + 0.1, 1);
+    P(M.kkBush, 0, 9.2, 0.4, 3.5, { cast: false }); P(M.kkBush, -10.2, -7.6, 2.2, 3.5, { cast: false });
+    P(M.kkBoxA, 10.6, 9.6, 0.3, 5, { cast: false });
+    P(M.streetTree, -10.6, -10.2, 0.8, 1, { cast: false });
+    P(M.kkLight, 0, -11, 0, 5, { cast: false });
+  } else if (zone === 'K') {
+    // 駐車場ブロック: 白線入りのアスファルト + 整列した駐車車両
+    const cv = document.createElement('canvas'); cv.width = cv.height = 512;
+    const g2 = cv.getContext('2d');
+    g2.fillStyle = '#43464c'; g2.fillRect(0, 0, 512, 512);
+    g2.strokeStyle = 'rgba(240,240,235,0.85)'; g2.lineWidth = 5;
+    for (const rowY of [70, 442]) { // 南北2列の区画線
+      g2.beginPath(); g2.moveTo(26, rowY); g2.lineTo(486, rowY); g2.stroke();
+      for (let sx = 26; sx <= 486; sx += 46) { g2.beginPath(); g2.moveTo(sx, rowY); g2.lineTo(sx, rowY + (rowY < 256 ? 62 : -62)); g2.stroke(); }
+    }
+    const tex = new THREE.CanvasTexture(cv);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    districtGround(cx, cz, new THREE.MeshLambertMaterial({ map: tex }));
+    const cars = [[M.kkSedan, 4.9], [M.sedan, 1.45], [M.kkTaxi, 4.9], [M.suv, 1.45], [M.kkHatch, 4.9],
+      [M.van, 1.45], [M.kkWagon, 4.9], [M.delivery, 1.45], [M.kkPolice, 4.9], [M.hatch, 1.45]];
+    cars.forEach(([m, s], i) => {
+      const row = i < 5 ? -5 : 5, k = i % 5;
+      P(m, -9 + k * 4.5, row, row < 0 ? Math.PI / 2 : -Math.PI / 2, s, { cast: true });
+    });
+    for (const [u, v] of [[-10.5, -10.5], [10.5, -10.5], [-10.5, 10.5], [10.5, 10.5]])
+      P(M.kkLight, u, v, 0, 5, { cast: false });
+    for (const u of [-9, -3, 3, 9]) P(M.bollard, u, 11.4, 0, 1, { cast: false });
+    P(M.kkDumpster, -10.6, -10.4, 0.4, 3.5, { cast: false });
+  }
+}
+// マップ端の水辺 (装飾のみ。吸い込み対象にはしない。穴は中心クランプ
+// ±170 のため水の上には出ない)
+export function buildWater() {
+  const mat = new THREE.MeshLambertMaterial({ color: 0x3f74a8 });
+  const mk = (w, d, x, z) => {
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(w, d), mat);
+    m.rotation.x = -Math.PI / 2;
+    m.position.set(x, 0.10, z);
+    scene.add(m);
+  };
+  mk(408, 28, 0, -186); mk(408, 28, 0, 186);
+  mk(28, 352, -186, 0); mk(28, 352, 186, 0);
+}
 
 export function buildBlocks() {
   for (let br = 0; br < ZONES.length; br++) for (let bc = 0; bc < ZONES.length; bc++) {
@@ -310,6 +437,11 @@ export function buildBlocks() {
       // 病院=商業寄り、学校=住宅地の公園近く、消防署・警察署・映画館=商業、
       // 遊園地=ショッピング区画1ブロック全体を専有するレジャーアンカー
       const isCenterTile = tx === (tx0 + tx1) / 2 && tz === (tz0 + tz1) / 2;
+      if (zone === 'H' || zone === 'J' || zone === 'K') {
+        // v18: 特別区画はブロック単位で組み立てる (中心タイルで一括配置)
+        if (isCenterTile) buildDistrict(zone, x, z);
+        continue;
+      }
       if (bc === 7 && br === 5) { // 遊園地ブロック (S 区画をレジャー化)
         if (isCenterTile) {
           // v7 追加B: 一体物モデルを廃し、地面ベース (静的・開口カット対象) +
@@ -741,6 +873,14 @@ export function buildStreetProps() {
   placeI(M.wheelie, 24.5, 44.5, 0.5, 1, { cast: false });
   placeI(M.vDumpster, -44.5, -27.5, Math.PI / 2, 1, { cast: false });
   placeI(M.wheelBin, 44.6, 27.8, -0.4, 1, { cast: false });
+  // v18: KayKit 小物の固定配置 (既存のハッシュ配置には触らない)
+  placeI(M.kkDumpster, -44.2, 28.4, Math.PI / 2, 3.5, { cast: false });
+  placeI(M.kkBench, 20.5, -27.8, 0.4, 5, { cast: false });
+  placeI(M.kkBench, -27.8, 20.5, -0.7, 5, { cast: false });
+  placeI(M.kkBoxA, 44.3, -12.6, 0.3, 5, { cast: false });
+  placeI(M.kkBoxB, 43.4, -13.8, 1.1, 5, { cast: false });
+  placeI(M.kkTrashA, -20.6, 44.4, 0, 5, { cast: false });
+  placeI(M.kkHydrant, 12.1, 44.3, 0, 4, { cast: false });
 }
 
 /* ----- street lights + traffic lights ----- */
@@ -837,9 +977,11 @@ export function buildSpawnSupport() {
 
 /* ----- parked cars on the kerb band + industrial trucks ----- */
 export function buildParked() {
-  const carModels = [M.sedan, M.taxi, M.suv, M.van, M.hatch, M.police, M.delivery];
+  // v18: [モデル, scale] ペア形式にし、KayKit 車 (単位寸法) も混ぜる
+  const carModels = [[M.sedan, 1.45], [M.taxi, 1.45], [M.suv, 1.45], [M.van, 1.45], [M.hatch, 1.45], [M.police, 1.45], [M.delivery, 1.45],
+    [M.kkSedan, 4.9], [M.kkTaxi, 4.9], [M.kkWagon, 4.9], [M.kkHatch, 4.9], [M.kkPolice, 4.9]];
   let ci = 0;
-  const park = (x, z, rotY) => placeI(carModels[ci++ % carModels.length], x, z, rotY, 1.45, { cast: true });
+  const park = (x, z, rotY) => { const [m, s] = carModels[ci++ % carModels.length]; placeI(m, x, z, rotY, s, { cast: true }); };
   for (const X of ROAD_XS) for (let z = -162; z <= 162; z += 15) {
     if (ROAD_ZS.some(nz => Math.abs(z - nz) < 8)) continue;
     const h = hash2(X * 1.3, z * 2.9);

@@ -2,8 +2,8 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { TILE, hash2 } from './config.js?v=17';
-import { M } from './loader.js?v=17';
+import { TILE, hash2 } from './config.js?v=18';
+import { M } from './loader.js?v=18';
 
 export const ROAD_T = [-18, -14, -10, -6, -2, 2, 6, 10, 14, 18]; // road tile coords — v16: 外周道路を追加し 10x10 交差点へ
 export const TILE_MIN = -21, TILE_MAX = 21; // v16: タイル座標の範囲 (ブロック端 +-21)
@@ -26,14 +26,14 @@ export const ZONES = [
   // 外周リングは西・北=住宅、東・南東=工業を広げ、'X' は大きなビルが
   // 1棟だけ立つ単独区画 (北・東・西・南の端に点在)。南側の外周は
   // 低い住宅中心にし、視界の抜けを保つ
-  ['R', 'C', 'C', 'T', 'X', 'T', 'C', 'C', 'R', 'R', 'R'],
-  ['R', 'R', 'R', 'C', 'C', 'S', 'S', 'C', 'R', 'R', 'R'],
+  ['R', 'C', 'K', 'T', 'X', 'T', 'C', 'C', 'R', 'R', 'R'],
+  ['R', 'R', 'R', 'C', 'C', 'S', 'S', 'C', 'R', 'J', 'R'],
   ['R', 'R', 'R', 'C', 'T', 'T', 'C', 'S', 'R', 'R', 'R'],
   ['C', 'C', 'C', 'T', 'T', 'T', 'T', 'C', 'C', 'R', 'R'],
   ['R', 'R', 'C', 'T', 'T', 'T', 'T', 'S', 'M', 'R', 'M'],
   ['R', 'R', 'P', 'C', 'C', 'C', 'C', 'S', 'M', 'I', 'X'],
   ['X', 'R', 'R', 'C', 'C', 'S', 'C', 'M', 'I', 'I', 'I'],
-  ['R', 'R', 'R', 'R', 'P', 'R', 'C', 'I', 'I', 'I', 'I'],
+  ['R', 'R', 'H', 'R', 'P', 'R', 'C', 'I', 'I', 'I', 'I'],
   ['R', 'R', 'R', 'R', 'R', 'C', 'C', 'I', 'I', 'I', 'I'],
   ['R', 'R', 'R', 'C', 'R', 'R', 'C', 'I', 'I', 'I', 'I'],
   ['R', 'R', 'C', 'R', 'X', 'R', 'C', 'I', 'I', 'I', 'I'],

@@ -68,22 +68,23 @@
 // リファクタリング (v17.1): 機能ごとにモジュール分割した。main.js は
 // 全モジュールの import とメインループ・起動シーケンスを担う。
 import * as THREE from 'three';
-import { AUTOTEST, GROWTH_PARAM, TOPVIEW, WORLD, camSnapPending, setCamSnapPending, setZoomSmooth, zoomSmooth, zoomTarget } from './config.js?v=17';
-import { DOM } from './dom.js?v=17';
-import { HOLE_CUT, SUN_TEXEL, _sunX, _sunY, camDistFor, camDistSmooth, camOffset, camera, growthSmooth, growthT, renderer, scene, setCamDistSmooth, setGrowthSmooth, setGrowthT, sun } from './engine.js?v=17';
-import { finishLoadProgress } from './loader.js?v=17';
-import { buildCity } from './town-build.js?v=17';
-import { cars, setSimTime, simTime, updateTraffic } from './traffic.js?v=17';
-import { buildWalkers, updateWalkers, walkers } from './walkers.js?v=17';
-import { buildAnimals, updateAnimals } from './animals.js?v=17';
-import { HOLE_D0, HOLE_DMAX, applyHoleScale, buildHole, groundYAt, holeCutYAt, holeGroundY, holeGroup, holeState, setHoleGroundY, updateXray } from './hole.js?v=17';
-import { updateSwallow } from './fall.js?v=17';
-import { inputVector } from './input.js?v=17';
+import { AUTOTEST, GROWTH_PARAM, TOPVIEW, WORLD, camSnapPending, setCamSnapPending } from './config.js?v=18';
+import { DOM } from './dom.js?v=18';
+import { HOLE_CUT, SUN_TEXEL, _sunX, _sunY, camDistFor, camDistSmooth, camOffset, camPulse, camera, growthSmooth, growthT, renderer, scene, setCamDistSmooth, setCamPulse, setGrowthSmooth, setGrowthT, sun } from './engine.js?v=18';
+import { finishLoadProgress } from './loader.js?v=18';
+import { buildCity } from './town-build.js?v=18';
+import { cars, setSimTime, simTime, updateTraffic } from './traffic.js?v=18';
+import { buildWalkers, updateWalkers, walkers } from './walkers.js?v=18';
+import { buildAnimals, updateAnimals } from './animals.js?v=18';
+import { HOLE_D0, HOLE_DMAX, applyHoleScale, buildHole, groundYAt, holeCutYAt, holeGroundY, holeGroup, holeState, setHoleGroundY, updateXray } from './hole.js?v=18';
+import { updateSwallow } from './fall.js?v=18';
+import { inputVector } from './input.js?v=18';
 
 const clock = new THREE.Clock();
 const camTarget = new THREE.Vector3();
 const _camDesired = new THREE.Vector3();
 let frames = 0;
+let lastGrowthStage = 0; // v18: 成長節目プルバックのステージ追跡
 window.__perf = { calls: 0, tris: 0 };
 window.__perfDebug = () => ({ ...window.__perf, cars: cars.length, walkers: walkers.length });
 
@@ -161,7 +162,7 @@ function stepFrame(dt) {
     HOLE_CUT.center.value.set(holeState.pos.x, holeState.pos.z); // 地面の開口を穴に追従
     HOLE_CUT.y.value = holeCutYAt(holeState.pos.x, holeState.pos.z, holeState.displayD / 2); // v9: 円内に掛かる最高地面まで切る
     // 影カメラは穴に追従（範囲 ±62m に絞った分、解像度が上がる）
-    sun.position.set(holeState.pos.x - 34, 105, holeState.pos.z - 24);
+    sun.position.set(holeState.pos.x - 46, 92, holeState.pos.z - 32); // v18: 影を長めに (engine.js の初期値と一致)
     sun.target.position.set(holeState.pos.x, 0, holeState.pos.z);
     // v10: テクセルスナップ。追従する影カメラがサブテクセル単位で動くと
     // 影マップ全体が毎フレーム再標本化され、静止した建物の影まで明滅する
@@ -195,8 +196,15 @@ function stepFrame(dt) {
     setGrowthT(THREE.MathUtils.clamp((holeState.displayD - HOLE_D0) / (HOLE_DMAX - HOLE_D0), 0, 1));
     setGrowthSmooth(growthSmooth + (growthT - growthSmooth) * (1 - Math.exp(-3 * dt)));
     setCamDistSmooth(camDistSmooth + (camDistFor(holeState.displayD) - camDistSmooth) * (1 - Math.exp(-2.2 * dt)));
-    // v11: 手動ズーム倍率も指数イージングで滑らかに追従 (くねくねと同じ時定数)
-    setZoomSmooth(zoomSmooth + (zoomTarget - zoomSmooth) * (1 - Math.exp(-3.2 * dt)));
+    // v18: 成長の節目 (直径 2m 刻みのステージ上昇) で短いプルバック
+    // 演出を入れる (文字なし)。ステージが上がった瞬間に camPulse を
+    // 立て、約0.9秒で減衰させる。リセット等で下がった場合は追随のみ
+    {
+      const stage = Math.floor(holeState.displayD / 2);
+      if (stage > lastGrowthStage) setCamPulse(1);
+      lastGrowthStage = stage;
+      if (camPulse > 0) setCamPulse(Math.max(0, camPulse - dt / 0.9));
+    }
     const fov = 50 + 6 * growthSmooth;
     if (Math.abs(camera.fov - fov) > 0.01) { camera.fov = fov; camera.updateProjectionMatrix(); }
     const co = camOffset();

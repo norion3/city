@@ -2,9 +2,9 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { M } from './loader.js?v=17';
-import { holeState } from './hole.js?v=17';
-import { fallTotalOf } from './fall.js?v=17';
+import { M } from './loader.js?v=18';
+import { holeState } from './hole.js?v=18';
+import { fallClassOf, fallTotalOf } from './fall.js?v=18';
 
 export let AC = null, sfxMaster = null, sfxNoiseBuf = null;
 export let sfxMuted = false; // v12: 音量ボタンで切り替えるミュート状態
@@ -70,6 +70,7 @@ export async function hardInitAudio(opts = {}) {
     // v15.1 (項目2): 間引きタイムスタンプをリセットする (時計基準は
     // performance.now() に移したが、作り直しのたびに初期化しておく)
     sfxLastDropT = -1e9; sfxLastToppleT = -1e9; sfxLastBlipT = -1e9;
+    sfxActiveRumbles = 0; // v18: 旧 Context のランブルは消滅しているため数え直す
     sfxGraceUntil = performance.now() + 300; // 再初期化直後の不安定な窓では鳴らさない
     try {
       await AC.resume();
@@ -204,6 +205,7 @@ window.__sfxDebug = () => ({
   ct: AC ? +AC.currentTime.toFixed(2) : null, // ゾンビ監視の検証用
   recovery: { flag: needsAudioRecovery, hardInits: sfxHardInits, pending: pendingTouchendUnlock, confirms: sfxConfirmPlayed },
   suck: { played: sfxSuckPlayed, lastKind: sfxSuckLastKind, lastDur: sfxSuckLastDur, lastAtt: sfxSuckLastAtt },
+  layers: { metal: sfxMetalPlayed, voice: sfxVoicePlayed, rumble: sfxRumblePlayed, rumblesActive: sfxActiveRumbles }, // v18: 素材別レイヤーの発音数
 });
 // v14 (項目3): 音の作り直し。v12 の Kenney drop ポップ (重心
 // 715〜780Hz、0.19s の単音) は実機で「ペコンペコンという高い音」と
@@ -281,6 +283,93 @@ export function sfxPlaySuck(P, dur, att = 1) {
   o3.start(gt); o3.stop(gt + 0.16);
   return D;
 }
+/* ---------- v18 (項目4): 音の素材別レイヤー ----------
+ * 本家 (動画3本の音響分析) では素材ごとに音が分かれている: 街の
+ * 金属小物には約5.9kHz の短いバーストが重なり、人の落下には不規則に
+ * 動く声 (基本周波数 700〜1,190Hz・約0.25秒) が付き、建物は衝撃の
+ * 瞬間だけでなく傾いて沈む間ずっと低域のランブルが持続する。
+ * city は従来、全ての物に同じ吸い込み音をピッチ違いで当てていた。
+ * v18 では吸い込み音 (sfxPlaySuck) を土台に残し、素材別の3層を
+ * 同じ発音トリガー (sfxDrop = 確定した落下に1回) へ重ねる */
+export let sfxMetalPlayed = 0, sfxVoicePlayed = 0, sfxRumblePlayed = 0, sfxActiveRumbles = 0;
+export const METAL_KEYS = new Set(['lightSq', 'lightCv', 'traffic', 'pole', 'pLamp', 'stopSign', 'aoPsign', 'warnSign', 'totem', 'notice']);
+export function sfxIsMetal(e) {
+  return METAL_KEYS.has(e.key) || fallClassOf(e) === 'pole';
+}
+// 金属層: 約5.9kHz の狭帯域ノイズバーストを 3〜5 回、短く重ねる
+export function sfxMetalBurst(att = 1) {
+  if (!AC || !sfxNoiseBuf) return;
+  const t0 = AC.currentTime;
+  const src = AC.createBufferSource(); src.buffer = sfxNoiseBuf; src.loop = true;
+  const bp = AC.createBiquadFilter(); bp.type = 'bandpass';
+  bp.frequency.value = 5900; bp.Q.value = 9;
+  const g = AC.createGain(); g.gain.value = 0;
+  const n = 3 + Math.floor(Math.random() * 3);
+  let t = t0 + 0.02;
+  for (let i = 0; i < n; i++) {
+    const peak = 0.11 * att * (0.7 + Math.random() * 0.5);
+    g.gain.setValueAtTime(0, t);
+    g.gain.linearRampToValueAtTime(peak, t + 0.008);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.045);
+    t += 0.05 + Math.random() * 0.045;
+  }
+  src.connect(bp); bp.connect(g); g.connect(sfxMaster);
+  src.start(t0, Math.random() * 0.4); src.stop(t + 0.1);
+  sfxMetalPlayed++;
+}
+// 人の声: 基本周波数が不規則に上下する短い声 (倍音つき)。悲鳴という
+// より「わっ」という短い発声に寄せ、音量は控えめにする
+export function sfxVoice(att = 1) {
+  if (!AC) return;
+  const t0 = AC.currentTime;
+  const det = 0.92 + Math.random() * 0.16;
+  const f0 = 820 * det;
+  const mk = (type, mult, volScale) => {
+    const o = AC.createOscillator(); o.type = type;
+    o.frequency.setValueAtTime(f0 * mult, t0);
+    o.frequency.linearRampToValueAtTime(f0 * 1.42 * mult, t0 + 0.06);
+    o.frequency.linearRampToValueAtTime(f0 * 0.86 * mult, t0 + 0.15);
+    o.frequency.linearRampToValueAtTime(f0 * 1.18 * mult, t0 + 0.21);
+    o.frequency.exponentialRampToValueAtTime(f0 * 0.74 * mult, t0 + 0.28);
+    const g = AC.createGain();
+    g.gain.setValueAtTime(0, t0);
+    g.gain.linearRampToValueAtTime(0.15 * att * volScale, t0 + 0.03);
+    g.gain.setValueAtTime(0.15 * att * volScale * 0.8, t0 + 0.16);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.30);
+    o.connect(g); g.connect(sfxMaster);
+    o.start(t0); o.stop(t0 + 0.32);
+  };
+  mk('sawtooth', 1, 0.55);   // 声の芯 (フォルマントなしの素朴な倍音列)
+  mk('triangle', 2, 0.30);   // 1オクターブ上の薄い層
+  sfxVoicePlayed++;
+}
+// 建物ランブル: 傾いて沈む間ずっと続く低域ノイズ。開始時1回の
+// 衝撃音で終わらせず、落下総時間に合わせて持続させる。同時発音は
+// 2件までに抑える (連続食いで音の塊が飽和しないように)
+export function sfxRumble(dur, vol) {
+  if (!AC || !sfxNoiseBuf) return;
+  if (sfxActiveRumbles >= 2) return;
+  sfxActiveRumbles++;
+  const t0 = AC.currentTime;
+  const D = Math.max(0.8, dur);
+  const src = AC.createBufferSource(); src.buffer = sfxNoiseBuf; src.loop = true;
+  src.playbackRate.value = 0.55;
+  const lp = AC.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 170; lp.Q.value = 0.6;
+  const g = AC.createGain();
+  g.gain.setValueAtTime(0, t0);
+  g.gain.linearRampToValueAtTime(vol, t0 + 0.18);
+  g.gain.setValueAtTime(vol, t0 + Math.max(0.2, D - 0.45));
+  g.gain.linearRampToValueAtTime(0, t0 + D);
+  // 持続中のうなり (遅い振幅変調) で「崩れながら沈む」質感を出す
+  const lfo = AC.createOscillator(); lfo.type = 'sine'; lfo.frequency.value = 0.8;
+  const lfoG = AC.createGain(); lfoG.gain.value = vol * 0.35;
+  lfo.connect(lfoG); lfoG.connect(g.gain);
+  src.connect(lp); lp.connect(g); g.connect(sfxMaster);
+  src.start(t0, Math.random() * 0.4); src.stop(t0 + D + 0.05);
+  lfo.start(t0); lfo.stop(t0 + D + 0.05);
+  sfxRumblePlayed++;
+  setTimeout(() => { sfxActiveRumbles = Math.max(0, sfxActiveRumbles - 1); }, D * 1000 + 80);
+}
 // v15.4: 戻り値 = 実際に発音できたか。呼び出し側が成否を知ることで、
 // 取りこぼした音を沈降中に再試行できる
 export function sfxDrop(e) {
@@ -310,6 +399,12 @@ export function sfxDrop(e) {
     const att = [1, 0.82, 0.68, 0.58][Math.min(3, sfxActiveDrops)];
     const D = sfxPlaySuck(P, dur, att);
     sfxSuckPlayed++; sfxSuckLastKind = e.kind; sfxSuckLastDur = +D.toFixed(2); sfxSuckLastAtt = att;
+    // v18: 素材別レイヤーを同じトリガーに重ねる (発音回数の規則は
+    // 吸い込み音と同じ「確定した落下に1回」を維持する)
+    if (e.type === 'walker') sfxVoice(att);
+    else if (e.kind === 'building' || e.kind === 'house')
+      sfxRumble(THREE.MathUtils.clamp(fallTotalOf(e), 1.2, 5.2), e.kind === 'building' ? 0.20 : 0.15);
+    else if (sfxIsMetal(e)) sfxMetalBurst(att);
     setTimeout(() => { sfxActiveDrops = Math.max(0, sfxActiveDrops - 1); }, D * 1000 + 60);
     return true;
   } catch (_) { /* 音が出なくてもゲームは続行 */ return false; }
