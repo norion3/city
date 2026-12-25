@@ -213,7 +213,7 @@
       // v16 (監査 L-低1): 初回の版指定は index.html と同じ固定バージョンに
       // 揃える (旧実装はローダーだけ5分バケットで、同じ公開でも取得する
       // 版が経路でずれていた)。失敗後の再試行時は即時フレッシュ取得
-      const cacheBuster = forceFresh ? Date.now() : '22';
+      const cacheBuster = forceFresh ? Date.now() : '23';
       const entryUrl = `${BASE_URL}main.js?v=${cacheBuster}`;
 
       import(entryUrl)

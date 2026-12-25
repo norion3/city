@@ -2,14 +2,14 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { scene } from './engine.js?v=22';
-import { M } from './loader.js?v=22';
-import { EDIBLE_DEFS, _zeroM4, edibles } from './edibles.js?v=22';
-import { cars, simTime } from './traffic.js?v=22';
-import { walkers } from './walkers.js?v=22';
-import { animals } from './animals.js?v=22';
-import { EAT_C, EAT_P, HOLE_DMAX, applyHoleScale, groundYAt, holeGroundY, holeState, pitDepthFor } from './hole.js?v=22';
-import { sfxDrop, sfxGrowthCheck, sfxTopple } from './audio.js?v=22';
+import { scene } from './engine.js?v=23';
+import { M } from './loader.js?v=23';
+import { EDIBLE_DEFS, _zeroM4, edibles } from './edibles.js?v=23';
+import { cars, simTime } from './traffic.js?v=23';
+import { walkers } from './walkers.js?v=23';
+import { animals } from './animals.js?v=23';
+import { EAT_C, EAT_P, HOLE_DMAX, applyHoleScale, groundYAt, holeGroundY, holeState, pitDepthFor } from './hole.js?v=23';
+import { sfxDrop, sfxGrowthCheck, sfxTopple } from './audio.js?v=23';
 
 export const HANG_DUR = { prop: 0.11, mid: 0.22, car: 0.28, house: 0.44, building: 0.55 };
 export const TIP_DUR = { prop: 0.26, mid: 0.36, car: 0.44, house: 0.68, building: 0.95 };
@@ -216,6 +216,7 @@ export function startSwallow(e, catchMode = false, vertical = false) {
   e.supPrev = true; e.unsupT = 0; e.rebasedAway = false; // v15.3: 支持喪失の精算用
   e.tipSinkT = 0; e.dropSinkT = 0; // v15.3: 沈降時計 (傾き時計とは分離)
   e.sinkCommit = false; e.sinkSounded = false; // v15.4: 沈降の確定と発音 (1落下につき1回)
+  e.vertVisPrev = null; e.vertSettle = null; e.b2StallT = 0; e.dropSinkPrev = 0; e.waitT = 0; // v23: 後退判定・静置・停滞決着・wait 決着の初期化
   e.phaseT = 0; // v16 (監査 F-中8): フェーズ時計の初期化漏れ (前回の落下の残値で contact/tip が途中から始まる経路があった)
   e.fallProf = FALL_PROFILE[fallClassOf(e)] || FALL_PROFILE.prop; // v16 (F-中8): クラスを落下開始時に確定し全経路で共有する (従来は縦落ち分岐でしか設定されず、帯2 の tipSinkAt が前回値/既定値を引いていた)
   e.tipSinkDur = 0; // v15.4: vertTip の沈降時計の長さ (確定時に決める)
@@ -730,6 +731,58 @@ export function cancelSwallow(e) {
     if (e.animal.idleAct) e.animal.idleAct.paused = false;
   }
 }
+export function freezeAsRest(e) {
+  // v23: 現在の描画姿勢をそのまま新しい静止姿勢として確定する
+  // (傾き残りの静止)。直立復元は絶対にしない。確定前に地面拘束で
+  // 表面へ寄せ、傾いた姿勢のまま地面に乗った形で固定する。
+  // 姿勢を新しい立ち姿勢とするため baseQuat / pos を更新し、
+  // 接地輪郭・ハルは次回開始時に測り直す (null 化)
+  const o = edibleTransform(e);
+  _pv.copy(o.position);
+  const lift = hullLiftGround(e, _pv, o.quaternion);
+  if (lift > 0.002) _pv.y += lift;
+  applyEdiblePose(e, _pv, o.quaternion);
+  e.state = 'idle'; e.mode = null; e.phase = null;
+  e.vertical = false; e.smallProp = false;
+  e.vertPhase = undefined; e.vertSink = 0; e.vertVel = 0; e.dropT = 0; e.dropSinkT = 0; e.tipSinkT = 0;
+  e.phaseT = 0; e.unsupT = 0; e.rebasedAway = false; e.supPrev = true; e.restLift = 0;
+  e.committed = false; e.held = false; e.holdT = 0; e.t = 0; e.b2StallT = 0;
+  e.sinkCommit = false; e.sinkSounded = false; e.holeDist0 = 0;
+  e.bldFall = false; e.bldPhase = null;
+  applyDepthFade(e, 1);
+  e.baseQuat.copy(o.quaternion);
+  e.pos.copy(o.position);
+  e.basePts = null; e.hullPts = null; e.hullRest = null;
+}
+export function settleCancel(e) {
+  // v23: 確定前の取りやめでも、傾きが見えている物は直立へ戻さない。
+  // 現在の傾きのまま静止させる (freezeAsRest)。実質無姿勢の物と、
+  // 姿勢をドライバ側 (traffic / walkers / animals) が管理する移動体は
+  // 従来どおり cancelSwallow で静かに戻す
+  if (e.type === 'car' || e.type === 'walker' || e.type === 'animal') { cancelSwallow(e); return; }
+  const o = edibleTransform(e);
+  _probeQ.copy(o.quaternion).multiply(_qInv.copy(e.baseQuat).invert());
+  const tilt = 2 * Math.acos(Math.min(1, Math.abs(_probeQ.w)));
+  if (!(tilt >= 0.02)) { cancelSwallow(e); return; }
+  logSwallow(e, 'cancel-rest', { tilt: +tilt.toFixed(3) });
+  freezeAsRest(e);
+}
+export function exitVertDrop(e) {
+  // v23: 確定した縦落ちの中止出口。直立復元は絶対にしない。
+  // 現在の描画姿勢 (直前フレームに適用済みのもの) を捕捉し、
+  // vertPhase 'rest' (傾き残りの静止) へ移る。発音済みフラグは
+  // v15.3/v16 の精算仕様に合わせ戻す (静置した物が穴に戻って
+  // 落ち直すときは新しい落下として鳴る。S39 で確認済みの挙動)
+  const o = edibleTransform(e);
+  if (!e.vertRestPos) { e.vertRestPos = new THREE.Vector3(); e.vertRestQuat = new THREE.Quaternion(); }
+  e.vertRestPos.copy(o.position);
+  e.vertRestQuat.copy(o.quaternion);
+  e.vertSettle = null;
+  e.vertPhase = 'rest';
+  e.unsupT = 0;
+  e.sinkSounded = false;
+  logSwallow(e, 'vert-rest', { sink: +e.vertSink.toFixed(2), total: +e.sinkTotal.toFixed(2) });
+}
 export function finishSwallow(e) {
   // v15.4: 確定した落下の音は完了時にも最終試行する (沈降中の
   // 再試行でも鳴らせなかった場合の保険。それ以外では鳴らない)
@@ -909,7 +962,9 @@ export function applyEdiblePose(e, pos, quat) {
   // 後の残差や、経路側の近似で漏れた分もここで解く (開口の外にある
   // 部分は地面へ絶対に沈まない)。立っている物の揺れ・リセット復帰は
   // 対象外 (state で限定する)
-  if (!window.__groundOff && (e.state === 'swallowing' || e.state === 'leaning' || e.state === 'toppling')) {
+  // v23: vertPhase 'rest' の静置姿勢だけは、呼び出し側が速度制限付き
+  // リフトを自分で担うため、この即時全量リフトを外す (__groundLiftDone)
+  if (!window.__groundOff && !e.__groundLiftDone && (e.state === 'swallowing' || e.state === 'leaning' || e.state === 'toppling')) {
     const gl = hullLiftGround(e, pos, quat);
     if (gl > 0.002) pos.y += gl;
   }
@@ -2018,6 +2073,43 @@ export function smallPropCovered(e) {
   const hr = holeState.displayD / 2;
   return Math.hypot(jp.x - holeState.pos.x, jp.z - holeState.pos.z) <= hr;
 }
+// v23: 土台ハル (接地輪郭 basePts の全点) がカット円 (0.97R) 内に
+// 収まっているか。「覆われてはいるが土台の一部が開口外にあり、
+// 沈み始めても地面拘束に跳ね返されるだけ」の配置を確定から外す
+// ための判定 (確定=発音した物が沈みかけた後に跳ね返されて戻る
+// 実機指摘の入口対策)
+export function baseInsideCut(e) {
+  const hr = holeState.displayD / 2;
+  const cutR = hr * CUT_R;
+  const hx = holeState.pos.x, hz = holeState.pos.z;
+  const pts = e.basePts;
+  if (!pts || !pts.length) {
+    const jp = judgePos(e);
+    const rad = 0.5 * Math.hypot(e.fpEx || e.fpL || e.size || 0, e.fpEz || e.fpW || e.size || 0);
+    return Math.hypot(jp.x - hx, jp.z - hz) + rad <= cutR;
+  }
+  const o = edibleTransform(e);
+  if (e.type === 'inst') o.updateMatrix(); else o.updateMatrixWorld(true);
+  const m = e.type === 'inst' ? o.matrix : o.matrixWorld;
+  for (let i = 0; i < pts.length; i++) {
+    _bpV.copy(pts[i]).applyMatrix4(m);
+    const dx = _bpV.x - hx, dz = _bpV.z - hz;
+    if (dx * dx + dz * dz > cutR * cutR) return false;
+  }
+  return true;
+}
+// v23: 縦落ちの確定条件 (厳格版)。従来の sinkCovered (中心が開口内
+// or 覆い率 COV_FULL) に、土台ハルがカット円内へ収まることを加える
+export function sinkCoveredStrict(e) {
+  return sinkCovered(e) && baseInsideCut(e);
+}
+// v23: 確定条件の振り分け。静止物 (obj/inst) は厳格版を使い、
+// 沈めない配置では確定・発音しない。移動体 (走行車・歩行者・動物)
+// は鼻先/体から傾けて入る落下が前提のため従来条件のままにする
+export function commitCovered(e) {
+  if (e.type === 'obj' || e.type === 'inst') return sinkCoveredStrict(e);
+  return sinkCovered(e);
+}
 // v15.4: 落下音は「沈降が確定した落下」にちょうど1回だけ紐付ける。
 // 発音できなかった場合 (復旧グレース・Context 未起動) は
 // sinkSounded を立てず、沈降中の再試行で取りこぼしを防ぐ
@@ -2221,7 +2313,10 @@ export function clearEdgeLean(e, restorePose) {
  * 真っ直ぐ落ちる。v14 (方式c): vertAnchor は落下開始位置に固定し、
  * 中心へ寄せるのは drop フェーズの弱い寄せ (最大 0.35R) だけにする */
 export const _cpv = new THREE.Vector3(), _cv1 = new THREE.Vector3(), _cv2 = new THREE.Vector3();
-export function poseVertical(e, sink, tilt) {
+export function poseVerticalCalc(e, sink, tilt) {
+  // v23: poseVertical の計算部 (姿勢を _pv/_q2 へ組み立て、地面拘束の
+  // リフト量を返す。適用はしない)。drop の後退判定が「適用前に
+  // 可視沈下を先測りする」ために分離した
   _tiltQ.setFromAxisAngle(e.tiltAxis, tilt);
   _q2.copy(_tiltQ).multiply(e.fromQuat);
   _pv.set(e.vertAnchor.x, e.fromY - sink, e.vertAnchor.z);
@@ -2235,6 +2330,10 @@ export function poseVertical(e, sink, tilt) {
   // 適用したリフト量を返す
   const lift = hullLiftGround(e, _pv, _q2);
   if (lift > 0.002) _pv.y += lift;
+  return lift;
+}
+export function poseVertical(e, sink, tilt) {
+  const lift = poseVerticalCalc(e, sink, tilt);
   applyEdiblePose(e, _pv, _q2);
   return lift;
 }
@@ -2259,6 +2358,7 @@ export function poseVerticalContact(e, tilt, sink) {
 }
 export function startVerticalDrop(e) {
   e.vertVel = e.fallProf ? e.fallProf.v0 : 1.0;
+  e.vertVisPrev = null; // v23: 可視沈下の後退判定 (初回フレームは種まきのみ)
   e.dropStarted = true;
   // v16: 沈降の所要時間は FALL_TOTAL の drop 配分で決める (従来は自由
   // 落下物理で、物の高さ=沈下距離から時間が決まっていた)
@@ -2275,10 +2375,41 @@ export function updateSwallowVertical(e, dt) {
   // 中心へ寄せる力は drop フェーズ (重心が開口内に入った後) にだけ
   // 弱く残す (下の drop 節)。hang/contact では一切寄せない
   const hr = holeState.displayD / 2;
+  if (e.vertPhase === 'rest') {
+    // v23: 傾き残りの静止。沈降時計は凍結したまま、捕捉した姿勢を
+    // 地面拘束へ静置リフトの速度 (REST_LIFT_RATE) で寄せて表面に
+    // 静置させる。直立へは戻さない。穴が戻って確定条件を満たせば、
+    // 静置で持ち上がった分を沈降から差し引いて落下を再開する
+    if (!e.smallProp && commitCovered(e)) {
+      const lifted = e.vertSettle || 0;
+      e.vertSink = Math.max(0, e.vertSink - lifted);
+      e.dropT = (e.dropDurV || 0.3) * Math.pow(THREE.MathUtils.clamp(e.vertSink / Math.max(0.1, e.sinkTotal), 0, 1), 1 / 1.6);
+      e.vertPhase = 'drop';
+      e.vertSettle = null; e.vertVisPrev = null; e.restLift = 0; e.unsupT = 0;
+      return;
+    }
+    if (e.vertRestPos) {
+      _pv.copy(e.vertRestPos);
+      _q2.copy(e.vertRestQuat);
+      const need = hullLiftGround(e, _pv, _q2);
+      if (e.vertSettle == null) e.vertSettle = 0;
+      const step = REST_LIFT_RATE * dt;
+      e.vertSettle += THREE.MathUtils.clamp(need - e.vertSettle, -step, step);
+      _pv.y += e.vertSettle;
+      // 静置リフトは速度制限付きで自分で担うため、applyEdiblePose の
+      // 地面拘束クランプ (即時全量リフト) はこの姿勢だけ外す
+      e.__groundLiftDone = true;
+      applyEdiblePose(e, _pv, _q2);
+      e.__groundLiftDone = false;
+      fadeBySink(e, Math.max(0, e.vertSink - e.vertSettle));
+    }
+    return;
+  }
   if (e.vertPhase === 'hang') {
-    // 穴が大きく離れたら落ちずに立つ (フェーズAの従来ルールを継承)
+    // 穴が大きく離れたら落ちずに立つ (フェーズAの従来ルールを継承)。
+    // v23: 取りやめは settleCancel (傾きが見えていれば傾いたまま残す)
     const dn = Math.hypot(e.fromPos.x - holeState.pos.x, e.fromPos.z - holeState.pos.z);
-    if (e.t > 0.06 && dn > hr * 1.35 + e.size * 0.5) { cancelSwallow(e); return; }
+    if (e.t > 0.06 && dn > hr * 1.35 + e.size * 0.5) { settleCancel(e); return; }
     const u = Math.min(1, e.t / Math.max(0.05, e.hangDur));
     const sm = u * u * (3 - 2 * u); // smoothstep
     poseVertical(e, 0, e.smallProp ? 0 : e.vertLean * sm); // smoothstep で傾き切る (v16.1: 小物は予備傾きを見せない)
@@ -2289,9 +2420,10 @@ export function updateSwallowVertical(e, dt) {
         e.vertPhase = 'contact';
         if (!e.contactBase) e.contactBase = new THREE.Vector3();
         e.contactBase.copy(edibleTransform(e).position);
-      } else if (e.smallProp ? smallPropCovered(e) : sinkCovered(e)) {
+      } else if (e.smallProp ? smallPropCovered(e) : commitCovered(e)) {
         // v15.4: 覆い切っている場合だけ沈降を確定する
         // (v16.1: 小物は中心が開口内なら確定。接触フェーズは挟まない)
+        // v23: 静止物は土台ハルがカット円内に収まることまで要求する
         e.sinkCommit = true;
         e.vertPhase = 'drop';
         e.vertSink = 0;
@@ -2300,6 +2432,7 @@ export function updateSwallowVertical(e, dt) {
       } else {
         // v15.4: 傾きは見せたが覆い切っていない → 沈まずに確定待ち
         e.vertPhase = 'wait';
+        e.waitT = 0; // v23
       }
     }
     return;
@@ -2309,9 +2442,14 @@ export function updateSwallowVertical(e, dt) {
     // 確定できない状態。見えるのは傾き (vertLean) だけで沈みはゼロ。
     // 覆い直せば確定して通常の沈降が始まり、穴が遠く離れたら
     // 取りやめる
+    // v23: 確定できないまま穴が下に居続けても、傾き姿勢のまま
+    // swallowing で残り続けない。3 秒を超えたら傾いたまま静止
+    // させて決着させる (穴が育てば通常の捕捉で落ち直す)
+    e.waitT = (e.waitT || 0) + dt;
+    if (e.waitT > 3) { settleCancel(e); return; }
     poseVertical(e, 0, e.smallProp ? 0 : e.vertLean); // v16.1: 小物の wait は無姿勢 (傾いて戻る姿を作らない)
     fadeBySink(e, 0);
-    if (e.smallProp ? smallPropCovered(e) : sinkCovered(e)) {
+    if (e.smallProp ? smallPropCovered(e) : commitCovered(e)) {
       e.sinkCommit = true;
       e.vertPhase = 'drop';
       e.vertSink = 0;
@@ -2319,7 +2457,7 @@ export function updateSwallowVertical(e, dt) {
       sinkSoundTry(e);
     } else {
       const dn = Math.hypot(e.fromPos.x - holeState.pos.x, e.fromPos.z - holeState.pos.z);
-      if (dn > hr * 1.35 + e.size * 0.5) cancelSwallow(e);
+      if (dn > hr * 1.35 + e.size * 0.5) settleCancel(e); // v23: 傾きは戻さず残す
     }
     return;
   }
@@ -2333,7 +2471,7 @@ export function updateSwallowVertical(e, dt) {
       // 傾いたまま swallowing 状態で無期限に固まっていた。0.35 秒を
       // 超えたら確定待ち (wait) へ移し、wait 側の「覆えば確定 /
       // 遠く離れたら取りやめ」で必ず決着させる
-      if (e.unsupT > 0.35) { e.vertPhase = 'wait'; return; }
+      if (e.unsupT > 0.35) { e.vertPhase = 'wait'; e.waitT = 0; return; } // v23: waitT 初期化を追加
     }
     const u = Math.min(1, e.phaseT / e.contactDur);
     // 傾きは盛り上がって戻る (縁に当たる→こすれて入る→直立へ戻る)。
@@ -2346,8 +2484,9 @@ export function updateSwallowVertical(e, dt) {
     poseVerticalContact(e, tilt, 0);
     fadeBySink(e, 0);
     if (supCon && u >= 1) {
-      if (sinkCovered(e)) {
+      if (commitCovered(e)) {
         // v15.4: 覆い切っている場合だけ沈降を確定する
+        // v23: 静止物は土台ハルがカット円内に収まることまで要求する
         e.sinkCommit = true;
         e.vertPhase = 'drop';
         // 落下の開始位置を現在姿勢に合わせる (フェーズ切替のポップ防止)
@@ -2358,6 +2497,7 @@ export function updateSwallowVertical(e, dt) {
         sinkSoundTry(e);
       } else {
         e.vertPhase = 'wait'; // v15.4: 傾きのまま確定待ち (沈みゼロ)
+        e.waitT = 0; // v23
       }
     }
     return;
@@ -2386,12 +2526,17 @@ export function updateSwallowVertical(e, dt) {
   const supDrop = e.smallProp ? true : holeSupports(e);
   if (!supDrop) {
     e.unsupT = (e.unsupT || 0) + dt; e.supPrev = false;
-    if (e.unsupT > 0.2 && !e.rebasedAway) {
-      e.vertSink = restVisibleSink(e, e.vertSink);
-      e.vertVel = e.fallProf ? e.fallProf.v0 : 1.0;
-      e.restLift = 0; e.rebasedAway = true;
-      e.sinkSounded = false; // v16: 精算と同時に発音済みフラグも戻す (主因対策)
-      e.dropT = (e.dropDurV || 0.3) * Math.pow(THREE.MathUtils.clamp(e.vertSink / Math.max(0.1, e.sinkTotal), 0, 1), 1 / 1.6); // v16: 時計も可視沈下へ巻き戻す
+    e.vertVisPrev = null; // v23: 支持が戻った最初のフレームでは後退判定をしない
+    if (e.unsupT > 0.2) {
+      // v23: 支持喪失が続いた確定落下は、沈降時計の巻き戻し精算
+      // (v15.3〜v17) で済ませず、中止出口 (傾き残りの静止) へ
+      // 決着させる。旧精算は vertSink を可視沈下へ一括で戻すため、
+      // 深く沈んでいた物ほど「沈んだ分が1フレームで復元」して
+      // 見えた (実機指摘: 信号機が沈んで音まで鳴ったのに直立へ
+      // 戻る)。drop に出口がなく swallowing 固着する問題も同時に
+      // 解消する (実測: 街灯・街路樹・走行車が unsupT 無限増で固着)
+      exitVertDrop(e);
+      return;
     }
   }
   if (supDrop) {
@@ -2426,20 +2571,51 @@ export function updateSwallowVertical(e, dt) {
     if (e.type === 'walker') dropTiltNow = Math.max(dropTiltNow, 1.25 * Math.pow(duD, 0.7));
     else if (fallClassOf(e) === 'vehicle') dropTiltNow = Math.max(dropTiltNow, 0.50 * Math.pow(duD, 0.8));
   }
+  if (!e.smallProp && supDrop) {
+    // v23: 姿勢を適用する前に、地面拘束のリフト量を先測りする。
+    // 可視沈下が前フレームから後退していたら、土台がカット円外へ
+    // 出て地面に跳ね返された瞬間であり、その姿勢を適用すると
+    // 沈んだ分が1フレームで復元して見える (実測: 信号機 D=3.2 で
+    // 沈み 3.69m が +3.73m 復元)。適用せずに落下を決着させる:
+    // 深く沈んでいれば落とし切り、浅ければ傾き残りの静止へ移る
+    const liftTent = poseVerticalCalc(e, e.vertSink, dropTiltNow);
+    const visTent = Math.max(0, e.vertSink - liftTent - (e.restLift || 0));
+    if (e.vertSink > 0.05 && visTent < e.vertSink - 0.02 &&
+        e.vertVisPrev != null && visTent < e.vertVisPrev - 0.02) {
+      if (e.vertSink >= e.sinkTotal * 0.75) { finishSwallow(e); return; }
+      exitVertDrop(e);
+      return;
+    }
+    applyEdiblePose(e, _pv, _q2);
+    applyRestLift(e, dt, true);
+    // v22: 可視沈下 (= 進行量 − 地面拘束リフト − 静置リフト) で
+    // フェードを進める。縁に乗ってリフトで阻止されている間に
+    // 時計だけが終わり、地面に乗った姿勢のまま消える事態を防ぐ
+    const liftAll = liftTent + (e.restLift || 0);
+    const visSink = Math.max(0, e.vertSink - liftAll);
+    fadeBySink(e, visSink);
+    if (liftAll > 0.02 && visSink < e.vertSink - 0.02) {
+      // 支持はあるが拘束で沈めない (縁に乗っている): 時計だけを
+      // 可視沈下へ同期する。このフレームの見た目 (リフト込みの
+      // 姿勢) は既に正しく、同期が画面に出ることはない
+      e.vertSink = visSink;
+      e.dropT = (e.dropDurV || 0.3) * Math.pow(THREE.MathUtils.clamp(visSink / Math.max(0.1, e.sinkTotal), 0, 1), 1 / 1.6);
+      e.vertVisPrev = visSink;
+    } else {
+      e.vertVisPrev = visSink;
+    }
+    sinkSoundTry(e);
+    if (e.vertSink >= e.sinkTotal) finishSwallow(e);
+    return;
+  }
   const liftV = poseVertical(e, e.vertSink, dropTiltNow);
   applyRestLift(e, dt, supDrop); // v15.2: 離れている間は地面に静置
-  // v22: 可視沈下 (= 進行量 − 地面拘束リフト − 静置リフト) でフェード
-  // と時計を進める。縁に乗ってリフトで阻止されている間に時計だけが
-  // 終わり、地面に乗った姿勢のまま消える事態を防ぐ (v15.3 の精算を
-  // 「支持はあるが拘束で沈めない」場合にも拡張する)。小物は v16.1 の
-  // 確定仕様 (中心が開口内なら吸い込み切る) を優先し、巻き戻さない
+  // 小物は v16.1 の確定仕様 (中心が開口内なら吸い込み切る) を優先し、
+  // 巻き戻さない。それ以外でここへ来るのは支持喪失 0.2 秒以内の
+  // 非小物だけで、従来どおり姿勢を保持する (出口は上の分岐)
   const liftAll = liftV + (e.restLift || 0);
   const visSink = Math.max(0, e.vertSink - liftAll);
   fadeBySink(e, visSink);
-  if (supDrop && !e.smallProp && liftAll > 0.02 && visSink < e.vertSink - 0.02) {
-    e.vertSink = visSink;
-    e.dropT = (e.dropDurV || 0.3) * Math.pow(THREE.MathUtils.clamp(visSink / Math.max(0.1, e.sinkTotal), 0, 1), 1 / 1.6);
-  }
   // v16: 再試行は沈降が実際に進むフレーム (支持あり) だけ。支持が無い
   // フレームで鳴らすと、精算で戻した発音フラグがその場で再消費され、
   // 「沈んでいないのに音だけ鳴る」症状が再発する
@@ -2621,7 +2797,7 @@ export function updateSwallow(dt) {
       // 穴位置へ合わせ直す。穴が離れたら落下を取りやめる
       const u = e.t / e.hangDur;
       const away = Math.hypot(e.pos.x - holeState.pos.x, e.pos.z - holeState.pos.z);
-      if (away > hr + e.len * 0.9 + 2.0) { cancelSwallow(e); continue; } // v5: 緩和 (同時落下を妨げない)
+      if (away > hr + e.len * 0.9 + 2.0) { settleCancel(e); continue; } // v5: 緩和 (同時落下を妨げない)。v23: 傾きは戻さず残す
       aimSwallow(e);
       _leanQ.setFromAxisAngle(e.tiltAxis, e.tiltMax * LEAN_FRAC * u);
       // 小物は微振動を掛けない (本家は小物が静止→急変せず即座に沈む。比較分析 提案2)
@@ -2698,6 +2874,7 @@ export function updateSwallow(dt) {
         if (e.catchMode) e.dropExtraTilt = Math.min(e.dropExtraTilt, 0.3);
         e.dropT = 0;
         e.dropSinkT = 0; // v15.3: 沈降時計 (傾き時計 dropT と分離)
+        e.b2StallT = 0; e.dropSinkPrev = 0; // v23: 停滞決着用
         e.held = false; e.holdT = 0; e.extraTip = 0;
         // v15.4: 発音は沈降の確定に紐付ける。lean で確定済みの物は
         // 倒れ込み全体が確定しているためここで鳴らす。未確定の物は
@@ -2743,6 +2920,10 @@ export function updateSwallow(dt) {
           e.restLift = 0; e.rebasedAway = true;
           e.sinkSounded = false; // v16: 精算と同時に発音済みフラグも戻す (主因対策)
         }
+        // v23: 支持喪失が続く B2 落下を凍結したまま残さない。1.2 秒を
+        // 超えたら確定扱いへ切り替え、次フレームから通常の B2 進行
+        // (沈降の再開 or 下の停滞決着) で終端状態へ進める
+        if (e.unsupT > 1.2) { e.committed = true; e.unsupT = 0; e.rebasedAway = false; }
         measureFall(e);
         continue;
       }
@@ -2760,7 +2941,7 @@ export function updateSwallow(dt) {
         e.extraTip = Math.min(tipCap, (e.extraTip || 0) + dt * tipRate);
         e.holdT += dt;
         const awayB2 = Math.hypot(e.pos.x - holeState.pos.x, e.pos.z - holeState.pos.z);
-        if (awayB2 > hr + e.len * 0.9 + 2.0 && !e.sinkCommit) { cancelSwallow(e); continue; } // v15.4: 沈降が確定した物は取りやめない
+        if (awayB2 > hr + e.len * 0.9 + 2.0 && !e.sinkCommit) { settleCancel(e); continue; } // v15.4: 沈降が確定した物は取りやめない。v23: 傾きは戻さず残す
       } else {
         // v14 (方式c): committed な落下はゲートで止めない。バランス
         // ポイントを越えた物は、穴が離れてもその場で倒れ切る
@@ -2802,6 +2983,28 @@ export function updateSwallow(dt) {
           const gB2 = e.dropG || DROP_G, v0B2 = e.dropV0 || 0;
           e.dropSinkT = gB2 > 0 ? Math.max(0, (-v0B2 + Math.sqrt(v0B2 * v0B2 + 2 * gB2 * visDist)) / gB2) : 0;
         }
+      }
+      // v23: 確定した B2 落下が地面拘束で沈降時計が進まなくなり、
+      // 途中姿勢のまま固着するケースの決着 (実測: ブランコが傾き
+      // 1.075rad・沈降時計 0.21/0.23・穴の支持率 0.25 のまま永久
+      // 停滞。拘束リフトが毎フレーム時計を同じ値へ巻き戻す固定点)。
+      // 拘束で止まった状態が続いたら、倒し切れる物はその場倒れへ、
+      // ほぼ倒れている物は完落として終わらせ、それ以外は傾いた
+      // まま静止させる。いずれも直立復元はしない
+      const dstNow = Math.min(e.dropSinkT ?? e.dropT, e.dropDur);
+      if (!e.held && liftB2 + (e.restLift || 0) > 0.02 && dstNow <= (e.dropSinkPrev ?? 0) + 0.0005) {
+        e.b2StallT = (e.b2StallT || 0) + dt;
+      } else e.b2StallT = 0;
+      e.dropSinkPrev = dstNow;
+      if ((e.b2StallT || 0) > 0.8) {
+        const tiltNowR = e.tiltMax + (e.dropExtraTilt || 0) + (e.extraTip || 0);
+        if (!e.toppled && e.height >= 0.9 && tiltNowR < 1.35) {
+          e.toppleTipExtent = tipExtentTowardHole(e);
+          startTopple(e, e.fromPos.clone(), e.fromQuat.clone());
+          continue;
+        }
+        if (tiltNowR >= 1.35) { dropFinished = true; }
+        else { logSwallow(e, 'b2-rest', { tilt: +tiltNowR.toFixed(3) }); freezeAsRest(e); continue; }
       }
       measureFall(e); // v11: 支持率・めり込み計測
       // 支持率が高い間は縁に乗っている (held)。沈下は支持が外れてから。
