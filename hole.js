@@ -2,13 +2,13 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { TILE } from './config.js?v=23';
-import { HOLE_CUT, camDistSmooth, camera, scene } from './engine.js?v=23';
-import { edibles } from './edibles.js?v=23';
-import { BLOCKS } from './town-data.js?v=23';
-import { PARK_BLOCKS } from './town-build.js?v=23';
-import { simTime } from './traffic.js?v=23';
-import { measureFootprint } from './fall.js?v=23';
+import { TILE } from './config.js?v=24';
+import { HOLE_CUT, camDistSmooth, camera, scene } from './engine.js?v=24';
+import { edibles } from './edibles.js?v=24';
+import { BLOCKS } from './town-data.js?v=24';
+import { PARK_BLOCKS } from './town-build.js?v=24';
+import { simTime } from './traffic.js?v=24';
+import { measureFootprint } from './fall.js?v=24';
 
 export const HOLE_D0 = 1.6, HOLE_DMAX = 34, EAT_C = 0.46, EAT_P = 2.4;
 // v17 (FB項目6/8): 最大径 29 → 34。根拠は実測: 現行最大の建物

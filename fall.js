@@ -2,14 +2,14 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { scene } from './engine.js?v=23';
-import { M } from './loader.js?v=23';
-import { EDIBLE_DEFS, _zeroM4, edibles } from './edibles.js?v=23';
-import { cars, simTime } from './traffic.js?v=23';
-import { walkers } from './walkers.js?v=23';
-import { animals } from './animals.js?v=23';
-import { EAT_C, EAT_P, HOLE_DMAX, applyHoleScale, groundYAt, holeGroundY, holeState, pitDepthFor } from './hole.js?v=23';
-import { sfxDrop, sfxGrowthCheck, sfxTopple } from './audio.js?v=23';
+import { scene } from './engine.js?v=24';
+import { M } from './loader.js?v=24';
+import { EDIBLE_DEFS, _zeroM4, edibles } from './edibles.js?v=24';
+import { cars, simTime } from './traffic.js?v=24';
+import { walkers } from './walkers.js?v=24';
+import { animals } from './animals.js?v=24';
+import { EAT_C, EAT_P, HOLE_DMAX, applyHoleScale, groundYAt, holeGroundY, holeState, pitDepthFor } from './hole.js?v=24';
+import { sfxDrop, sfxGrowthCheck, sfxTopple } from './audio.js?v=24';
 
 export const HANG_DUR = { prop: 0.11, mid: 0.22, car: 0.28, house: 0.44, building: 0.55 };
 export const TIP_DUR = { prop: 0.26, mid: 0.36, car: 0.44, house: 0.68, building: 0.95 };
@@ -217,6 +217,7 @@ export function startSwallow(e, catchMode = false, vertical = false) {
   e.tipSinkT = 0; e.dropSinkT = 0; // v15.3: 沈降時計 (傾き時計とは分離)
   e.sinkCommit = false; e.sinkSounded = false; // v15.4: 沈降の確定と発音 (1落下につき1回)
   e.vertVisPrev = null; e.vertSettle = null; e.b2StallT = 0; e.dropSinkPrev = 0; e.waitT = 0; // v23: 後退判定・静置・停滞決着・wait 決着の初期化
+  e.carTip = false; e.carTipPhase = null; e.tipT = 0; e.tipAng = 0; e.vertStallT = 0; // v24: 車の縦倒し経路と drop 停滞決着の初期化
   e.phaseT = 0; // v16 (監査 F-中8): フェーズ時計の初期化漏れ (前回の落下の残値で contact/tip が途中から始まる経路があった)
   e.fallProf = FALL_PROFILE[fallClassOf(e)] || FALL_PROFILE.prop; // v16 (F-中8): クラスを落下開始時に確定し全経路で共有する (従来は縦落ち分岐でしか設定されず、帯2 の tipSinkAt が前回値/既定値を引いていた)
   e.tipSinkDur = 0; // v15.4: vertTip の沈降時計の長さ (確定時に決める)
@@ -749,6 +750,7 @@ export function freezeAsRest(e) {
   e.committed = false; e.held = false; e.holdT = 0; e.t = 0; e.b2StallT = 0;
   e.sinkCommit = false; e.sinkSounded = false; e.holeDist0 = 0;
   e.bldFall = false; e.bldPhase = null;
+  e.carTip = false; e.carTipPhase = null; // v24
   applyDepthFade(e, 1);
   e.baseQuat.copy(o.quaternion);
   e.pos.copy(o.position);
@@ -782,6 +784,143 @@ export function exitVertDrop(e) {
   e.unsupT = 0;
   e.sinkSounded = false;
   logSwallow(e, 'vert-rest', { sink: +e.vertSink.toFixed(2), total: +e.sinkTotal.toFixed(2) });
+}
+/* ---------- v24: 車専用の縁支点・縦倒し経路 (carTip) ----------
+ * ユーザーFB (2026-12-25): 「車の半分を穴にかけているなら、重心が
+ * 穴の方へ傾いて、縦に飲み込まれてほしい」。直立では切り抜き円に
+ * 収まらないが、倒し切れば収まる車は、この経路で落とす。
+ * 支点は穴側の支持端 (カット円の手前側の縁が車の中心線と交わる
+ * 点) に置き、支点回転で姿勢を解く (倒し込み経路と同じ形)。
+ * 支点より穴側の部分は開口へ沈み、地面側は地面に乗ったままに
+ * なる (地面拘束 hullLiftGround と両立)。倒れ切って土台ハルが
+ * カット円内に収まったら、その姿勢のまま縦沈降へ移る。
+ * 確定 = 入口条件 (重心が支えを越えた配置) を満たした開始時点。
+ * 音はその瞬間に1回だけ鳴らす。倒し切っても収まらない場合は
+ * 現在の姿勢のまま静止 (rest) へ落とし、直立復元はしない */
+export function startCarTip(e) {
+  startSwallow(e, false, false);
+  e.carTip = true;
+  e.carTipPhase = 'tip';
+  const D = holeState.displayD, hr = D / 2;
+  const [along, across, ux, uz] = extentsTowardHole(e);
+  e.tipAlong = along; e.tipAcross = across;
+  e.tiltAxis.set(uz, 0, -ux); // 穴方向へ倒れる向き (倒し込みと同符号)
+  // 支点: 中心から穴方向へ測ったカット円の手前側の縁。中心より
+  // 後ろ (負) にもなり得る (穴が中心を覆っている場合) が、極端な
+  // 位置では回転が破綻するためフットプリントの内側へ丸める
+  const dl = Math.hypot(holeState.pos.x - e.fromPos.x, holeState.pos.z - e.fromPos.z);
+  const pd = THREE.MathUtils.clamp(dl - hr * CUT_R, -along * 0.45, along * 0.45);
+  e.tipPivotDist = pd;
+  e.pivot.set(e.fromPos.x + ux * pd, e.fromY, e.fromPos.z + uz * pd);
+  e.pivotDist = Math.abs(pd);
+  e.tipT = 0; e.tipAng = 0;
+  e.tipDur = THREE.MathUtils.clamp(fallTotalOf(e) * (fallSplitOf(e).hang + fallSplitOf(e).tip), 0.4, 0.95);
+  e.tipSinkT = 0; e.tipSinkDur = 0.3; e.tipSinkNeed = 0; e.tipSinkCur = 0; e.tipSinkInit = false;
+  e.sinkCommit = true; // 確定は入口時点 (重心が支えを越えた配置)
+  sinkSoundTry(e); // 音はこの瞬間に1回だけ
+  logSwallow(e, 'cartip-start', { D: +D.toFixed(2), along: +along.toFixed(2), across: +across.toFixed(2), pd: +pd.toFixed(2) });
+}
+export function initCarTipSink(e) {
+  // 倒し切った姿勢の垂直寸法 + フェード分を沈降距離にする
+  const ang = e.tipAng || 0;
+  const vertExtent = (e.tipAlong || e.len || e.size) * Math.sin(ang) + (e.height || e.size) * Math.cos(ang);
+  const margin = SINK_MARGIN[e.kind] ?? 0.4;
+  e.tipSinkNeed = vertExtent + margin + Math.max(0, (e.fadeDepth || 2) + 0.35 - margin);
+  e.tipSinkDur = Math.max(0.3, fallTotalOf(e) * (fallSplitOf(e).drop + fallSplitOf(e).tip * 0.5));
+  e.tipSinkT = 0;
+  e.tipSinkInit = true;
+}
+export function poseCarTip(e, ang, sink) {
+  _tiltQ.setFromAxisAngle(e.tiltAxis, ang);
+  _q2.copy(_tiltQ).multiply(e.fromQuat);
+  _pv.copy(e.fromPos); _pv.y = e.fromY;
+  _pv.sub(e.pivot).applyQuaternion(_tiltQ).add(e.pivot);
+  _pv.y -= sink; // 沈降は回転の後に引く (回すと横滑りになるため)
+  // v22: 厳密な地面拘束。開口の外の部分は地面に乗ったままになる
+  const lift = hullLiftGround(e, _pv, _q2);
+  if (lift > 0.002) _pv.y += lift;
+  applyEdiblePose(e, _pv, _q2);
+  return lift;
+}
+export function carTipToRest(e) {
+  // 現在の描画姿勢を捕捉して静止 (rest) へ落とす。直立復元はしない
+  const o = edibleTransform(e);
+  if (!e.vertRestPos) { e.vertRestPos = new THREE.Vector3(); e.vertRestQuat = new THREE.Quaternion(); }
+  e.vertRestPos.copy(o.position);
+  e.vertRestQuat.copy(o.quaternion);
+  e.vertSettle = null;
+  e.carTipPhase = 'rest';
+}
+export function updateCarTip(e, dt) {
+  e.t += dt;
+  if (e.carTipPhase === 'rest') {
+    // 倒し切ったが穴が下に無く沈めない: 姿勢を保持して表面へ静置
+    // する。穴が戻って厳格条件 (土台ハルがカット円内) を満たせば
+    // 沈降へ進む。直立へは戻さない (縦落ち rest と同じ扱い)
+    if (baseInsideCut(e)) {
+      if (!e.tipSinkInit) initCarTipSink(e);
+      e.carTipPhase = 'sink';
+    } else {
+      if (e.vertRestPos) {
+        _pv.copy(e.vertRestPos);
+        _q2.copy(e.vertRestQuat);
+        const need = hullLiftGround(e, _pv, _q2);
+        if (e.vertSettle == null) e.vertSettle = 0;
+        const step = REST_LIFT_RATE * dt;
+        e.vertSettle += THREE.MathUtils.clamp(need - e.vertSettle, -step, step);
+        _pv.y += e.vertSettle;
+        e.__groundLiftDone = true; // 静置リフトは自分で担う (縦落ち rest と同じ)
+        applyEdiblePose(e, _pv, _q2);
+        e.__groundLiftDone = false;
+        fadeBySink(e, Math.max(0, (e.tipSinkCur || 0) - e.vertSettle));
+      }
+      return;
+    }
+  }
+  if (e.carTipPhase === 'tip') {
+    e.tipT = (e.tipT || 0) + dt;
+    const u = Math.min(1, e.tipT / Math.max(0.05, e.tipDur || 0.5));
+    const ang = (Math.PI / 2) * Math.pow(u, 1.6); // 支点を越えたら加速する倒れ込み (その場倒れと同じ型)
+    e.tipAng = ang;
+    const lift = poseCarTip(e, ang, 0);
+    // フェードは支点より穴側の沈み込み量で進める
+    const noseSink = Math.max(0, ((e.tipAlong || 0) * 0.5 - (e.tipPivotDist || 0)) * Math.sin(ang) - lift);
+    fadeBySink(e, noseSink);
+    if (u >= 1) {
+      if (baseInsideCut(e)) {
+        if (!e.tipSinkInit) initCarTipSink(e);
+        e.carTipPhase = 'sink';
+      } else {
+        // 倒し切ったが土台が開口に収まらない (穴が動いた等):
+        // 倒れた姿勢のまま静止へ落とす
+        carTipToRest(e);
+        logSwallow(e, 'cartip-rest', {});
+      }
+    }
+    return;
+  }
+  // sink: 倒し切った姿勢のまま縦に沈む。沈むためには穴が下に要る
+  // (沈降の穴支持ゲート。失えば姿勢を保持して rest へ落とす)
+  if (!holeSupports(e)) {
+    e.unsupT = (e.unsupT || 0) + dt;
+    if (e.unsupT > 0.2) { carTipToRest(e); logSwallow(e, 'cartip-rest', { sink: +(e.tipSinkCur || 0).toFixed(2) }); }
+    return;
+  }
+  e.unsupT = 0;
+  e.tipSinkT = (e.tipSinkT || 0) + dt;
+  const su = Math.min(1, e.tipSinkT / Math.max(0.05, e.tipSinkDur || 0.3));
+  const sink = (e.tipSinkNeed || 0) * Math.pow(su, 1.6);
+  e.tipSinkCur = sink;
+  const lift = poseCarTip(e, e.tipAng || Math.PI / 2, sink);
+  const visSink = Math.max(0, sink - lift);
+  fadeBySink(e, visSink);
+  if (lift > 0.02 && visSink < sink - 0.02) {
+    // v22 (縦落ち drop と同じ): 拘束で沈めなかった分は沈降時計から
+    // 差し引く。縁に乗ったまま時計だけ終わって消える事態を防ぐ
+    e.tipSinkCur = visSink;
+    e.tipSinkT = (e.tipSinkDur || 0.3) * Math.pow(THREE.MathUtils.clamp(visSink / Math.max(0.1, e.tipSinkNeed || 0), 0, 1), 1 / 1.6);
+  }
+  if (su >= 1 && visSink >= sink - 0.02) finishSwallow(e);
 }
 export function finishSwallow(e) {
   // v15.4: 確定した落下の音は完了時にも最終試行する (沈降中の
@@ -2106,9 +2245,69 @@ export function sinkCoveredStrict(e) {
 // v23: 確定条件の振り分け。静止物 (obj/inst) は厳格版を使い、
 // 沈めない配置では確定・発音しない。移動体 (走行車・歩行者・動物)
 // は鼻先/体から傾けて入る落下が前提のため従来条件のままにする
+// v24: 走行車 (type 'car') の例外を廃止する。車も静止物と同じ
+// 厳格条件 (土台ハルがカット円内に収まること) を確定=発音の必須
+// 条件にする。従来の例外では、穴より長い走行車が「中心が開口内に
+// 入った」だけで確定して音が鳴り、地面拘束に跳ね返されて沈めない
+// まま停滞した (実機FB)。歩行者・動物は従来条件のまま変えない
 export function commitCovered(e) {
-  if (e.type === 'obj' || e.type === 'inst') return sinkCoveredStrict(e);
+  if (e.type === 'obj' || e.type === 'inst' || e.type === 'car') return sinkCoveredStrict(e);
   return sinkCovered(e);
+}
+/* ---------- v24: 車の幾何条件 (入口の統一) ----------
+ * 実機FB (2026-12-25): 穴より長い車が、落ちる音と揺れを伴って
+ * 穴の上で停滞し続けた。原因は入口の条件の食い違い: 帯判定の
+ * 絶対条件は「fpL > 2D で帯3」だけだったため、実際に沈める条件
+ * (土台が切り抜き円 0.97D に収まること) を満たさない範囲
+ * (0.97D < fpL <= 2D) の車が帯1/帯2 に入って反応していた。
+ * v24 では車 (駐車・走行とも) の入口を幾何条件へ揃える:
+ *   - 直立のまま切り抜き円に収まる車 → 従来の帯判定どおり
+ *   - 収まらないが、穴側の縁を支点に長軸方向へ倒し切れば収まる
+ *     車 → 車専用の縦倒し経路 (carTip) へ
+ *   - どちらでも収まらない車 → 帯3 (音・揺れ・傾きの全て無反応) */
+// 直立のまま切り抜き円 (直径 0.97D) に収まるか。矩形フットプリント
+// が円に収まる条件は対角 <= 円の直径 (向きによらない)
+export function carFitsCutUpright(e, D) {
+  const cutD = CUT_R * (D ?? holeState.displayD);
+  return Math.hypot(e.fpW ?? e.size, e.fpL ?? e.len ?? e.size) <= cutD;
+}
+// 接地輪郭 (basePts) の穴方向・直交方向への射影幅 [along, across] と
+// 穴方向の単位ベクトル [ux, uz] を返す。basePts が無い場合は
+// fp の長辺/短辺と中心→穴の向きで近似する
+export function extentsTowardHole(e) {
+  const dx = holeState.pos.x - e.pos.x, dz = holeState.pos.z - e.pos.z;
+  const l = Math.hypot(dx, dz) || 1, ux = dx / l, uz = dz / l;
+  if (!e.basePts || !e.basePts.length) {
+    return [e.fpL ?? e.len ?? e.size, e.fpW ?? e.size, ux, uz];
+  }
+  const o = edibleTransform(e);
+  if (e.type === 'inst') o.updateMatrix(); else o.updateMatrixWorld(true);
+  let mnA = 1e9, mxA = -1e9, mnC = 1e9, mxC = -1e9;
+  for (const p of e.basePts) {
+    if (e.type === 'inst') _bpV.copy(p).applyMatrix4(o.matrix);
+    else _bpV.copy(p).applyMatrix4(o.matrixWorld);
+    const a = _bpV.x * ux + _bpV.z * uz;
+    const c = -_bpV.x * uz + _bpV.z * ux;
+    if (a < mnA) mnA = a; if (a > mxA) mxA = a;
+    if (c < mnC) mnC = c; if (c > mxC) mxC = c;
+  }
+  return [mxA - mnA, mxC - mnC, ux, uz];
+}
+// 穴側の縁を支点に倒し切った姿勢 (水平投影 = 直交幅 x 高さ) で
+// 切り抜き円に収まるか
+export function carFitsCutTipped(e, D) {
+  const [, across] = extentsTowardHole(e);
+  return Math.hypot(across, e.height || e.size) <= CUT_R * (D ?? holeState.displayD);
+}
+// 縦倒し経路の入口: 倒し切れば収まる幾何であること、重心 (中心)
+// の投影が開口 (0.86R) 内にあること、覆われ率が半分程度以上
+export function carTipReady(e, D) {
+  const d = D ?? holeState.displayD;
+  if (!carFitsCutTipped(e, d)) return false;
+  const jp = judgePos(e);
+  const dx = jp.x - holeState.pos.x, dz = jp.z - holeState.pos.z;
+  if (Math.hypot(dx, dz) > (d / 2) * RIM_IN) return false;
+  return coverageOf(e) >= 0.5;
 }
 // v15.4: 落下音は「沈降が確定した落下」にちょうど1回だけ紐付ける。
 // 発音できなかった場合 (復旧グレース・Context 未起動) は
@@ -2359,6 +2558,7 @@ export function poseVerticalContact(e, tilt, sink) {
 export function startVerticalDrop(e) {
   e.vertVel = e.fallProf ? e.fallProf.v0 : 1.0;
   e.vertVisPrev = null; // v23: 可視沈下の後退判定 (初回フレームは種まきのみ)
+  e.vertStallT = 0; // v24: drop 停滞決着のカウンタ
   e.dropStarted = true;
   // v16: 沈降の所要時間は FALL_TOTAL の drop 配分で決める (従来は自由
   // 落下物理で、物の高さ=沈下距離から時間が決まっていた)
@@ -2594,6 +2794,16 @@ export function updateSwallowVertical(e, dt) {
     const liftAll = liftTent + (e.restLift || 0);
     const visSink = Math.max(0, e.vertSink - liftAll);
     fadeBySink(e, visSink);
+    // v24 (保険): 支持はあるのに地面拘束で可視沈下が進まない停滞
+    // への決着 (B2 の停滞決着と同水準の 0.8 秒)。拘束で沈めない
+    // まま時計同期だけが続くと、確定した落下が傾いた姿勢のまま
+    // 無期限に swallowing へ残る (実機FB: 穴より長い車が確定して
+    // 音が鳴ったのに沈めず停滞した)。音は足さず、傾き残りの静止
+    // (rest) へ落とす。穴が戻って厳格条件を満たせば再開する
+    if (liftAll > 0.02 && visSink <= (e.vertVisPrev ?? visSink) + 0.0005) {
+      e.vertStallT = (e.vertStallT || 0) + dt;
+      if (e.vertStallT > 0.8) { e.vertStallT = 0; exitVertDrop(e); return; }
+    } else e.vertStallT = 0;
     if (liftAll > 0.02 && visSink < e.vertSink - 0.02) {
       // 支持はあるが拘束で沈めない (縁に乗っている): 時計だけを
       // 可視沈下へ同期する。このフレームの見た目 (リフト込みの
@@ -2669,6 +2879,18 @@ export function updateSwallow(dt) {
         else band = 3;
       } else if (fitL > D * 2.0) band = 3; // v15 (項目6): 移動体も同じ絶対条件を適用する
       else if (fitW <= D) band = 1; // 移動体は従来どおり size 判定 (帯1相当)
+      // v24: 車 (駐車・走行とも) の入口を幾何条件へ揃える。直立の
+      // まま切り抜き円 (0.97D) に収まらない車は、上の帯判定では
+      // 帯1/帯2 に入ってしまい、「確定して音は鳴るが物理的に沈め
+      // ない」範囲 (0.97D < fpL <= 2D) で揺れ・傾き・停滞が起きて
+      // いた (実機FB)。収まらない車は、縦倒し経路 (carTip) の
+      // 入口条件を満たす場合だけそちらへ入れ、それ以外は帯3
+      // (音・揺れ・傾きの全て無反応) にする
+      let carTipStarted = false;
+      if ((e.type === 'car' || e.kind === 'car') && !carFitsCutUpright(e, D)) {
+        if (!e.toppled && carTipReady(e, D)) { startCarTip(e); carTipStarted = true; }
+        else band = 3;
+      }
       // v17 (FB項目1/3): ポール類 (信号機・街灯・標識など fallClassOf
       // が pole になる静止物) は帯2の傾き (lean) 経路へ入れない。
       // 従来はアーム等の張り出しで fpW が開口を超えると帯2へ回り、
@@ -2683,7 +2905,8 @@ export function updateSwallow(dt) {
       // 帯2の倒れ処理まで巻き込むと、細い木などが倒れなくなる)
       const poleHandled = isStatic && !e.toppled && fallClassOf(e) === 'pole'
         && fitL <= D * 2.0 && dist <= hr * RIM_IN;
-      if (poleHandled) {
+      if (carTipStarted) { /* v24: この frame は車の縦倒し開始で処理済み */ }
+      else if (poleHandled) {
         if (e.wobbling) resetWobble(e);
         e.wobbleT = 0;
         startSwallow(e, false, true);
@@ -2788,6 +3011,7 @@ export function updateSwallow(dt) {
     }
     if (e.state !== 'swallowing') continue;
     if (e.bldFall) { updateBldFall(e, dt); continue; } // v20: 建物専用経路 (軽量物理)
+    if (e.carTip) { updateCarTip(e, dt); continue; } // v24: 車専用の縁支点・縦倒し
     if (e.vertical) { updateSwallowVertical(e, dt); continue; } // v13: 帯1の縦落ち
     e.t += dt;
     let dropFinished = false;
