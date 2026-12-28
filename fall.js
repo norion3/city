@@ -2,14 +2,14 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { scene } from './engine.js?v=29';
-import { M } from './loader.js?v=29';
-import { EDIBLE_DEFS, _zeroM4, edibles } from './edibles.js?v=29';
-import { cars, simTime } from './traffic.js?v=29';
-import { walkers } from './walkers.js?v=29';
-import { animals } from './animals.js?v=29';
-import { EAT_C, EAT_P, HOLE_DMAX, applyHoleScale, groundYAt, holeGroundY, holeState, pitDepthFor } from './hole.js?v=29';
-import { sfxDrop, sfxGrowthCheck, sfxTopple } from './audio.js?v=29';
+import { scene } from './engine.js?v=30';
+import { M } from './loader.js?v=30';
+import { EDIBLE_DEFS, _zeroM4, edibles } from './edibles.js?v=30';
+import { cars, simTime } from './traffic.js?v=30';
+import { walkers } from './walkers.js?v=30';
+import { animals } from './animals.js?v=30';
+import { EAT_C, EAT_P, HOLE_DMAX, applyHoleScale, groundYAt, holeGroundY, holeState, pitDepthFor } from './hole.js?v=30';
+import { sfxDrop, sfxGrowthCheck, sfxTopple } from './audio.js?v=30';
 
 export const HANG_DUR = { prop: 0.11, mid: 0.22, car: 0.28, house: 0.44, building: 0.55 };
 export const TIP_DUR = { prop: 0.26, mid: 0.36, car: 0.44, house: 0.68, building: 0.95 };
@@ -459,7 +459,7 @@ export function setupBldFall(e) {
   e.bldT = 0; e.bldSinkT = 0; e.bldSink = 0; e.bldAngle = 0;
   // v20 物理状態
   e.physAng = 0; e.physOmega = 0;
-  e.physSink = 0; e.physSinkVel = 0; e.physVisSink = 0;
+  e.physSink = 0; e.physSinkVel = 0; e.physVisSink = 0; e.physBrake = false; // v30: ブレーキラッチ
   e.physSlideX = 0; e.physSlideZ = 0;
   e.physGoneT = 0; // 支持を失ってからの時間 (静止確定の判定用)
   e.physDirX = 0; e.physDirZ = 0; // 倒れる方向 (単位ベクトル)
@@ -683,7 +683,11 @@ export function updateBldFall(e, dt) {
   /* --- 沈下 --- 支えを失った割合 (覆われ率) に応じて加速する。
    * 入れない大きさの間は進めない (橋渡し状態で静止する) */
   const canSink = fits || cov >= 0.8;
-  if (canSink && cov > 0.02) {
+  // v30: ブレーキラッチの解除判定 (前フレームの可視沈下で見る)。
+  // ラッチ中は下の加速を通さず、可視沈下が内部進行の 0.35m
+  // 以内へ追いついたフレームから再加速できるようにする
+  if (e.physBrake && e.physSink <= e.physVisSink + 0.35) e.physBrake = false;
+  if (canSink && cov > 0.02 && !e.physBrake) {
     // v21: 沈下速度の上限を姿勢の垂直寸法に連動させる (高い建物
     // ほど沈む距離が長く、一律 14 m/s では所要時間が延びすぎた。
     // 最高層でも総所要が 3 秒に収まるよう係数を決めた)
@@ -702,6 +706,11 @@ export function updateBldFall(e, dt) {
   else vertExt = (e.height || 8) * Math.cos(e.physAng) + (e.physExtU || e.fpL || e.size) * Math.sin(e.physAng);
   e.vertH = vertExt;
   e.sinkTotal = vertExt + margin + fadeExtra;
+  // v30: 内部進行は完落必要量 (sinkTotal) で頭打ちにする。v29 の
+  // ブレーキ漏れで physSink が sinkTotal を大きく超えて残る
+  // ことがあり (indL 実測で 21.4m vs 必要量 18.7m)、追いつき
+  // 判定も完落判定も狂わせていた
+  if (e.physSink > e.sinkTotal) e.physSink = e.sinkTotal;
   poseBldPhys(e);
   /* v29: 内部進行 (physSink) は絶対に巻き戻さない。旧実装は
    * 「可視沈下 + 0.35m」を超えた分を毎フレーム切り捨てていた
@@ -711,8 +720,12 @@ export function updateBldFall(e, dt) {
    * 0.35m 以上先行している間は積分だけを止める (ブレーキ)。
    * 進行は保持され、穴が戻れば可視沈下が追いついて続きから
    * 沈む。穴が離れている間の見た目 (地表への静置) は
-   * poseBldPhys の地面拘束が担い、穴のない地面へ沈むことはない */
-  if (e.physSink > e.physVisSink + 0.35) e.physSinkVel = 0;
+   * poseBldPhys の地面拘束が担い、穴のない地面へ沈むことはない
+   * v30: ブレーキはラッチ化した。v29 の実装は「速度を 0 にする」
+   * だけで、翌フレームには再加速して積分が進み、ブレーキが
+   * 再び掛かるまでの 1 フレーム分 (実測 約0.05m/フレーム) が
+   * 毎フレーム漏れていた。ラッチ中は加速自体を通さない */
+  if (e.physSink > e.physVisSink + 0.35) { e.physSinkVel = 0; e.physBrake = true; }
   e.bldSink = e.physVisSink;
   // v29: スライドの書き戻し。スライド量を論理位置 e.pos へ同期
   // する。旧実装は physBasePos が再開始のたびに e.pos から作り
@@ -722,7 +735,11 @@ export function updateBldFall(e, dt) {
   e.pos.z = e.physBasePos.z + e.physSlideZ;
   fadeBySink(e, e.physVisSink);
   // v16 の全経路共通規則: 発音は沈下が実際に進むフレームで1回だけ
-  if (e.physVisSink > 0.03) { e.sinkCommit = true; sinkSoundTry(e); }
+  // v30: 建物の発火条件は可視沈下 > 0.15m に上げる。旧 0.03m では
+  // 縁に掛かって数cmだけ沈んだ状態 (デッドロック時の 0.07m 等)
+  // でも地鳴りがフルで鳴り、「このぐらいの建物に今の音は大袈裟」
+  // の一因になっていた (実機FB 2026-12-29)
+  if (e.physVisSink > 0.15) { e.sinkCommit = true; sinkSoundTry(e); }
   /* --- 決着判定 --- */
   if (e.physVisSink >= e.sinkTotal) { finishSwallow(e); return; }
   const gone = !supported && cov <= 0.001;
@@ -1584,6 +1601,39 @@ export function hullLift(e, pos, quat, bandOnly = false, win = PEN_WINDOW) {
   return bandOnly ? bandPen : lift;
 }
 
+/* ---------- v30: 地面拘束の使用点 (物差しの統一) ----------
+ * 建物 (building/house) の地面拘束は、開始ゲート (bldCanComplete)
+ * と同じ土台輪郭 (basePts) のうち、地表に接地している点だけを
+ * 使う。全頂点ハルは庇・看板などの張り出しを含み (indL では
+ * 土台輪郭より片側約1.9m 外側まで点がある)、ゲートの物差し
+ * (フットプリント対角) と食い違うため、ゲート通過帯
+ * (indL で D≈13.3〜15m) でも可視沈下が 0.07m に張り付いて
+ * 完落しないデッドロックがあった (実機FB 2026-12-29)。
+ * 輪郭の高所の点は地面拘束に使わない: 地表の土台輪郭が穴に
+ * 収まっている間、その上にある構造物は穴の内側を通過する
+ * (本家 Hole.io のクリップと同水準。地表の土台が地面を透ける
+ * ことはない)。接地点が 3 点未満しかないモデル (宙に浮いた
+ * 土台等) では輪郭全体へフォールバックする。
+ * 歩行者・動物は従来どおり basePts 全点 (接地表現として設計
+ * された点列) を使う */
+const BLD_BASE_MAXH = 0.35; // 静止めり込み換算でこの値以上の輪郭点を接地とみなす (負側 = 地表からの浮き)
+export function groundPtsOf(e) {
+  if (!e.basePts || !e.basePts.length) return null;
+  if (e.type === 'walker' || e.type === 'animal') return [e.basePts, e.baseRestPen];
+  if (e.kind !== 'building' && e.kind !== 'house') return null;
+  if (e.__bldGPtsSrc !== e.basePts) {
+    const pts = [], rest = [];
+    for (let i = 0; i < e.basePts.length; i++) {
+      const rp = e.baseRestPen ? e.baseRestPen[i] : 0;
+      if (rp >= -BLD_BASE_MAXH) { pts.push(e.basePts[i]); rest.push(rp); }
+    }
+    if (pts.length >= 3) { e.__bldGPts = pts; e.__bldGRest = rest; }
+    else { e.__bldGPts = e.basePts; e.__bldGRest = e.baseRestPen; }
+    e.__bldGPtsSrc = e.basePts;
+  }
+  return [e.__bldGPts, e.__bldGRest];
+}
+
 /* ---------- v22: 厳密な地面拘束 (落下姿勢専用) ----------
  * 実機FB (2026-12-24, v21): 吸い込まれる物が穴の開口だけでなく地面も
  * すり抜けて落ちて見える (例: 縁に掛かった車の外側が地面へ沈む)。
@@ -1617,10 +1667,12 @@ export function hullLiftGround(e, pos, quat, uncapped = false) {
   // 横移動で出てくる (浅い層を経由しない) ため、通常の上限では
   // リフトが一切効かず、穴のない地面へ沈み続ける実測があった。
   // 建物は数が少なく大きいため、上限なしで全点を解く
-  const useBase = (e.type === 'walker' || e.type === 'animal') && e.basePts && e.basePts.length;
-  const pts = useBase ? e.basePts : collectHullPts(e);
+  // v30: 使用点は groundPtsOf に一本化 (歩行者・動物 = basePts、
+  // 建物 = 土台輪郭の接地点のみ、その他 = 全頂点ハル)
+  const gp = groundPtsOf(e);
+  const pts = gp ? gp[0] : collectHullPts(e);
   if (!pts.length) return 0;
-  const restArr = useBase ? e.baseRestPen : e.hullRest;
+  const restArr = gp ? gp[1] : e.hullRest;
   const s = edibleTransform(e).scale.x;
   const R = holeState.displayD / 2, cutR = R * CUT_R;
   const ri = R * RIM_IN, ro = R * RIM_OUT;
@@ -1732,10 +1784,13 @@ window.__groundPen = () => edibles
     const o = edibleTransform(e);
     if (e.type === 'inst') o.updateMatrix(); else o.updateMatrixWorld(true);
     // 歩行者・動物は hullLiftGround と同じく basePts 基準で測る
-    // (bind ポーズ頂点は見た目の表面ではないため)
-    const useBase = (e.type === 'walker' || e.type === 'animal') && e.basePts && e.basePts.length;
-    const pts = useBase ? e.basePts : collectHullPts(e);
-    const restArr = useBase ? e.baseRestPen : e.hullRest;
+    // (bind ポーズ頂点は見た目の表面ではないため)。v30: 建物も
+    // 同じく土台輪郭の接地点基準 (groundPtsOf) で測る — 拘束が
+    // 解いている点そのものを測るため、張り出し部の通過は
+    // めり込みとして数えない
+    const gp = groundPtsOf(e);
+    const pts = gp ? gp[0] : collectHullPts(e);
+    const restArr = gp ? gp[1] : e.hullRest;
     const s = o.scale.x;
     const R = holeState.displayD / 2, cutR = R * CUT_R, ri = R * RIM_IN, ro = R * RIM_OUT;
     const hx = holeState.pos.x, hz = holeState.pos.z;

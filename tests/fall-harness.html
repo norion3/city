@@ -2768,6 +2768,187 @@ function findIsolatedCrate() {
   }
 }
 
+// ============================================================
+// v30 追加シナリオ (S72〜S75): 地面拘束の物差し統一 (ゲートと同じ
+// 土台輪郭の接地点で解く) / ブレーキラッチと内部進行の上限 /
+// 建物音の発火条件 (可視沈下 > 0.15m) とサイズ連動 (4段階補間)
+// の回帰固定 (実機FB 2026-12-29: 「建物の落ち方まだだめ (工業
+// 地帯の建物が落ちない)」「このぐらいの建物はまだ小さいから
+// 今の音は大袈裟」)
+// ============================================================
+{
+  const fpNear9 = (key, x, z) => {
+    const list = (G().__fallProbe() || []).filter(p => p.key === key);
+    let best = null, bd = 1e18;
+    for (const p of list) { const d = (p.x - x) ** 2 + (p.z - z) ** 2; if (d < bd) { bd = d; best = p; } }
+    return bd <= 81 ? best : null;
+  };
+  const gpNear9 = (key, x, z) => {
+    const list = (G().__groundPen() || []).filter(p => p.key === key);
+    let best = null, bd = 1e18;
+    for (const p of list) { const d = (p.x - x) ** 2 + (p.z - z) ** 2; if (d < bd) { bd = d; best = p; } }
+    return bd <= 81 ? best : null;
+  };
+  const pickB = (pred, label) => {
+    for (const e of edibles()) {
+      if (e.kind !== 'building') continue;
+      const f = fpOf(e.key, e.x, e.z);
+      if (!f) continue;
+      const cand = { ...e, fpW: f.fpW, fpL: f.fpL, diag: Math.hypot(f.fpW, f.fpL) };
+      if (pred(cand)) return cand;
+    }
+    throw new Error('building not found: ' + label);
+  };
+  // 対象を真下保持で落とし、完落時刻・土台めり込み最大・内部進行の
+  // sinkTotal 超過最大を集める
+  const runBld = (tg, D, maxSec = 10) => {
+    reset();
+    G().__setHoleDiameter(D); G().__setHolePos(tg.x, tg.z);
+    let t = 0, goneAt = null, maxPen = 0, maxOver = 0;
+    while (t < maxSec) {
+      G().__stepSim(1 / 30); t += 1 / 30;
+      const gp = gpNear9(tg.key, tg.x, tg.z);
+      if (gp) maxPen = Math.max(maxPen, gp.penGround);
+      const fp = fpNear9(tg.key, tg.x, tg.z);
+      if (fp && fp.sinkTotal > 0) maxOver = Math.max(maxOver, fp.physSink - fp.sinkTotal);
+      const st = stateNear(tg.key, tg.x, tg.z);
+      if (st && st.state === 'gone') { goneAt = +t.toFixed(2); break; }
+    }
+    return { goneAt, maxPen, maxOver };
+  };
+
+  // ---- S72: indL が旧デッドロック帯 (D=13.3/14) でも完落する ----
+  {
+    let ok = false, detail = '';
+    try {
+      const tg = pickB(e => e.key === 'indL', 'S72');
+      const parts = [];
+      let allOk = true;
+      for (const D of [14, 13.3, 15]) {
+        const r = runBld(tg, D, 8);
+        const caseOk = r.goneAt !== null && r.maxPen <= 0.02 && r.maxOver <= 0.01;
+        allOk = allOk && caseOk;
+        parts.push(`D=${D}: 完落=${r.goneAt !== null ? r.goneAt + 's' : 'なし'} 土台めり込み最大=${r.maxPen.toFixed(3)}m 内部進行の超過=${r.maxOver.toFixed(3)}m`);
+      }
+      // ゲート未満 (D=12.5 < 対角/0.97≈13.27) では完全無反応のまま
+      reset();
+      G().__setHoleDiameter(12.5); G().__setHolePos(tg.x, tg.z);
+      for (let t = 0; t < 3; t += 1 / 30) G().__stepSim(1 / 30);
+      const st = stateNear(tg.key, tg.x, tg.z);
+      const unreactive = !!st && st.state === 'idle' && !fpNear9(tg.key, tg.x, tg.z);
+      ok = allOk && unreactive;
+      detail = `建物[indL 対角=${tg.diag.toFixed(2)}m 高さ=${tg.height.toFixed(1)}m] ${parts.join(' / ')} / D=12.5 無反応=${unreactive}`;
+    } catch (err) { detail = '例外: ' + err.message; }
+    record('S72', 'v30: indL は旧デッドロック帯 (D=13.3〜15) で完落し、土台は地面にめり込まず、内部進行は必要量を超えない', ok ? 'PASS' : 'FAIL', detail);
+  }
+
+  // ---- S73: indL 級の他モデルでも土台が地面にめり込まない ----
+  {
+    let ok = false, detail = '';
+    try {
+      const keys = [];
+      for (const e of edibles()) {
+        if (e.kind !== 'building' || e.key === 'indL') continue;
+        const f = fpOf(e.key, e.x, e.z);
+        if (!f) continue;
+        const diag = Math.hypot(f.fpW, f.fpL);
+        if (diag >= 11 && diag <= 16 && e.height >= 5 && e.height <= 15 && !keys.find(k => k.key === e.key))
+          keys.push({ ...e, fpW: f.fpW, fpL: f.fpL, diag });
+        if (keys.length >= 3) break;
+      }
+      if (keys.length < 3) throw new Error('indL 級モデルが3件未満: ' + keys.length);
+      const parts = [];
+      let allOk = true;
+      for (const tg of keys) {
+        const D = +(tg.diag / 0.97 + 0.7).toFixed(2);
+        const r = runBld(tg, D, 8);
+        const caseOk = r.goneAt !== null && r.maxPen <= 0.02;
+        allOk = allOk && caseOk;
+        parts.push(`${tg.key} (対角${tg.diag.toFixed(1)} D=${D}): 完落=${r.goneAt !== null ? r.goneAt + 's' : 'なし'} めり込み=${r.maxPen.toFixed(3)}m`);
+      }
+      ok = allOk;
+      detail = parts.join(' / ');
+    } catch (err) { detail = '例外: ' + err.message; }
+    record('S73', 'v30: indL 級の他モデル (対角11〜16m) も土台が地面にめり込まず完落する', ok ? 'PASS' : 'FAIL', detail);
+  }
+
+  // ---- S74: 建物音は可視沈下 0.15m を超えるまで鳴らない ----
+  {
+    let ok = false, detail = '';
+    try {
+      const W = G();
+      const zone = W.document.getElementById('joy-zone');
+      zone.dispatchEvent(new W.PointerEvent('pointerdown', { bubbles: true, pointerId: 1, clientX: 100, clientY: 100 }));
+      await sleep(400);
+      const tg = pickB(e => e.key === 'indL', 'S74');
+      reset();
+      G().__setHoleDiameter(14);
+      let t = 0, firstSoundVis = null, gone = false, visBand = 0;
+      while (t < 20) {
+        const off = Math.max(0, 9 - 0.8 * t); // 穴を 0.8m/s で寄せる
+        G().__setHolePos(tg.x + off, tg.z);
+        G().__stepSim(1 / 60); t += 1 / 60;
+        const fp = fpNear9(tg.key, tg.x, tg.z);
+        if (fp) {
+          if (fp.physVisSink > 0.02 && fp.physVisSink <= 0.15) visBand = Math.max(visBand, fp.physVisSink);
+          if (firstSoundVis === null && fp.sinkSounded) firstSoundVis = fp.physVisSink;
+        }
+        const st = stateNear(tg.key, tg.x, tg.z);
+        if (st && st.state === 'gone') { gone = true; break; }
+      }
+      ok = gone && firstSoundVis !== null && firstSoundVis > 0.15;
+      detail = `建物[indL D=14 ゆっくり寄せ] 0.02〜0.15m帯の最大可視沈下=${visBand.toFixed(3)}m 初回発音時の可視沈下=${firstSoundVis !== null ? firstSoundVis.toFixed(3) + 'm' : 'なし'} 完落=${gone}`;
+    } catch (err) { detail = '例外: ' + err.message; }
+    record('S74', 'v30: 建物音は可視沈下が 0.15m を超えるまで鳴らない (数cmの沈下では無音)', ok ? 'PASS' : 'FAIL', detail);
+  }
+
+  // ---- S75: 建物音のサイズ連動 (段階と実効パラメータ) ----
+  {
+    let ok = false, detail = '';
+    try {
+      const W = G();
+      // 穴の置き位置は原点でなく土台輪郭の重心にする (indO のように
+      // 原点がフットプリントの隅にあるモデルでは、原点置きだと
+      // 輪郭がカット円に収まらず沈下自体が始まらないため)
+      const centroidOf = key => {
+        const dbg = W.__basePtsDebug(key);
+        if (!dbg || !dbg.pts || !dbg.pts.length) return null;
+        let cx = 0, cz = 0;
+        for (const p of dbg.pts) { cx += p[0]; cz += p[2]; }
+        return { x: cx / dbg.pts.length, z: cz / dbg.pts.length };
+      };
+      const tierOf = (tg, D) => {
+        const c = centroidOf(tg.key) || tg;
+        reset();
+        G().__setHoleDiameter(D); G().__setHolePos(c.x, c.z);
+        let t = 0;
+        while (t < 10) {
+          G().__stepSim(1 / 30); t += 1 / 30;
+          const bt = W.__sfxDebug().bldTier;
+          if (bt && bt.key === tg.key) return bt;
+          const st = stateNear(tg.key, tg.x, tg.z);
+          if (st && st.state === 'gone') break;
+        }
+        const bt = W.__sfxDebug().bldTier;
+        return bt && bt.key === tg.key ? bt : null;
+      };
+      const indL = pickB(e => e.key === 'indL', 'S75 indL');
+      const small = pickB(e => e.diag < 7 && e.height < 8, 'S75 small');
+      const mega = pickB(e => e.key === 'megaTorre', 'S75 mega');
+      const tInd = tierOf(indL, 14);
+      const tSmall = tierOf(small, +(small.diag / 0.97 + 1).toFixed(2));
+      const tMega = tierOf(mega, 34);
+      const okInd = !!tInd && tInd.t >= 0.6 && tInd.t <= 1.1 && tInd.rVol >= 0.11 && tInd.rVol <= 0.135 && tInd.fBody >= 170 && tInd.fBody <= 200;
+      const okSmall = !!tSmall && tSmall.rVol <= 0.10 && tSmall.suckVol <= 0.255;
+      const okMega = !!tMega && tMega.rVol >= 0.195 && tMega.rLen >= 4.5;
+      ok = okInd && okSmall && okMega;
+      const fmt = bt => bt ? `t=${bt.t} 地鳴り=${bt.rVol} (上限${bt.rLen}s) 吸込=${bt.suckVol}/${bt.fBody}Hz` : '発音なし';
+      detail = `indL: ${fmt(tInd)} / 小型[${small.key} 対角${small.diag.toFixed(1)}]: ${fmt(tSmall)} / megaTorre: ${fmt(tMega)}`;
+    } catch (err) { detail = '例外: ' + err.message; }
+    record('S75', 'v30: 建物音はサイズ連動 (indL は段階2級、小型は地鳴り≤0.10、超高層は従来級 0.20)', ok ? 'PASS' : 'FAIL', detail);
+  }
+}
+
 const fails = results.filter(r => r.status === 'FAIL').length;
 log(`\n=== 完了: PASS=${results.filter(r => r.status === 'PASS').length} FAIL=${fails} SKIP=${results.filter(r => r.status === 'SKIP').length} ===`,
   fails ? 'fail' : 'pass');

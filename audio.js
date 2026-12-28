@@ -2,9 +2,9 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { M } from './loader.js?v=29';
-import { holeState } from './hole.js?v=29';
-import { fallClassOf, fallTotalOf } from './fall.js?v=29';
+import { M } from './loader.js?v=30';
+import { holeState } from './hole.js?v=30';
+import { fallClassOf, fallTotalOf } from './fall.js?v=30';
 
 export let AC = null, sfxMaster = null, sfxNoiseBuf = null;
 export let sfxMuted = false; // v12: 音量ボタンで切り替えるミュート状態
@@ -208,6 +208,7 @@ window.__sfxDebug = () => ({
   recovery: { flag: needsAudioRecovery, hardInits: sfxHardInits, pending: pendingTouchendUnlock, confirms: sfxConfirmPlayed },
   suck: { played: sfxSuckPlayed, lastKind: sfxSuckLastKind, lastDur: sfxSuckLastDur, lastAtt: sfxSuckLastAtt },
   layers: { metal: sfxMetalPlayed, voice: sfxVoicePlayed, rumble: sfxRumblePlayed, rumblesActive: sfxActiveRumbles }, // v18: 素材別レイヤーの発音数
+  bldTier: sfxBldLastTier, // v30: 直近の建物音のサイズ段階と実効パラメータ
   samples: { loaded: Object.keys(voiceBuffers).length, played: sfxSamplePlayed, lastName: sfxSampleLastName, suppressed: sfxVoiceSuppressed, activeVoices: sfxVoiceActive }, // v25: 実音声サンプル / v29: 間引きの実施数と同時発音数
 });
 // v14 (項目3): 音の作り直し。v12 の Kenney drop ポップ (重心
@@ -544,6 +545,44 @@ export function sfxRumble(dur, vol) {
   sfxRumblePlayed++;
   setTimeout(() => { sfxActiveRumbles = Math.max(0, sfxActiveRumbles - 1); }, D * 1000 + 80);
 }
+/* ---------- v30: 建物音のサイズ連動 (4段階・線形補間) ----------
+ * 実機FB (2026-12-29): 「このぐらいの建物 (高さ約9m の工場) は
+ * まだ小さいから今の音は大袈裟。もっと高いビルが落ちるなら
+ * あってるけど」。旧実装は建物音が kind 一律 (地鳴り vol 0.20
+ * 固定・長さは落下総時間まかせ) で、小屋から工場まで同じ重さに
+ * 聞こえた。フットプリント対角と高さから段階 t (0〜3) を決め、
+ * 段階間は線形補間する:
+ *   段階1 (t=0): 対角<7m または高さ<5m — 地鳴り 0.08・〜1.2s、吸い込み vol 0.24・基音 220Hz
+ *   段階2 (t=1): 対角7〜14m・高さ5〜12m — 地鳴り 0.13・〜1.4s、吸い込み 0.27・180Hz
+ *   段階3 (t=2): 対角14〜22m または高さ12〜30m — 地鳴り 0.17・〜2.4s、吸い込みは従来 building 級
+ *   段階4 (t=3): 高さ>30m — 地鳴り 0.20・最大5.2s (従来の地鳴り級はここで初めて使う)
+ * 対角だけでは段階4へ届かず (t は最大2)、段階4は高さでのみ入る。
+ * 地鳴りの長さは落下総時間への上限として効く (音だけ長引かない) */
+const BLD_SND_TIERS = [
+  { vol: 0.24, bodyMix: 0.65, whooshMix: 0.48, fBody: 220, fHi: 1400, fLo: 300, rVol: 0.08, rLen: 1.2 },
+  { vol: 0.27, bodyMix: 0.80, whooshMix: 0.43, fBody: 180, fHi: 1100, fLo: 260, rVol: 0.13, rLen: 1.4 },
+  { vol: 0.31, bodyMix: 0.95, whooshMix: 0.38, fBody: 145, fHi: 820, fLo: 200, rVol: 0.17, rLen: 2.4 },
+  { vol: 0.31, bodyMix: 0.95, whooshMix: 0.38, fBody: 145, fHi: 820, fLo: 200, rVol: 0.20, rLen: 5.2 },
+];
+export let sfxBldLastTier = null; // v30: 検証用 (直近の建物音の段階と実効パラメータ)
+export function bldSoundParams(e) {
+  const diag = (e.fpEx > 0 && e.fpEz > 0) ? Math.hypot(e.fpEx, e.fpEz) : 0;
+  const h = e.height || 0;
+  const td = diag <= 7 ? 0 : diag <= 14 ? (diag - 7) / 7 : diag <= 22 ? 1 + (diag - 14) / 8 : 2;
+  const th = h <= 5 ? 0 : h <= 12 ? (h - 5) / 7 : h <= 30 ? 1 + (h - 12) / 18 : h <= 60 ? 2 + (h - 30) / 30 : 3;
+  const t = Math.max(td, th);
+  const i = Math.min(2, Math.floor(t)), f = t - i;
+  const A = BLD_SND_TIERS[i], B = BLD_SND_TIERS[i + 1];
+  const L = (a, b) => a + (b - a) * f;
+  return {
+    t: +t.toFixed(2),
+    suck: {
+      vol: L(A.vol, B.vol), bodyMix: L(A.bodyMix, B.bodyMix), whooshMix: L(A.whooshMix, B.whooshMix),
+      fBody: L(A.fBody, B.fBody), fHi: L(A.fHi, B.fHi), fLo: L(A.fLo, B.fLo),
+    },
+    rVol: L(A.rVol, B.rVol), rLen: L(A.rLen, B.rLen),
+  };
+}
 // v15.4: 戻り値 = 実際に発音できたか。呼び出し側が成否を知ることで、
 // 取りこぼした音を沈降中に再試行できる
 export function sfxDrop(e) {
@@ -564,7 +603,11 @@ export function sfxDrop(e) {
     sfxLastDropT = sfxNow(); sfxActiveDrops++;
     // v16 (監査 D-中3): 歩行者・動物の edible kind は 'prop' のため、
     // 従来は walker/animal 専用パラメータに届かなかった。type で引く
-    const P = SUCK_PARAM[e.type === 'walker' ? 'walker' : e.type === 'animal' ? 'animal' : e.kind] || SUCK_PARAM.mid;
+    // v30: 建物・家はサイズ連動の段階パラメータ (bldSoundParams) を使う
+    const isBld = e.kind === 'building' || e.kind === 'house';
+    const bldSnd = isBld ? bldSoundParams(e) : null;
+    const P = bldSnd ? bldSnd.suck
+      : SUCK_PARAM[e.type === 'walker' ? 'walker' : e.type === 'animal' ? 'animal' : e.kind] || SUCK_PARAM.mid;
     // v16 (監査 A-中3): 音の長さも FALL_TOTAL (クラス別総時間) から
     // 決める。旧実装は経路ごとに別式 (縦落ちは自由落下式、B2 は
     // dropDur) で、見えている沈降時間と音の長さが食い違っていた
@@ -577,8 +620,15 @@ export function sfxDrop(e) {
     // 吸い込み音と同じ「確定した落下に1回」を維持する)
     if (e.type === 'walker') { if (!sfxSampleVoice(e, att)) sfxVoice(att); } // v25: 実音声を優先し、未デコード時は合成音へフォールバック
     else if (e.type === 'animal') sfxSampleAnimal(e, att); // v25: 種類ごとの実録の鳴き声
-    else if (e.kind === 'building' || e.kind === 'house')
-      sfxRumble(THREE.MathUtils.clamp(fallTotalOf(e), 1.2, 5.2), e.kind === 'building' ? 0.20 : 0.15);
+    else if (isBld) {
+      // v30: 地鳴りもサイズ連動 (音量は段階値、長さは段階の上限で頭打ち)
+      sfxBldLastTier = {
+        key: e.key, t: bldSnd.t,
+        rVol: +bldSnd.rVol.toFixed(3), rLen: +bldSnd.rLen.toFixed(2),
+        suckVol: +bldSnd.suck.vol.toFixed(3), fBody: Math.round(bldSnd.suck.fBody),
+      };
+      sfxRumble(Math.min(THREE.MathUtils.clamp(fallTotalOf(e), 1.2, 5.2), bldSnd.rLen), bldSnd.rVol);
+    }
     else if (sfxIsMetal(e)) sfxMetalBurst(att);
     setTimeout(() => { sfxActiveDrops = Math.max(0, sfxActiveDrops - 1); }, D * 1000 + 60);
     return true;
