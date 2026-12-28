@@ -2,12 +2,12 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { TILE, hash2 } from './config.js?v=24';
-import { patchGroundMaterial, renderer, scene } from './engine.js?v=24';
-import { M, loadModel, place, setLoadProgress } from './loader.js?v=24';
-import { defEdibles, flushInstanced, placeI } from './edibles.js?v=24';
-import { BLOCKS, DT_CENTER, ROAD_XS, ROAD_ZS, TILE_MAX, TILE_MIN, ZONES, blockOf, isRoadT, prepareRoofVariants, roadDir } from './town-data.js?v=24';
-import { initTraffic } from './traffic.js?v=24';
+import { TILE, hash2 } from './config.js?v=25';
+import { patchGroundMaterial, renderer, scene } from './engine.js?v=25';
+import { M, loadModel, place, setLoadProgress } from './loader.js?v=25';
+import { defEdibles, flushInstanced, placeI } from './edibles.js?v=25';
+import { BLOCKS, DT_CENTER, ROAD_XS, ROAD_ZS, TILE_MAX, TILE_MIN, ZONES, blockOf, isRoadT, prepareRoofVariants, roadDir } from './town-data.js?v=25';
+import { initTraffic } from './traffic.js?v=25';
 
 export async function buildCity() {
   const paths = {
@@ -188,6 +188,12 @@ export async function buildCity() {
   // 家・建物など面の大きい建築は従来どおり対象外 (にじみ回避)
   {
     const SMOOTH_TEX_KEYS = new Set(['bicycle', 'moped', 'cat', 'streetTree', 'treeL', 'treeS', 'fence', 'cafeTables', 'postBox', 'noodleCart']);
+    // v25: パレット樹木3種 (treeS/treeL/streetTree) は、パレット
+    // テクスチャ + ミップマップ線形補間で隣の色セル同士が平均化され、
+    // 樹冠の小さい面で色が明滅する (実機FB)。この3種だけ minFilter を
+    // Linear (ミップ無効) にして色のにじみ自体を断つ。magFilter の
+    // 線形化は残すため、拡大時のテクセル点滅は戻らない
+    const NO_MIP_TEX_KEYS = new Set(['treeS', 'treeL', 'streetTree']);
     const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
     for (const k of SMOOTH_TEX_KEYS) {
       if (!M[k]) continue;
@@ -198,7 +204,7 @@ export async function buildCity() {
           if (m && m.map && !seen.has(m.map)) {
             seen.add(m.map);
             m.map.magFilter = THREE.LinearFilter;
-            m.map.minFilter = THREE.LinearMipmapLinearFilter;
+            m.map.minFilter = NO_MIP_TEX_KEYS.has(k) ? THREE.LinearFilter : THREE.LinearMipmapLinearFilter;
             m.map.anisotropy = maxAniso;
             m.map.needsUpdate = true;
           }
@@ -232,7 +238,11 @@ export async function buildCity() {
       'kkSedan', 'kkTaxi', 'kkPolice', 'kkWagon', 'kkHatch',
       'kkLight', 'kkHydrant', 'kkDumpster', 'kkBench', 'kkBush', 'kkBoxA', 'kkBoxB', 'kkTrashA', 'kkTrashB',
       'shHouse3', 'shHouse4', 'shHouse5', 'shMarket', 'shTemple', 'shCenter', 'shWatch',
-      'shWall', 'shWallGate', 'shWallPost', 'hjHouseS', 'hjHouseT'];
+      'shWall', 'shWallGate', 'shWallPost', 'hjHouseS', 'hjHouseT',
+      // v25: 自転車・原付はモデルの原点が車輪下端より上にある
+      // (bicycle min.y=-0.024 / moped min.y=-0.033) ため常時めり込んで
+      // いた。同じ接地補正の対象に加える
+      'bicycle', 'moped'];
     for (const k of groundKeys) {
       const t = M[k];
       if (!t) continue;
