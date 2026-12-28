@@ -2,14 +2,14 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { scene } from './engine.js?v=25';
-import { M } from './loader.js?v=25';
-import { EDIBLE_DEFS, _zeroM4, edibles } from './edibles.js?v=25';
-import { cars, simTime } from './traffic.js?v=25';
-import { walkers } from './walkers.js?v=25';
-import { animals } from './animals.js?v=25';
-import { EAT_C, EAT_P, HOLE_DMAX, applyHoleScale, groundYAt, holeGroundY, holeState, pitDepthFor } from './hole.js?v=25';
-import { sfxDrop, sfxGrowthCheck, sfxTopple } from './audio.js?v=25';
+import { scene } from './engine.js?v=26';
+import { M } from './loader.js?v=26';
+import { EDIBLE_DEFS, _zeroM4, edibles } from './edibles.js?v=26';
+import { cars, simTime } from './traffic.js?v=26';
+import { walkers } from './walkers.js?v=26';
+import { animals } from './animals.js?v=26';
+import { EAT_C, EAT_P, HOLE_DMAX, applyHoleScale, groundYAt, holeGroundY, holeState, pitDepthFor } from './hole.js?v=26';
+import { sfxDrop, sfxGrowthCheck, sfxTopple } from './audio.js?v=26';
 
 export const HANG_DUR = { prop: 0.11, mid: 0.22, car: 0.28, house: 0.44, building: 0.55 };
 export const TIP_DUR = { prop: 0.26, mid: 0.36, car: 0.44, house: 0.68, building: 0.95 };
@@ -218,7 +218,7 @@ export function startSwallow(e, catchMode = false, vertical = false) {
   e.sinkCommit = false; e.sinkSounded = false; // v15.4: 沈降の確定と発音 (1落下につき1回)
   e.vertVisPrev = null; e.vertSettle = null; e.b2StallT = 0; e.dropSinkPrev = 0; e.waitT = 0; // v23: 後退判定・静置・停滞決着・wait 決着の初期化
   e.carTip = false; e.carTipPhase = null; e.tipT = 0; e.tipAng = 0; e.vertStallT = 0; // v24: 車の縦倒し経路と drop 停滞決着の初期化
-  e.poleTip = false; e.poleTipPhase = null; e.poleT = 0; // v25: ポール類の倒れ込み経路 (案B) の初期化
+  e.poleVert = false; // v26: ポール類のまっすぐ沈下 (確定後は出口なし) の初期化
   e.phaseT = 0; // v16 (監査 F-中8): フェーズ時計の初期化漏れ (前回の落下の残値で contact/tip が途中から始まる経路があった)
   e.fallProf = FALL_PROFILE[fallClassOf(e)] || FALL_PROFILE.prop; // v16 (F-中8): クラスを落下開始時に確定し全経路で共有する (従来は縦落ち分岐でしか設定されず、帯2 の tipSinkAt が前回値/既定値を引いていた)
   e.tipSinkDur = 0; // v15.4: vertTip の沈降時計の長さ (確定時に決める)
@@ -752,7 +752,7 @@ export function freezeAsRest(e) {
   e.sinkCommit = false; e.sinkSounded = false; e.holeDist0 = 0;
   e.bldFall = false; e.bldPhase = null;
   e.carTip = false; e.carTipPhase = null; // v24
-  e.poleTip = false; e.poleTipPhase = null; // v25
+  e.poleVert = false; // v26
   applyDepthFade(e, 1);
   e.baseQuat.copy(o.quaternion);
   e.pos.copy(o.position);
@@ -924,126 +924,58 @@ export function updateCarTip(e, dt) {
   }
   if (su >= 1 && visSink >= sink - 0.02) finishSwallow(e);
 }
-/* ---------- v25: ポール類専用の倒れ込み落下 (poleTip, 案B) ----------
- * 実機FB (2026-12-28): 信号機が「音が鳴って少し沈むのに、穴が進むと
- * 元に戻る」。原因は縦落ち経路の複合: (1) ポールの予備傾きは最大
- * 約4°しかなく、傾き残りの静止 (rest) が直立と見分けがつかない
- * (2) rest の静置リフトが沈んだ分を地面へ持ち戻す (3) drop には
- * 支持喪失・可視沈下の後退・停滞決着の3つの「戻り」出口が残る。
- * ユーザー方針 (2026-12-28): 信号機は他の小さい物と同じように、
- * 穴が一瞬通り過ぎても落とし切る。ただし真っ直ぐ沈下 (エレベーター
- * 式) ではなく、できるだけ自然な形で落とす。
- * 設計 (入口と決着は小物に揃え、動きはポール専用の倒れ込み):
- *   - 入口: 中心が開口内に入り、土台がカット円 (0.97D) に収まる
- *     大きさなら即確定。音はこの瞬間に1回だけ。収まらない大きさは
- *     入口で判定して完全無反応 (音・揺れ・傾きなし)
- *   - 確定後: 支持ゲート・後退判定・停滞決着の出口は全て無効。
- *     穴が一瞬で通り過ぎても必ず完落し、rest へは落とさない
- *   - 動き: 土台の穴側の縁を支点に、穴中心方向へ倒れ込む支点回転
- *     (carTip の仕組みを流用)。倒れ角は加速カーブ (u^1.6) で育て、
- *     沈下は倒れ角が付いてから本格化させる。あわせて土台中心を
- *     確定時の穴中心へ寄せ、開口へ引き込まれる動きにする。姿勢は
- *     支点回転 + hullLiftGround で解くため、地面のすり抜けは出ない
- *   - 速さ: 総時間は 0.45〜0.70 秒級 (FALL_TOTAL.pole = 0.55 を
- *     基礎に高さ延長)。対象は pole クラス全般と電話ボックス
- *     (phoneBooth / aoPhone: prop クラスだが同じ縦落ち構造で同じ
- *     症状を持つため、ルーティング側で振り分ける) */
-export const POLE_TIP_ANG = 1.42; // 倒れ込みの最終角 (約81°)
+/* ---------- v26: ポール類のまっすぐ沈下 (poleVert) ----------
+ * v25 の倒れ込み経路 (poleTip: 支点回転で最大約81°まで倒してから
+ * 沈める) は実機で再び否定された (ユーザーFB 2026-12-28: 「信号が
+ * 必ず横に倒れて、地面に消えるのはやめて。まっすぐでもいいから、
+ * 変に傾いたり、穴に落ちないのはやめたい。一番大きい部分が穴に
+ * 入らない場合は、落ちないように」)。設計自体が症状だったため
+ * 倒れ込みは廃止し、v19 の決定 (穴が真下ならまっすぐ落ちてよい。
+ * 横倒しは落ち切れなかった時の姿) と同日朝の方針 (信号は他の
+ * 小さい物と同じ即時吸い込みでよい) に戻して、ポール類は縦落ち
+ * パスのまっすぐ沈下へ一本化する。
+ * 設計:
+ *   - 入口: 中心が開口内に入り、土台対角 (= 一番大きい部分) が
+ *     カット円直径 (0.97D) 以下なら即確定。音はこの瞬間に1回だけ。
+ *     収まらない大きさは入口で判定して完全無反応 (音・揺れ・傾き
+ *     なし)。実測の土台対角: 信号機 1.18m / 公園灯 0.65m / 標識
+ *     0.86m / 電話ボックス 1.25m / 街灯 (lightSq) 2.69m。つまり
+ *     信号機は D≈1.3 以上で落ち、街灯は D≈2.8 未満では無反応
+ *   - 確定後: 縦落ち drop を小物と同じ無条件進行にし、支持ゲート・
+ *     後退判定・停滞決着の出口を持たない。穴が一瞬通り過ぎても
+ *     必ず完落し、rest へは落とさない
+ *   - 動き: 傾きを持たない真っ直ぐ沈下 (縦落ちパスの系)。沈下中の
+ *     弱い中心寄せ (最大 0.35R) と地面拘束 (hullLiftGround) は
+ *     縦落ち側の既存の仕組みをそのまま使う。ポール類は土台が最大
+ *     寸法で、ピットはポールの高さより深いため、真っ直ぐ沈めば
+ *     腕・頭部まで無理なく入る
+ *   - 速さ: drop 時間は高さ連動で 0.45〜0.70 秒級。対象は pole
+ *     クラス全般と電話ボックス (phoneBooth / aoPhone: prop クラス
+ *     だが同じ縦落ち構造のため、ルーティング側で振り分ける) */
 // 土台 (フットプリント対角) がカット円の直径 (0.97D) に収まる
 // 大きさか。車の carFitsCutUpright と同じ幾何基準
 export function poleFitsCut(e, D) {
   const cutD = CUT_R * (D ?? holeState.displayD);
   return Math.hypot(e.fpEx ?? e.fpL ?? e.size ?? 0, e.fpEz ?? e.fpW ?? e.size ?? 0) <= cutD;
 }
-export function startPoleTip(e) {
-  startSwallow(e, false, false);
-  e.poleTip = true;
-  e.poleTipPhase = 'tip';
-  const D = holeState.displayD;
-  const [along, , ux, uz] = extentsTowardHole(e);
-  e.poleAlong = along;
-  e.poleUx = ux; e.poleUz = uz;
-  e.tiltAxis.set(uz, 0, -ux); // 穴方向へ倒れる向き (carTip と同符号)
-  // 支点: 土台の穴側の縁。接地輪郭のうち最下部付近の点 (接地リング)
-  // の穴方向への最大射影で決める。信号機の腕のような高い部分の
-  // 張り出しは射影に含めない (支点が土台の外へ出ないように)
-  let pd = Math.min(0.6, along * 0.5);
-  if (e.basePts && e.basePts.length) {
-    const o = edibleTransform(e);
-    const s = o.scale ? o.scale.x : 1;
-    let minY = Infinity;
-    for (const p of e.basePts) if (p.y < minY) minY = p.y;
-    let best = 0.05;
-    for (const p of e.basePts) {
-      if (p.y > minY + 0.35) continue;
-      _bpV.copy(p).multiplyScalar(s).applyQuaternion(e.fromQuat);
-      const pr = _bpV.x * ux + _bpV.z * uz;
-      if (pr > best) best = pr;
-    }
-    pd = THREE.MathUtils.clamp(best, 0.05, 0.9);
-  }
-  e.polePivotDist = pd;
-  if (!e.poleAnchor) e.poleAnchor = new THREE.Vector3();
-  e.poleAnchor.copy(e.fromPos);
-  if (!e.polePivot) e.polePivot = new THREE.Vector3();
-  e.poleTargetX = holeState.pos.x; e.poleTargetZ = holeState.pos.z;
+export function startPoleVert(e) {
+  startSwallow(e, false, true); // 縦落ちパスの初期化
+  e.poleVert = true;
+  // 入口で確定済み: hang (予備傾き) と contact (縁接触) を経ず
+  // drop へ直接入る。傾きは持たせない (まっすぐ沈下)
+  e.sinkCommit = true;
+  e.vertPhase = 'drop';
+  e.vertSink = 0;
+  e.vertLean = 0; e.contactTilt = 0;
+  startVerticalDrop(e);
+  // drop 時間は高さ連動の 0.45〜0.70 秒級へ上書きする
+  // (startVerticalDrop の FALL_TOTAL 配分では pole の drop が
+  // 0.55×0.35≒0.19 秒と速すぎ、真っ直ぐでもワープ感が出る)
   const h = e.height || 3;
-  e.poleDur = THREE.MathUtils.clamp(Math.max(fallTotalOf(e), 0.45) + Math.max(0, h - 3.2) * 0.04, 0.45, 0.70);
-  e.poleT = 0;
-  // 倒し切った姿勢の垂直寸法をフェード・沈下の基準にする (直立時の
-  // 高さのままでは、倒れた姿勢に対して沈下量と暗転が合わない)
-  const vertExtent = along * Math.sin(POLE_TIP_ANG) + h * Math.cos(POLE_TIP_ANG);
-  const margin = SINK_MARGIN[e.kind] ?? 0.4;
-  e.vertH = vertExtent;
-  e.poleSinkNeed = vertExtent + margin + Math.max(0, (e.fadeDepth || 2) + 0.35 - margin);
-  e.sinkCommit = true; // 確定は入口時点 (小物・carTip と同じ)
-  sinkSoundTry(e); // 音はこの瞬間に1回だけ
-  logSwallow(e, 'poletip-start', { D: +D.toFixed(2), along: +along.toFixed(2), pd: +pd.toFixed(2) });
-}
-export function posePoleTip(e, ang, sink) {
-  _tiltQ.setFromAxisAngle(e.tiltAxis, ang);
-  _q2.copy(_tiltQ).multiply(e.fromQuat);
-  e.polePivot.set(
-    e.poleAnchor.x + e.poleUx * e.polePivotDist, e.fromY,
-    e.poleAnchor.z + e.poleUz * e.polePivotDist);
-  _pv.copy(e.poleAnchor); _pv.y = e.fromY;
-  _pv.sub(e.polePivot).applyQuaternion(_tiltQ).add(e.polePivot);
-  _pv.y -= sink; // 沈降は回転の後に引く (carTip と同じ)
-  // v22: 厳密な地面拘束。開口の外の部分は地面に乗ったままになる
-  const lift = hullLiftGround(e, _pv, _q2);
-  if (lift > 0.002) _pv.y += lift;
-  applyEdiblePose(e, _pv, _q2);
-  return lift;
-}
-export function updatePoleTip(e, dt) {
-  e.t += dt;
-  e.poleT = (e.poleT || 0) + dt;
-  const u = Math.min(1, e.poleT / Math.max(0.05, e.poleDur || 0.55));
-  const ang = POLE_TIP_ANG * Math.pow(u, 1.6); // 倒れ始めたら加速して吸い込まれる
-  // 沈下は倒れ角が付いてから (u=0.25〜) 本格化させる
-  const su = THREE.MathUtils.clamp((u - 0.25) / 0.75, 0, 1);
-  const sink = (e.poleSinkNeed || 2) * Math.pow(su, 1.6);
-  // 土台中心を確定時の穴中心へ直線的に寄せる (開口へ引き込まれる
-  // 動き)。寄せ切る前に落下が終わる場合もあるが、その場合も支点
-  // 回転と地面拘束で姿勢は破綻しない
-  {
-    const step = dt * 3.5;
-    const dx = e.poleTargetX - e.poleAnchor.x, dz = e.poleTargetZ - e.poleAnchor.z;
-    const d = Math.hypot(dx, dz);
-    if (d > 1e-4) { const m = Math.min(d, step); e.poleAnchor.x += dx / d * m; e.poleAnchor.z += dz / d * m; }
-  }
-  const lift = posePoleTip(e, ang, sink);
-  const visSink = Math.max(0, sink - lift);
-  // フェードは可視沈下で進める。ただし終盤 (u>0.7) は倒れ込みの
-  // 進行でも進める: 縁に乗って可視沈下が頭打ちでも、物は開口へ
-  // 倒れ込みながら暗転して消える。地面へのめり込みは姿勢側の
-  // hullLiftGround が毎フレーム解くため、この見かけ上の進行で
-  // 地面を透けて落ちることはない
-  const fadeSink = Math.max(visSink,
-    (e.poleSinkNeed || 2) * Math.pow(THREE.MathUtils.clamp((u - 0.7) / 0.3, 0, 1), 1.5));
-  fadeBySink(e, fadeSink);
-  // 出口なし: 時計が満了したら必ず完落する (rest へは落とさない)
-  if (u >= 1) finishSwallow(e);
+  e.dropDurV = THREE.MathUtils.clamp(
+    Math.max(fallTotalOf(e), 0.45) + Math.max(0, h - 3.2) * 0.04, 0.45, 0.70);
+  sinkSoundTry(e); // 音は入口のこの瞬間に1回だけ
+  logSwallow(e, 'polevert-start', { D: +holeState.displayD.toFixed(2) });
 }
 export function finishSwallow(e) {
   // v15.4: 確定した落下の音は完了時にも最終試行する (沈降中の
@@ -1738,7 +1670,7 @@ window.__fallProbe = () => edibles
     key: e.key, kind: e.kind, state: e.state,
     x: +e.pos.x.toFixed(1), z: +e.pos.z.toFixed(1),
     vertPhase: e.vertPhase || null,
-    poleTip: !!e.poleTip, poleT: +(e.poleT || 0).toFixed(2), // v25: 倒れ込み経路の確認用
+    poleVert: !!e.poleVert, // v26: ポール類のまっすぐ沈下の確認用
     bldPhase: e.bldPhase || null, bldSink: +(e.bldSink || 0).toFixed(2), // v19
     bldAngle: +(e.bldAngle || 0).toFixed(3), bldSinkT: +(e.bldSinkT || 0).toFixed(2),
     vertSink: +(e.vertSink || 0).toFixed(2), vertVel: +(e.vertVel || 0).toFixed(2),
@@ -2847,7 +2779,12 @@ export function updateSwallowVertical(e, dt) {
   // 正しい挙動。無条件化すると高速通過した木が通過だけで消え、
   // 発音後に引き離したポールが残らず回帰が壊れるため、対象を
   // 建物経路に限る
-  const supDrop = e.smallProp ? true : holeSupports(e);
+  // v26: ポール類 (poleVert) は入口で幾何確定済みのため、小物と
+  // 同じく無条件進行にする (支持ゲート・後退判定・停滞決着の出口を
+  // 持たず、穴が一瞬通り過ぎても必ず完落する)。対象は入口で土台が
+  // カット円に収まることが保証されたポール類と電話ボックスだけで、
+  // v17 で問題になった木等の一般の縦落ちには広げない
+  const supDrop = (e.smallProp || e.poleVert) ? true : holeSupports(e);
   if (!supDrop) {
     e.unsupT = (e.unsupT || 0) + dt; e.supPrev = false;
     e.vertVisPrev = null; // v23: 支持が戻った最初のフレームでは後退判定をしない
@@ -2895,7 +2832,7 @@ export function updateSwallowVertical(e, dt) {
     if (e.type === 'walker') dropTiltNow = Math.max(dropTiltNow, 1.25 * Math.pow(duD, 0.7));
     else if (fallClassOf(e) === 'vehicle') dropTiltNow = Math.max(dropTiltNow, 0.50 * Math.pow(duD, 0.8));
   }
-  if (!e.smallProp && supDrop) {
+  if (!e.smallProp && !e.poleVert && supDrop) {
     // v23: 姿勢を適用する前に、地面拘束のリフト量を先測りする。
     // 可視沈下が前フレームから後退していたら、土台がカット円外へ
     // 出て地面に跳ね返された瞬間であり、その姿勢を適用すると
@@ -3022,15 +2959,15 @@ export function updateSwallow(dt) {
       // の書き戻しで引きずられた (実機 v1 の 1-a〜1-d)。ポール類は
       // 中心が開口内に入ったときだけ捕捉し、それ以外 (縁かすり) は
       // 傾き・縁傾き・揺れ・音の全てを出さない二値の扱いにする。
-      // v25: 捕捉経路は縦落ちから専用の倒れ込み経路 (poleTip) へ
-      // 置き換えた (下の poleDone 節。開始後の細部は startPoleTip 側)
+      // v26: 捕捉経路は縦落ちパスのまっすぐ沈下 (poleVert) へ
+      // 一本化した (下の poleDone 節。開始後の細部は startPoleVert 側)
       // 注意: 判定は「ポールとして実際に捕捉する」場合だけにし、
       // 成立しない場合は通常の帯判定へ落とす (if/else-if の連鎖で
       // 帯2の倒れ処理まで巻き込むと、細い木などが倒れなくなる)
       const poleClass = isStatic && !e.toppled && fallClassOf(e) === 'pole'
         && fitL <= D * 2.0;
-      // v25 (案B): 中心が開口内に入ったポールはこの節で完結させる。
-      // 土台がカット円に収まる大きさなら倒れ込み経路 (poleTip) で
+      // v26: 中心が開口内に入ったポールはこの節で完結させる。
+      // 土台がカット円に収まる大きさならまっすぐ沈下 (poleVert) で
       // 即確定し、収まらない大きさは完全無反応 (揺れも戻す)。
       // 中心が開口の外にある場合は従来どおり下の帯判定へ落とす
       const poleDone = poleClass && dist <= hr * RIM_IN;
@@ -3038,7 +2975,7 @@ export function updateSwallow(dt) {
       else if (poleDone) {
         if (e.wobbling) resetWobble(e);
         e.wobbleT = 0;
-        if (poleFitsCut(e, D)) startPoleTip(e);
+        if (poleFitsCut(e, D)) startPoleVert(e);
       } else if (band === 1) {
         if (e.wobbling) resetWobble(e);
         e.wobbleT = Math.max(0, (e.wobbleT || 0) - dt * 2);
@@ -3060,10 +2997,10 @@ export function updateSwallow(dt) {
           // v6: 大物の同時開始を 0.15s ずらし、隣同士の同時傾倒による
           // めり込みを抑える (開始待ちの間はそのまま留まる)
           if (!((e.kind === 'house' || e.kind === 'building') && simTime - lastLargeSwallowT < 0.15)) {
-            // v25 (案B): 電話ボックスは pole と同じ縦落ち構造で同じ
+            // v26: 電話ボックスは pole と同じ縦落ち構造で同じ
             // 症状 (沈んで戻る) を持つため、土台がカット円に収まる
-            // 大きさなら倒れ込み経路 (poleTip) へ入れる
-            if ((e.key === 'phoneBooth' || e.key === 'aoPhone') && poleFitsCut(e, D)) startPoleTip(e);
+            // 大きさならポール類のまっすぐ沈下 (poleVert) へ入れる
+            if ((e.key === 'phoneBooth' || e.key === 'aoPhone') && poleFitsCut(e, D)) startPoleVert(e);
             else startSwallow(e, false, true); // v13: 帯1は縦落ちパス
             fell = true;
           }
@@ -3145,7 +3082,6 @@ export function updateSwallow(dt) {
     if (e.state !== 'swallowing') continue;
     if (e.bldFall) { updateBldFall(e, dt); continue; } // v20: 建物専用経路 (軽量物理)
     if (e.carTip) { updateCarTip(e, dt); continue; } // v24: 車専用の縁支点・縦倒し
-    if (e.poleTip) { updatePoleTip(e, dt); continue; } // v25: ポール類専用の倒れ込み落下 (案B)
     if (e.vertical) { updateSwallowVertical(e, dt); continue; } // v13: 帯1の縦落ち
     e.t += dt;
     let dropFinished = false;
