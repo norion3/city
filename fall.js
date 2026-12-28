@@ -2,14 +2,14 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { scene } from './engine.js?v=27';
-import { M } from './loader.js?v=27';
-import { EDIBLE_DEFS, _zeroM4, edibles } from './edibles.js?v=27';
-import { cars, simTime } from './traffic.js?v=27';
-import { walkers } from './walkers.js?v=27';
-import { animals } from './animals.js?v=27';
-import { EAT_C, EAT_P, HOLE_DMAX, applyHoleScale, groundYAt, holeGroundY, holeState, pitDepthFor } from './hole.js?v=27';
-import { sfxDrop, sfxGrowthCheck, sfxTopple } from './audio.js?v=27';
+import { scene } from './engine.js?v=28';
+import { M } from './loader.js?v=28';
+import { EDIBLE_DEFS, _zeroM4, edibles } from './edibles.js?v=28';
+import { cars, simTime } from './traffic.js?v=28';
+import { walkers } from './walkers.js?v=28';
+import { animals } from './animals.js?v=28';
+import { EAT_C, EAT_P, HOLE_DMAX, applyHoleScale, groundYAt, holeGroundY, holeState, pitDepthFor } from './hole.js?v=28';
+import { sfxDrop, sfxGrowthCheck, sfxTopple } from './audio.js?v=28';
 
 export const HANG_DUR = { prop: 0.11, mid: 0.22, car: 0.28, house: 0.44, building: 0.55 };
 export const TIP_DUR = { prop: 0.26, mid: 0.36, car: 0.44, house: 0.68, building: 0.95 };
@@ -29,10 +29,13 @@ export const DROP_G = 60;
  * 値の考え方 (ユーザー指示 2026-12-24): 小物は穴が下を通った瞬間に
  * 吸い込まれるくらい速く (0.3s級)。街灯級 (pole) は傾き倒れる過程が
  * 見える長さ。家・ビルは傾きと沈降の両方が見て取れる長さ */
-export const FALL_TOTAL = { prop: 0.32, vehicle: 0.85, walker: 0.34, animal: 0.45, pole: 0.55, flat: 0.38, house: 2.00, building: 2.60 };
+export const FALL_TOTAL = { prop: 0.32, vehicle: 0.85, walker: 0.45, animal: 0.38, pole: 0.55, flat: 0.38, house: 2.00, building: 2.60 };
 // v18: walker 0.55→0.34 (本家は 0.33 秒級で横倒しに落ちる)、pole 0.95→0.55
 // (本家は 0.5 秒級)。v19: house/building は fallTotalOf 側で高さ別の
-// 総時間 (2.0〜3.2 秒) に作り替えたため、表の値は代表値として置く
+// 総時間 (2.0〜3.2 秒) に作り替えたため、表の値は代表値として置く。
+// v28 (P5): walker 0.34→0.45 (0.23 秒で 72° 回転しコマ送りに見えた
+// ため「傾き始め→沈下加速」の配分で見える長さに戻す)、animal
+// 0.45→0.38 (同方向の配分調整を drop 側の傾きブーストで付ける)
 export const FALL_SPLIT = { // hang (縁での引っかかり) / tip (傾き・倒れ込み) / drop (沈降) の配分
   prop:     { hang: 0.15, tip: 0.30, drop: 0.55 },
   vehicle:  { hang: 0.18, tip: 0.32, drop: 0.50 },
@@ -219,6 +222,7 @@ export function startSwallow(e, catchMode = false, vertical = false) {
   e.vertVisPrev = null; e.vertSettle = null; e.b2StallT = 0; e.dropSinkPrev = 0; e.waitT = 0; // v23: 後退判定・静置・停滞決着・wait 決着の初期化
   e.carTip = false; e.carTipPhase = null; e.tipT = 0; e.tipAng = 0; e.vertStallT = 0; // v24: 車の縦倒し経路と drop 停滞決着の初期化
   e.poleVert = false; // v26: ポール類のまっすぐ沈下 (確定後は出口なし) の初期化
+  e.dropTiltFit = 1; e.dropForceSink = false; e.dropCurvePow = 1.6; // v28: drop の拘束逃がし状態 (傾き係数・強制進行) と沈下カーブ指数 (ポールは startPoleVert で前倒しに上書きする)
   e.phaseT = 0; // v16 (監査 F-中8): フェーズ時計の初期化漏れ (前回の落下の残値で contact/tip が途中から始まる経路があった)
   e.fallProf = FALL_PROFILE[fallClassOf(e)] || FALL_PROFILE.prop; // v16 (F-中8): クラスを落下開始時に確定し全経路で共有する (従来は縦落ち分岐でしか設定されず、帯2 の tipSinkAt が前回値/既定値を引いていた)
   e.tipSinkDur = 0; // v15.4: vertTip の沈降時計の長さ (確定時に決める)
@@ -369,8 +373,27 @@ export function startSwallow(e, catchMode = false, vertical = false) {
     // 中心条件のみで、対角がカット円 (0.97D) を超える細長い小物
     // (ベンチ等、実測で 0.1〜0.2m 級の超過) でも落ちていた。対角が
     // 収まらない物は smallProp 扱い自体を外し、通常の厳格確定
-    // (commitCovered) へ落とす (poleFitsCut と同じ式)
-    if (e.smallProp && !poleFitsCut(e)) e.smallProp = false;
+    // (commitCovered) へ落とす
+    // v28: 判定を fitsCutLoose (角の許容込み) に差し替える
+    if (e.smallProp && !fitsCutLoose(e)) e.smallProp = false;
+    // v28 (P4): 車は中心が既に開口内にある場合、hang/contact/wait を
+    // 経ずに drop へ直行する (中心が入ってから沈下ゼロで傾くだけの
+    // 「考え込む」時間をなくす。実測は駐車 SUV)。縁で掛かった場合
+    // (中心が開口外) だけ従来の前段階を残す。帯1 の車は上流の
+    // carFitsCutUpright ゲートで直立のまま収まることが担保されて
+    // いる。対象は走行車 (type 'car') と駐車車 (kind 'car') の両方
+    if (e.type === 'car' || e.kind === 'car') {
+      const jpC = judgePos(e);
+      const hrC = holeState.displayD / 2;
+      if (Math.hypot(jpC.x - holeState.pos.x, jpC.z - holeState.pos.z) <= hrC * RIM_IN) {
+        e.sinkCommit = true;
+        e.vertPhase = 'drop';
+        e.vertSink = 0;
+        startVerticalDrop(e);
+        sinkSoundTry(e);
+        logSwallow(e, 'car-direct-drop', { D: +holeState.displayD.toFixed(2) });
+      }
+    }
   }
   logSwallow(e, 'start', { D: +holeState.displayD.toFixed(2) });
 }
@@ -788,6 +811,7 @@ export function exitVertDrop(e) {
   e.vertRestPos.copy(o.position);
   e.vertRestQuat.copy(o.quaternion);
   e.vertSettle = null;
+  e.dropForceSink = false; // v28: 強制進行は drop 中だけの状態。静止へ移るときに戻す (再開時は逃がしからやり直す)
   e.vertPhase = 'rest';
   e.unsupT = 0;
   e.sinkSounded = false;
@@ -955,14 +979,32 @@ export function updateCarTip(e, dt) {
  *     縦落ち側の既存の仕組みをそのまま使う。ポール類は土台が最大
  *     寸法で、ピットはポールの高さより深いため、真っ直ぐ沈めば
  *     腕・頭部まで無理なく入る
- *   - 速さ: drop 時間は高さ連動で 0.45〜0.70 秒級。対象は pole
- *     クラス全般と電話ボックス (phoneBooth / aoPhone: prop クラス
- *     だが同じ縦落ち構造のため、ルーティング側で振り分ける) */
+ *   - 速さ: drop 時間は高さ連動 (v28 で 0.28〜0.42 秒級へ圧縮し、
+ *     沈下カーブも前倒しにした)。対象は pole クラス全般と電話
+ *     ボックス (phoneBooth / aoPhone: prop クラスだが同じ縦落ち
+ *     構造のため、ルーティング側で振り分ける) */
 // 土台 (フットプリント対角) がカット円の直径 (0.97D) に収まる
 // 大きさか。車の carFitsCutUpright と同じ幾何基準
 export function poleFitsCut(e, D) {
   const cutD = CUT_R * (D ?? holeState.displayD);
   return Math.hypot(e.fpEx ?? e.fpL ?? e.size ?? 0, e.fpEz ?? e.fpW ?? e.size ?? 0) <= cutD;
+}
+// v28: 「収まる」判定の共通版 (角の許容込み)。対角厳格
+// (poleFitsCut) に加え、短辺がカット円 (0.97D) に収まり長辺が
+// 表示径 D 以下なら、正方形に近い物の角のわずかなはみ出しを
+// 本家同等のすり抜けとして許容して落とす (対角だけでは、表示径
+// の黒い円にすっぽり入って見える 3.1m 四方の露店が落ちない
+// 「見た目との食い違い」が出たため、ユーザーが採用を決定)。
+// lean ゲート・小物ゲート・縦落ち入口ゲートで共通に使う。
+// ポール類は既存ゲート (対角厳格) を変えないため対象外とし、
+// 車は上流の carFitsCut 系ゲートで担保済みのため影響しない
+export function fitsCutLoose(e, D) {
+  if (poleFitsCut(e, D)) return true;
+  if (fallClassOf(e) === 'pole') return false;
+  const d = D ?? holeState.displayD;
+  const a = e.fpEx ?? e.fpL ?? e.size ?? 0;
+  const b = e.fpEz ?? e.fpW ?? e.size ?? 0;
+  return Math.min(a, b) <= CUT_R * d && Math.max(a, b) <= d;
 }
 export function startPoleVert(e) {
   startSwallow(e, false, true); // 縦落ちパスの初期化
@@ -974,12 +1016,16 @@ export function startPoleVert(e) {
   e.vertSink = 0;
   e.vertLean = 0; e.contactTilt = 0;
   startVerticalDrop(e);
-  // drop 時間は高さ連動の 0.45〜0.70 秒級へ上書きする
-  // (startVerticalDrop の FALL_TOTAL 配分では pole の drop が
-  // 0.55×0.35≒0.19 秒と速すぎ、真っ直ぐでもワープ感が出る)
+  // v28 (P3): drop 時間を短縮する。従来は 0.45〜0.70 秒級 +
+  // u^1.6 の後ろ倒しカーブで、見える沈下開始まで約 0.2 秒かかり、
+  // 全速通過では完落時点で穴が 5.8m 先まで進んでいた。時計は
+  // 高さ連動のまま圧縮し (信号機 0.33 秒級 / 街灯 0.37 秒級)、
+  // 沈下カーブは前倒し (u^0.8) にして開始 0.1 秒で沈下が見える
+  // ようにする
   const h = e.height || 3;
   e.dropDurV = THREE.MathUtils.clamp(
-    Math.max(fallTotalOf(e), 0.45) + Math.max(0, h - 3.2) * 0.04, 0.45, 0.70);
+    0.28 + Math.max(0, h - 3.2) * 0.055, 0.28, 0.42);
+  e.dropCurvePow = 0.8;
   sinkSoundTry(e); // 音は入口のこの瞬間に1回だけ
   logSwallow(e, 'polevert-start', { D: +holeState.displayD.toFixed(2) });
 }
@@ -2277,7 +2323,8 @@ export function smallPropCovered(e) {
   // v27: 対角ゲートの二重化 (startSwallow 側で smallProp を外す
   // 判定と同じ)。対角がカット円に収まらない物は smallProp 扱いを
   // 外し、通常の厳格確定 (commitCovered) で判定する
-  if (!poleFitsCut(e)) { e.smallProp = false; return commitCovered(e); }
+  // v28: 判定を fitsCutLoose (角の許容込み) に差し替える
+  if (!fitsCutLoose(e)) { e.smallProp = false; return commitCovered(e); }
   if (sinkCovered(e)) return true;
   const jp = judgePos(e);
   const hr = holeState.displayD / 2;
@@ -2322,7 +2369,16 @@ export function sinkCoveredStrict(e) {
 // 入った」だけで確定して音が鳴り、地面拘束に跳ね返されて沈めない
 // まま停滞した (実機FB)。歩行者・動物は従来条件のまま変えない
 export function commitCovered(e) {
-  if (e.type === 'obj' || e.type === 'inst' || e.type === 'car') return sinkCoveredStrict(e);
+  if (e.type === 'obj' || e.type === 'inst' || e.type === 'car') {
+    if (sinkCoveredStrict(e)) return true;
+    // v28: 角の許容 (fitsCutLoose) で入口を通った静止物は、土台の
+    // 角がカット円からはみ出すため厳格条件を永遠に満たせず、
+    // hang/contact/wait を繰り返す無限ループになっていた。中心が
+    // 開口内にあれば確定させ、角のはみ出しは drop 側の逃がし/
+    // 強制進行で処理する。車は対象外 (既存ゲートを変更しない)
+    if (e.type !== 'car' && e.kind !== 'car' && fitsCutLoose(e)) return sinkCovered(e);
+    return false;
+  }
   return sinkCovered(e);
 }
 /* ---------- v24: 車の幾何条件 (入口の統一) ----------
@@ -2487,10 +2543,11 @@ export function commitLean(e) {
   // v27: 確定直前の対角ゲート (入口の帯ゲートとの二重化)。入口を
   // 通った後に穴が育って帯1相当になった場合の即確定分岐や、倒れた
   // 物の再捕捉など、入口ゲートを経由しない確定がありうるため、
-  // 確定の直前でも同じ幾何基準 (対角 ≤ 0.97D) を確認する。
+  // 確定の直前でも同じ幾何基準を確認する。
   // 収まらない場合は確定せず false を返し、呼び出し側 (updateLean)
   // は傾いたまま保持する (直立へは戻さない)
-  if (!poleFitsCut(e)) { logSwallow(e, 'lean-gate-block'); return false; }
+  // v28: 判定を fitsCutLoose (角の許容込み) に差し替える
+  if (!fitsCutLoose(e)) { logSwallow(e, 'lean-gate-block'); return false; }
   const ang = e.leanAngle || 0;
   const angleBase = e.leanAngleBase || 0;
   const fromPos = e.leanFromPos.clone(), fromQuat = e.leanFromQuat.clone();
@@ -2607,8 +2664,12 @@ export function poseVerticalCalc(e, sink, tilt) {
   // 呼び出し側 (updateSwallowVertical) はリフト分を差し引いた
   // 可視沈下で時計を進めるため、乗ったまま消えることもない。
   // 適用したリフト量を返す
+  // v28: dropForceSink (drop の停滞決着の最終手段) が立っている間は
+  // リフトを適用しない。入口ゲートを通った物が、傾いたハルの角の
+  // はみ出しだけで永久に止まるのを防ぐためのもので、角のはみ出し
+  // は本家同等のすり抜けとして許容する範囲に限る
   const lift = hullLiftGround(e, _pv, _q2);
-  if (lift > 0.002) _pv.y += lift;
+  if (lift > 0.002 && !e.dropForceSink) _pv.y += lift;
   return lift;
 }
 export function poseVertical(e, sink, tilt) {
@@ -2671,10 +2732,20 @@ export function updateSwallowVertical(e, dt) {
     // 地面拘束へ静置リフトの速度 (REST_LIFT_RATE) で寄せて表面に
     // 静置させる。直立へは戻さない。穴が戻って確定条件を満たせば、
     // 静置で持ち上がった分を沈降から差し引いて落下を再開する
-    if (!e.smallProp && commitCovered(e)) {
+    // v28 (P1-a): 再開条件を「中心が開口内＋支持あり」へ緩める。
+    // 従来の厳格条件 (commitCovered = 土台ハル全体がカット円内) は、
+    // 傾いて半分沈んだ姿勢では二度と満たせず、穴が真下にあっても
+    // 永久に再開しなかった (実測: magStand が沈下途中で凍結し、
+    // 穴を真下に保持しても rest のまま固まった)。真下に穴がある
+    // 間は必ず再開して落とし切る。入口ゲートを通った物だけが
+    // ここへ来るため、緩めても「入らない物が落ちる」ことには
+    // ならない
+    const jpRest = judgePos(e);
+    const dCenterRest = Math.hypot(jpRest.x - holeState.pos.x, jpRest.z - holeState.pos.z);
+    if (!e.smallProp && dCenterRest <= hr * RIM_IN && holeSupports(e)) {
       const lifted = e.vertSettle || 0;
       e.vertSink = Math.max(0, e.vertSink - lifted);
-      e.dropT = (e.dropDurV || 0.3) * Math.pow(THREE.MathUtils.clamp(e.vertSink / Math.max(0.1, e.sinkTotal), 0, 1), 1 / 1.6);
+      e.dropT = (e.dropDurV || 0.3) * Math.pow(THREE.MathUtils.clamp(e.vertSink / Math.max(0.1, e.sinkTotal), 0, 1), 1 / (e.dropCurvePow || 1.6));
       e.vertPhase = 'drop';
       e.vertSettle = null; e.vertVisPrev = null; e.restLift = 0; e.unsupT = 0;
       return;
@@ -2837,20 +2908,30 @@ export function updateSwallowVertical(e, dt) {
   }
   if (supDrop) {
     e.unsupT = 0; e.rebasedAway = false; e.supPrev = true;
-    const maxDrift = hr * 0.35;
+    // v28 (P3): ポール類は中心寄せを強める (上限は従来の 0.35R で
+    // なく穴中心まで、追従率も上げる)。入口を土台半径ぶん前倒し
+    // した分、落下中に中心へ寄せ切って消滅点を開口内に収める
+    const maxDrift = e.poleVert ? hr : hr * 0.35;
     let dxw = holeState.pos.x - e.fromPos.x, dzw = holeState.pos.z - e.fromPos.z;
     const dw = Math.hypot(dxw, dzw);
     if (dw > maxDrift && dw > 1e-6) { dxw *= maxDrift / dw; dzw *= maxDrift / dw; }
-    const kk = Math.min(1, dt * 1.1);
+    const kk = Math.min(1, dt * (e.poleVert ? 3.2 : 1.1));
     e.vertAnchor.x += (e.fromPos.x + dxw - e.vertAnchor.x) * kk;
     e.vertAnchor.z += (e.fromPos.z + dzw - e.vertAnchor.z) * kk;
     // v16: 沈降は時計ベースの加速カーブ (u^1.6) で進める。所要時間は
     // dropDurV (= FALL_TOTAL の drop 配分) ちょうど。自由落下物理だと
     // 沈下距離 (物の高さ) で時間が決まり、クラス別総時間と合わない
-    e.dropT = (e.dropT || 0) + dt;
+    // v28: カーブ指数は物ごとの dropCurvePow (ポールは前倒しの
+    // 0.8、その他は従来の 1.6)。ポールは支持を失った落下中
+    // (穴が通り過ぎた後) は時計を 1.8 倍速で進め、消滅点が開口
+    // から大きく外れる前に落ち切る
+    let dtSink = dt;
+    if (e.poleVert && !holeSupports(e)) dtSink = dt * 1.8;
+    e.dropT = (e.dropT || 0) + dtSink;
+    const cPow = e.dropCurvePow || 1.6;
     const du16 = Math.min(1, e.dropT / Math.max(0.05, e.dropDurV || 0.3));
-    e.vertSink = e.sinkTotal * Math.pow(du16, 1.6);
-    e.vertVel = e.sinkTotal * 1.6 * Math.pow(Math.max(du16, 0.001), 0.6) / Math.max(0.05, e.dropDurV || 0.3); // 瞬間速度 (参考値)
+    e.vertSink = e.sinkTotal * Math.pow(du16, cPow);
+    e.vertVel = e.sinkTotal * cPow * Math.pow(Math.max(du16, 0.05), cPow - 1) / Math.max(0.05, e.dropDurV || 0.3); // 瞬間速度 (参考値)
   }
   // v15 (項目2): 接触フェーズで得た傾きを落下中も大半残し、沈むにつれて
   // 僅かに増やす。従来は lean×dropTilt (家で 0.056rad) まで戻ってしまい、
@@ -2864,7 +2945,12 @@ export function updateSwallowVertical(e, dt) {
   // 傾き (tiltAxis) を大きく取ることで近似する
   {
     const duD = Math.min(1, (e.dropT || 0) / Math.max(0.05, e.dropDurV || 0.3));
-    if (e.type === 'walker') dropTiltNow = Math.max(dropTiltNow, 1.25 * Math.pow(duD, 0.7));
+    // v28 (P5): 歩行者は傾きを早めに立ち上げ (指数 0.7→0.55)、
+    // 沈下 (u^1.6 の後ろ倒し) が後から追いつく配分にして
+    // 「傾き始め→沈下加速」の順に見せる。動物も同方向で傾き
+    // ブーストを付ける (従来は実質まっすぐ吸われていた)
+    if (e.type === 'walker') dropTiltNow = Math.max(dropTiltNow, 1.25 * Math.pow(duD, 0.55));
+    else if (e.type === 'animal') dropTiltNow = Math.max(dropTiltNow, 0.75 * Math.pow(duD, 0.55));
     else if (fallClassOf(e) === 'vehicle') dropTiltNow = Math.max(dropTiltNow, 0.50 * Math.pow(duD, 0.8));
   }
   if (!e.smallProp && !e.poleVert && supDrop) {
@@ -2872,15 +2958,58 @@ export function updateSwallowVertical(e, dt) {
     // 可視沈下が前フレームから後退していたら、土台がカット円外へ
     // 出て地面に跳ね返された瞬間であり、その姿勢を適用すると
     // 沈んだ分が1フレームで復元して見える (実測: 信号機 D=3.2 で
-    // 沈み 3.69m が +3.73m 復元)。適用せずに落下を決着させる:
-    // 深く沈んでいれば落とし切り、浅ければ傾き残りの静止へ移る
-    const liftTent = poseVerticalCalc(e, e.vertSink, dropTiltNow); // v27: 拘束はここで解かれる (下の applyEdiblePose では __groundLiftDone で再計算を止める)
-    const visTent = Math.max(0, e.vertSink - liftTent - (e.restLift || 0));
-    if (e.vertSink > 0.05 && visTent < e.vertSink - 0.02 &&
-        e.vertVisPrev != null && visTent < e.vertVisPrev - 0.02) {
+    // 沈み 3.69m が +3.73m 復元)
+    // v28 (P1-a): 地面拘束は「開口外の角が地面にめり込まない」
+    // ためだけに使い、沈下の進行自体は止めない。拘束で可視沈下が
+    // 時計に追いつかない場合は、まず (1) 傾きを段階的に解いて
+    // (回転で逃がす)、(2) アンカーを穴中心へ滑らせて (縁に沿って
+    // 滑らせる)、リフトが最小になる姿勢を探す。解いた傾き係数
+    // (dropTiltFit) は保持し、増やす方向へは戻さない。それでも
+    // 後退する姿勢は適用せず、前フレームの可視沈下で保持して
+    // 時計を同期する (v23 の「後退したら rest へ出す」出口は、
+    // 穴が真下にあっても二度と再開しない永久凍結の原因だった
+    // ため廃止した。決着は下の停滞判定が担う)
+    const tiltFit = e.dropTiltFit ?? 1;
+    let liftTent = poseVerticalCalc(e, e.vertSink, dropTiltNow * tiltFit); // v27: 拘束はここで解かれる (下の applyEdiblePose では __groundLiftDone で再計算を止める)
+    if (!e.dropForceSink && liftTent > 0.02) {
+      let bestFit = tiltFit, bestLift = liftTent;
+      for (const f of [0.6, 0.35, 0.15, 0]) {
+        if (f >= bestFit) continue;
+        const l2 = poseVerticalCalc(e, e.vertSink, dropTiltNow * f);
+        if (l2 < bestLift - 0.001) { bestLift = l2; bestFit = f; }
+        if (bestLift <= 0.02) break;
+      }
+      if (bestLift > 0.02) {
+        const ax0 = e.vertAnchor.x, az0 = e.vertAnchor.z;
+        const dxh = holeState.pos.x - ax0, dzh = holeState.pos.z - az0;
+        let bestAx = ax0, bestAz = az0;
+        if (Math.hypot(dxh, dzh) > 0.01) {
+          for (const s of [0.5, 1]) {
+            e.vertAnchor.x = ax0 + dxh * s; e.vertAnchor.z = az0 + dzh * s;
+            const l3 = poseVerticalCalc(e, e.vertSink, dropTiltNow * bestFit);
+            if (l3 < bestLift - 0.001) { bestLift = l3; bestAx = e.vertAnchor.x; bestAz = e.vertAnchor.z; }
+            if (bestLift <= 0.02) break;
+          }
+        }
+        e.vertAnchor.x = bestAx; e.vertAnchor.z = bestAz;
+      }
+      e.dropTiltFit = bestFit;
+      liftTent = bestLift;
+      poseVerticalCalc(e, e.vertSink, dropTiltNow * bestFit); // 確定した条件で最終姿勢を _pv/_q2 に残す
+    }
+    let liftEff = e.dropForceSink ? 0 : liftTent;
+    let visTent = Math.max(0, e.vertSink - liftEff - (e.restLift || 0));
+    if (e.vertVisPrev != null && visTent < e.vertVisPrev - 0.02) {
       if (e.vertSink >= e.sinkTotal * 0.75) { finishSwallow(e); return; }
-      exitVertDrop(e);
-      return;
+      // 後退する姿勢は適用しない。前フレームの可視沈下と同量に
+      // なる沈下で解き直し、時計もそこへ同期する (見た目は保持
+      // され、沈下が1フレームで復元して見えることはない)
+      const sinkHold = Math.min(e.vertSink, e.vertVisPrev + liftEff + (e.restLift || 0));
+      liftTent = poseVerticalCalc(e, sinkHold, dropTiltNow * (e.dropTiltFit ?? 1));
+      liftEff = e.dropForceSink ? 0 : liftTent;
+      e.vertSink = sinkHold;
+      e.dropT = (e.dropDurV || 0.3) * Math.pow(THREE.MathUtils.clamp(Math.max(0, sinkHold - liftEff - (e.restLift || 0)) / Math.max(0.1, e.sinkTotal), 0, 1), 1 / (e.dropCurvePow || 1.6));
+      visTent = Math.max(0, e.vertSink - liftEff - (e.restLift || 0));
     }
     e.__groundLiftDone = true; // v27: poseVerticalCalc が拘束を解いた姿勢のため内部の再計算は二重実行
     applyEdiblePose(e, _pv, _q2);
@@ -2889,25 +3018,29 @@ export function updateSwallowVertical(e, dt) {
     // v22: 可視沈下 (= 進行量 − 地面拘束リフト − 静置リフト) で
     // フェードを進める。縁に乗ってリフトで阻止されている間に
     // 時計だけが終わり、地面に乗った姿勢のまま消える事態を防ぐ
-    const liftAll = liftTent + (e.restLift || 0);
+    const liftAll = liftEff + (e.restLift || 0);
     const visSink = Math.max(0, e.vertSink - liftAll);
     fadeBySink(e, visSink);
-    // v24 (保険): 支持はあるのに地面拘束で可視沈下が進まない停滞
-    // への決着 (B2 の停滞決着と同水準の 0.8 秒)。拘束で沈めない
-    // まま時計同期だけが続くと、確定した落下が傾いた姿勢のまま
-    // 無期限に swallowing へ残る (実機FB: 穴より長い車が確定して
-    // 音が鳴ったのに沈めず停滞した)。音は足さず、傾き残りの静止
-    // (rest) へ落とす。穴が戻って厳格条件を満たせば再開する
+    // v24 (保険) → v28: 停滞決着は「支持がない」場合だけに限定
+    // する。支持があるのに逃がしでも沈めない場合は rest へ出さず
+    // (真下に穴があるのに再開しない凍結の再発防止)、拘束リフトを
+    // 無効化して時計どおりに沈め切る (dropForceSink)。入口ゲート
+    // を通った物だけがここへ来るため、角のはみ出しは本家同等の
+    // すり抜けとして許容する範囲に限る
     if (liftAll > 0.02 && visSink <= (e.vertVisPrev ?? visSink) + 0.0005) {
       e.vertStallT = (e.vertStallT || 0) + dt;
-      if (e.vertStallT > 0.8) { e.vertStallT = 0; exitVertDrop(e); return; }
+      if (e.vertStallT > 0.8) {
+        e.vertStallT = 0;
+        if (!holeSupports(e)) { exitVertDrop(e); return; }
+        e.dropForceSink = true;
+      }
     } else e.vertStallT = 0;
     if (liftAll > 0.02 && visSink < e.vertSink - 0.02) {
       // 支持はあるが拘束で沈めない (縁に乗っている): 時計だけを
       // 可視沈下へ同期する。このフレームの見た目 (リフト込みの
       // 姿勢) は既に正しく、同期が画面に出ることはない
       e.vertSink = visSink;
-      e.dropT = (e.dropDurV || 0.3) * Math.pow(THREE.MathUtils.clamp(visSink / Math.max(0.1, e.sinkTotal), 0, 1), 1 / 1.6);
+      e.dropT = (e.dropDurV || 0.3) * Math.pow(THREE.MathUtils.clamp(visSink / Math.max(0.1, e.sinkTotal), 0, 1), 1 / (e.dropCurvePow || 1.6));
       e.vertVisPrev = visSink;
     } else {
       e.vertVisPrev = visSink;
@@ -2983,7 +3116,8 @@ export function updateSwallow(dt) {
         // 基準を lean の入口にも適用し、収まらない物は帯3 (傾き・
         // 揺れ・音の全て無反応) にする。建物・住宅は bldFall の
         // 設計判断 (支持・重心で決める) のため対象外
-        if (band === 2 && !bigStruct && !poleFitsCut(e, D)) band = 3;
+        // v28: 判定を fitsCutLoose (角の許容込み) に差し替える
+        if (band === 2 && !bigStruct && !fitsCutLoose(e, D)) band = 3;
       } else if (fitL > D * 2.0) band = 3; // v15 (項目6): 移動体も同じ絶対条件を適用する
       else if (fitW <= D) band = 1; // 移動体は従来どおり size 判定 (帯1相当)
       // v24: 車 (駐車・走行とも) の入口を幾何条件へ揃える。直立の
@@ -3016,7 +3150,13 @@ export function updateSwallow(dt) {
       // 土台がカット円に収まる大きさならまっすぐ沈下 (poleVert) で
       // 即確定し、収まらない大きさは完全無反応 (揺れも戻す)。
       // 中心が開口の外にある場合は従来どおり下の帯判定へ落とす
-      const poleDone = poleClass && dist <= hr * RIM_IN;
+      // v28 (P3): 入口を土台半径ぶん前倒しする。従来は中心が開口
+      // (0.43D) に入る一点判定で、土台が表示円盤に触れてから
+      // 0.2〜0.3 秒の無反応区間があった。土台がカット円に触れた
+      // 時点で開始する (大きさの可否は poleFitsCut が担保し、
+      // 収まらない物は従来どおり完全無反応)
+      const poleBaseR = 0.5 * Math.min(e.fpEx ?? e.fpL ?? e.size ?? 0, e.fpEz ?? e.fpW ?? e.size ?? 0);
+      const poleDone = poleClass && dist <= hr * RIM_IN + poleBaseR;
       if (carTipStarted) { /* v24: この frame は車の縦倒し開始で処理済み */ }
       else if (poleDone) {
         if (e.wobbling) resetWobble(e);
@@ -3040,9 +3180,17 @@ export function updateSwallow(dt) {
         // 0.40 秒で捕捉開始)。縁接触だけの物は一切反応せず (v18 で
         // edge lean を全廃)、穴が覆いに行けば通常どおり落ちる
         if (dist <= trig && dist <= hr * RIM_IN) {
+          // v28 (P1-b): 縦落ちの開始側にも入口ゲートを置く。従来は
+          // 開始側にゲートがなく、確定 (commit) で弾かれるまでの
+          // hang/contact/wait が全部見え、cancel→再開の無限ループに
+          // なっていた (実測: 対角 3.75m の露店が D=3.6 で 3.2 秒
+          // 周期に傾いて戻り続けた)。収まらない静止物は開始自体
+          // しない (完全無反応)。建物・住宅は bldFall の設計判断
+          // のため対象外、移動体は従来どおり
+          const vertGateOk = !isStatic || e.kind === 'building' || e.kind === 'house' || fitsCutLoose(e, D);
           // v6: 大物の同時開始を 0.15s ずらし、隣同士の同時傾倒による
           // めり込みを抑える (開始待ちの間はそのまま留まる)
-          if (!((e.kind === 'house' || e.kind === 'building') && simTime - lastLargeSwallowT < 0.15)) {
+          if (vertGateOk && !((e.kind === 'house' || e.kind === 'building') && simTime - lastLargeSwallowT < 0.15)) {
             // v26: 電話ボックスは pole と同じ縦落ち構造で同じ
             // 症状 (沈んで戻る) を持つため、土台がカット円に収まる
             // 大きさならポール類のまっすぐ沈下 (poleVert) へ入れる

@@ -2,10 +2,10 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { hash2 } from './config.js?v=27';
-import { scene } from './engine.js?v=27';
-import { EDIBLE_DEFS, clearFallFlags, regEdible } from './edibles.js?v=27'; // v27 (B-5): clearFallFlags は edibles.js 定義 (ui.js 経由だと循環 import の評価順が壊れる)
-import { ROAD_XS, ROAD_ZS } from './town-data.js?v=27';
+import { hash2 } from './config.js?v=28';
+import { scene } from './engine.js?v=28';
+import { EDIBLE_DEFS, clearFallFlags, regEdible } from './edibles.js?v=28'; // v27 (B-5): clearFallFlags は edibles.js 定義 (ui.js 経由だと循環 import の評価順が壊れる)
+import { ROAD_XS, ROAD_ZS } from './town-data.js?v=28';
 
 export const LANE = 1.2;
 export const STOP_D = 5.4;
