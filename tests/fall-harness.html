@@ -53,6 +53,9 @@
 // v27 追加: 対角ゲートの回帰固定 (S57: magStand が D=2.7 で無反応 /
 // S58: 収まる D では落ちる / S59: 細長い小物の smallProp 対角
 // ゲート) と、リセット漏れ B-1/B-2 の回帰固定 (S60/S61)。
+// v29 追加: 建物の完落ゲート (S67: 収まらない建物は完全無反応) /
+// 進行の巻き戻し廃止と再開完落 (S68) / スライドの書き戻し (S69) /
+// 声の間引き (S70) / lean (mid) の間の圧縮 (S71)。
 // 各シナリオは数値計測 + 機械判定。
 // 結果は window.__harness.results に入り、画面にも表示される。
 // ============================================================
@@ -2536,6 +2539,234 @@ function findIsolatedCrate() {
   }
 }
 
+
+// ============================================================
+// v29 追加シナリオ (S67〜S71): 建物の完落ゲート (落とせない建物は
+// 完全無反応) / 建物の進行巻き戻し廃止と再開完落 / スライドの
+// 書き戻し / 声の間引き / lean (mid) の間の圧縮 の回帰固定
+// (実機FB 2026-12-28: 「ビルが落ちずに元の位置に戻る」「落ちない
+// のに動くから変」「声が大きい・長い」)
+// ============================================================
+{
+  const fpNear = (key, x, z, r = 9) => {
+    const list = (G().__fallProbe() || []).filter(p => p.key === key);
+    let best = null, bd = 1e18;
+    for (const p of list) { const d = (p.x - x) ** 2 + (p.z - z) ** 2; if (d < bd) { bd = d; best = p; } }
+    return bd <= r * r ? best : null;
+  };
+  const poseNear = (key, x, z) => {
+    const list = (G().__poseDebug(key) || []);
+    let best = null, bd = 1e18;
+    for (const p of list) { const d = (p.sx - x) ** 2 + (p.sz - z) ** 2; if (d < bd) { bd = d; best = p; } }
+    return best;
+  };
+  const pickBuilding = (pred, label) => {
+    for (const e of edibles()) {
+      if (e.kind !== 'building') continue;
+      const f = fpOf(e.key, e.x, e.z);
+      if (!f) continue;
+      const cand = { ...e, fpW: f.fpW, fpL: f.fpL, diag: Math.hypot(f.fpW, f.fpL) };
+      if (pred(cand)) return cand;
+    }
+    throw new Error('building not found: ' + label);
+  };
+
+  // ---- S67: 対角がカット円に収まらない建物は真下でも完全無反応 ----
+  {
+    let ok = false, detail = '';
+    try {
+      const tg = pickBuilding(e => e.height >= 14 && e.height <= 34 && e.diag >= 6, 'S67');
+      const D = +(tg.diag / 0.97 * 0.93).toFixed(2); // 対角がカット円の約1.08倍 = 完落できない
+      reset();
+      G().__setHoleDiameter(D); G().__setHolePos(tg.x, tg.z);
+      for (let t = 0; t < 3; t += 1 / 30) G().__stepSim(1 / 30);
+      const st = stateNear(tg.key, tg.x, tg.z);
+      const pd = poseNear(tg.key, tg.x, tg.z);
+      const fp = fpNear(tg.key, tg.x, tg.z, 4);
+      ok = !!st && st.state === 'idle' && !fp
+        && !!pd && pd.tiltFromStand <= 0.002
+        && Math.abs(pd.x - tg.x) <= 0.05 && Math.abs(pd.z - tg.z) <= 0.05;
+      detail = `建物[${tg.key} 対角=${tg.diag.toFixed(1)}m D=${D} (カット=${(0.97 * D).toFixed(1)})] 状態=${st ? st.state : '?'} 落下中エントリ=${!!fp} 傾き=${pd ? pd.tiltFromStand.toFixed(3) : '-'}rad 位置ずれ=${pd ? Math.hypot(pd.x - tg.x, pd.z - tg.z).toFixed(2) : '-'}m`;
+    } catch (err) { detail = '例外: ' + err.message; }
+    record('S67', 'v29: 完落できない建物は真下でも完全無反応 (傾き・スライド・開始なし)', ok ? 'PASS' : 'FAIL', detail);
+  }
+
+  // ---- S68: 沈みかけた建物は穴が離れても進行が巻き戻らず、戻れば続きから完落する ----
+  {
+    let ok = false, detail = '';
+    try {
+      const tg = pickBuilding(e => e.height >= 18 && e.height <= 40 && e.diag >= 10 && e.diag <= 22, 'S68');
+      const D = 26;
+      reset();
+      G().__setHoleDiameter(D); G().__setHolePos(tg.x, tg.z);
+      let metA = false, sinkInt = 0;
+      for (let t = 0; t < 8 && !metA; t += 1 / 30) {
+        G().__stepSim(1 / 30);
+        const fp = fpNear(tg.key, tg.x, tg.z);
+        if (fp && fp.physVisSink >= 2.0) { metA = true; sinkInt = fp.physSink; }
+      }
+      // 穴を 9m/s で +22.5m までドリフトし、1 秒保持する (建物の
+      // フットプリントが開口から完全に外れる距離まで離す)
+      let minSink = Infinity, goneB = false;
+      for (let t = 0; t < 2.5; t += 1 / 30) {
+        G().__setHolePos(tg.x + 9 * (t + 1 / 30), tg.z);
+        G().__stepSim(1 / 30);
+        const fp = fpNear(tg.key, tg.x, tg.z);
+        if (fp) minSink = Math.min(minSink, fp.physSink);
+        const st = stateNear(tg.key, tg.x, tg.z);
+        if (st && st.state === 'gone') { goneB = true; break; }
+      }
+      for (let t = 0; t < 1 && !goneB; t += 1 / 30) {
+        G().__setHolePos(tg.x + 22.5, tg.z);
+        G().__stepSim(1 / 30);
+        const fp = fpNear(tg.key, tg.x, tg.z);
+        if (fp) minSink = Math.min(minSink, fp.physSink);
+        const st = stateNear(tg.key, tg.x, tg.z);
+        if (st && st.state === 'gone') { goneB = true; break; }
+      }
+      const fpB = fpNear(tg.key, tg.x, tg.z);
+      const visB = fpB ? fpB.physVisSink : null;
+      // 穴を真下へ戻し、完落するかを見る
+      G().__setHoleDiameter(D); G().__setHolePos(tg.x, tg.z);
+      let goneC = false;
+      for (let t = 0; t < 10 && !goneC; t += 1 / 30) {
+        G().__stepSim(1 / 30);
+        const st = stateNear(tg.key, tg.x, tg.z);
+        if (st && st.state === 'gone') goneC = true;
+      }
+      if (minSink === Infinity) minSink = sinkInt;
+      ok = metA && !goneB && minSink >= sinkInt - 0.02
+        && visB !== null && visB <= 0.4 && goneC;
+      detail = `建物[${tg.key} 対角=${tg.diag.toFixed(1)}m D=${D}] 沈下到達=${metA} 離脱時内部進行=${sinkInt.toFixed(2)}m 離脱中の内部進行最小=${minSink.toFixed(2)}m 離脱後の可視沈下=${visB !== null ? visB.toFixed(2) : '-'}m 離脱中gone=${goneB} 戻し後完落=${goneC}`;
+    } catch (err) { detail = '例外: ' + err.message; }
+    record('S68', 'v29: 建物は穴が離れても進行が巻き戻らず、地表で待ち、戻れば続きから完落する', ok ? 'PASS' : 'FAIL', detail);
+  }
+
+  // ---- S69: スライドした建物は落下が終わっても元の位置へ戻らない ----
+  {
+    let ok = false, detail = '';
+    try {
+      const tg = pickBuilding(e => e.height >= 14 && e.height <= 40 && e.diag >= 8 && e.diag <= 23, 'S69');
+      const D = 26;
+      reset();
+      G().__setHoleDiameter(D); G().__setHolePos(tg.x + 10, tg.z);
+      let slideMax = 0, visAt = 0;
+      for (let t = 0; t < 1.5; t += 1 / 30) {
+        G().__stepSim(1 / 30);
+        const fp = fpNear(tg.key, tg.x, tg.z);
+        if (fp) { slideMax = Math.max(slideMax, fp.physSlide); visAt = fp.physVisSink; if (fp.physSlide >= 1.5) break; }
+      }
+      G().__setHolePos(150, 150); // 穴を遠くへ離す (落下は静止/終了する)
+      for (let t = 0; t < 3; t += 1 / 30) G().__stepSim(1 / 30);
+      const pd = poseNear(tg.key, tg.x, tg.z);
+      const st = stateNear(tg.key, tg.x, tg.z);
+      const kept = pd ? Math.hypot(pd.x - tg.x, pd.z - tg.z) : 0;
+      ok = slideMax >= 1.5 && !!pd && kept >= 1.2 && !!st && st.state !== 'gone';
+      detail = `建物[${tg.key}] スライド最大=${slideMax.toFixed(2)}m その時点の可視沈下=${visAt.toFixed(2)}m 離脱後の位置保持=${kept.toFixed(2)}m 状態=${st ? st.state : '?'}`;
+    } catch (err) { detail = '例外: ' + err.message; }
+    record('S69', 'v29: スライドの書き戻し (滑った建物は元の立位位置へスナップバックしない)', ok ? 'PASS' : 'FAIL', detail);
+  }
+
+  // ---- S70: 声の間引き (同時発音の上限と最小間隔) ----
+  {
+    let ok = false, detail = '';
+    try {
+      const W = G();
+      const zone = W.document.getElementById('joy-zone');
+      zone.dispatchEvent(new W.PointerEvent('pointerdown', { bubbles: true, pointerId: 1, clientX: 100, clientY: 100 }));
+      await sleep(400);
+      for (let i = 0; i < 30 && W.__sfxDebug().samples.loaded < 10; i++) await sleep(500);
+      const loaded = W.__sfxDebug().samples.loaded;
+      // (1) 単独の歩行者落下では声が鳴る。直前の落下の間引き窓が
+      // 残っている場合に備え、実時間で間隔を空けて最大3回試す
+      let played1 = 0, synth1 = 0;
+      for (let attempt = 0; attempt < 3 && played1 < 1 && synth1 < 1; attempt++) {
+        await sleep(700);
+        reset();
+        G().__setHoleDiameter(3);
+        const smp0 = W.__sfxDebug().samples.played, syn0 = W.__sfxDebug().layers.voice;
+        const eaten0 = G().__holeDebug().eaten;
+        for (let t = 0; t < 15; t += 1 / 30) {
+          const ws = G().__walkerDebug();
+          if (ws.length) G().__setHolePos(ws[0].x, ws[0].z);
+          G().__stepSim(1 / 30);
+          if (G().__holeDebug().eaten > eaten0) break;
+        }
+        played1 = Math.max(played1, W.__sfxDebug().samples.played - smp0);
+        synth1 = Math.max(synth1, W.__sfxDebug().layers.voice - syn0);
+      }
+      // (2) 大勢が一斉に落ちる場面では間引かれる
+      reset();
+      const ws = G().__walkerDebug();
+      let spot = null, bestN = -1;
+      for (const w of ws) {
+        let n = 0;
+        for (const o of ws) if (Math.hypot(o.x - w.x, o.z - w.z) <= 7) n++;
+        if (n > bestN) { bestN = n; spot = w; }
+      }
+      if (!spot) throw new Error('歩行者が見つからない');
+      const smp1 = W.__sfxDebug().samples.played, sup1 = W.__sfxDebug().samples.suppressed;
+      G().__setHoleDiameter(12); G().__setHolePos(spot.x, spot.z);
+      let maxActive = 0;
+      for (let t = 0; t < 1.5; t += 1 / 30) {
+        G().__stepSim(1 / 30);
+        maxActive = Math.max(maxActive, W.__sfxDebug().samples.activeVoices || 0);
+      }
+      const played2 = W.__sfxDebug().samples.played - smp1;
+      const suppressed2 = W.__sfxDebug().samples.suppressed - sup1;
+      ok = loaded >= 10 && (played1 >= 1 || synth1 >= 1)
+        && maxActive <= 2 && suppressed2 >= 1 && played2 <= 8;
+      detail = `サンプル読込=${loaded} 単独落下: 実音声=${played1} 合成=${synth1} / 密集落下: 実音声=${played2} 間引き=${suppressed2} 同時発音最大=${maxActive}`;
+    } catch (err) { detail = '例外: ' + err.message; }
+    record('S70', 'v29: 声は単独では鳴り、大勢の同時落下では間引かれる (同時発音≤2)', ok ? 'PASS' : 'FAIL', detail);
+  }
+
+  // ---- S71: lean (mid) の間の圧縮 (LEAN_TIME 0.42→0.30) ----
+  {
+    let ok = false, detail = '';
+    try {
+      // lean へ入る条件: 帯2 (短辺が開口より大きい) かつ
+      // fitsCutLoose (短辺 <= 0.97D かつ長辺 <= D) を満たす中物。
+      // 径は候補ごとに計算し、3条件に余裕を持って収まる物を選ぶ
+      let tg = null, D = 0;
+      for (const e of edibles()) {
+        if (e.kind !== 'mid' || e.height < 1.5) continue;
+        const f = fpOf(e.key, e.x, e.z);
+        if (!f || f.fpL < 2 || f.fpL > 6) continue;
+        const Dc = +(f.fpL * 1.02).toFixed(2);
+        if (f.fpW > 0.86 * Dc + 0.03 && f.fpW <= 0.97 * Dc - 0.03 && f.fpL <= Dc) {
+          tg = { ...e, fpW: f.fpW, fpL: f.fpL }; D = Dc; break;
+        }
+      }
+      if (!tg) throw new Error('mid 対象が見つからない');
+      reset();
+      G().__setHoleDiameter(D); G().__setHolePos(tg.x, tg.z);
+      let leanT = null, prog = null, cov = null;
+      for (let t = 0; t < 3; t += 1 / 30) {
+        G().__stepSim(1 / 30);
+        const st = stateNear(tg.key, tg.x, tg.z);
+        if (leanT === null && st && st.state === 'leaning') leanT = t;
+        if (leanT !== null && t >= leanT + 0.2 - 1e-9) {
+          const ep = (G().__edibleProbe(tg.key) || []).sort((a, b) => ((a.x - tg.x) ** 2 + (a.z - tg.z) ** 2) - ((b.x - tg.x) ** 2 + (b.z - tg.z) ** 2))[0];
+          const fp = fpNear(tg.key, tg.x, tg.z, 4);
+          prog = fp ? fp.leanProg : null;
+          cov = ep ? ep.leanCov : null;
+          break;
+        }
+        if (st && st.state === 'swallowing') { prog = 1; break; } // 0.2 秒以内に確定した場合は満点扱い
+      }
+      // 覆われ率から進行速度 rate を再計算し、新旧 LEAN_TIME の中間を閾値にする
+      let thr = null;
+      if (cov !== null && cov > 0.18) {
+        const rate = 0.65 + 0.35 * Math.min(1, (cov - 0.18) / (0.55 - 0.18));
+        thr = 0.2 * rate * (1 / 0.30 + 1 / 0.42) / 2;
+      }
+      ok = prog !== null && thr !== null && prog >= thr;
+      detail = `中物[${tg.key} fp=${tg.fpW.toFixed(2)}x${tg.fpL.toFixed(2)} D=${D}] lean開始=${leanT !== null} 0.2秒時点の進行=${prog !== null ? prog.toFixed(3) : '-'} 覆われ率=${cov !== null ? cov.toFixed(2) : '-'} 閾値 (新旧中間)=${thr !== null ? thr.toFixed(3) : '-'}`;
+    } catch (err) { detail = '例外: ' + err.message; }
+    record('S71', 'v29: lean (mid) の進行が速くなった (LEAN_TIME 0.42→0.30)', ok ? 'PASS' : 'FAIL', detail);
+  }
+}
 
 const fails = results.filter(r => r.status === 'FAIL').length;
 log(`\n=== 完了: PASS=${results.filter(r => r.status === 'PASS').length} FAIL=${fails} SKIP=${results.filter(r => r.status === 'SKIP').length} ===`,
