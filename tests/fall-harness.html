@@ -50,6 +50,9 @@
 // 沈下量ゼロ (ii) 穴が離れた建物は横倒し (約80°以上) で静止
 // (iii) 横倒しの建物は穴が戻れば飲める (iv) 落下中に opacity は
 // 変化しない (v) 建物クラス別の所要時間が上限内。
+// v27 追加: 対角ゲートの回帰固定 (S57: magStand が D=2.7 で無反応 /
+// S58: 収まる D では落ちる / S59: 細長い小物の smallProp 対角
+// ゲート) と、リセット漏れ B-1/B-2 の回帰固定 (S60/S61)。
 // 各シナリオは数値計測 + 機械判定。
 // 結果は window.__harness.results に入り、画面にも表示される。
 // ============================================================
@@ -259,6 +262,11 @@ async function ratioCase(id, ratioWanted) {
 // ---- S6: 倒れた物が地面に接地して静止する ----
 // 倒れ (topple) が起きるのは帯2 (fpW が穴の 0.86〜1.22 倍) でキャッチ
 // 開始距離より遠くに留まった物。候補を実測フットプリントで探す
+// v27 注記: 対角ゲート導入で、候補 (treeS 1.7x1.7, 対角 2.40m) は
+// D=1.6 (カット 1.55m) では「一番大きい部分が入らない」ため
+// 無反応が正しい挙動になった (ユーザーの magStand 却下と同じ
+// ルール)。このシナリオの前提は v27 で変わっており、判定の
+// 読み替えは未実施 (記録は workspace の v27 修正記録を参照)
 {
   reset();
   let cand = null;
@@ -2226,6 +2234,166 @@ function findIsolatedCrate() {
       detail = `中層[${mid.key} h=${mid.height.toFixed(0)}] 所要=${rMid.dur}s / 最高層[megaTorre h=${high.height.toFixed(0)}] 所要=${rHigh.dur}s (最大穴34) / 加速: 角度35%到達は tip の ${(frac35 !== null ? (frac35 * 100).toFixed(0) : '-')} % 地点 (均一速度なら 35%)`;
     } catch (err) { detail = '例外: ' + err.message; }
     record('S56', '絶対条件(v): 建物クラス別の所要時間が上限内で、倒れが加速する', ok ? 'PASS' : 'FAIL', detail);
+  }
+}
+
+// ============================================================
+// v27 追加シナリオ (S57〜S61): 対角ゲートとリセット漏れの回帰固定
+// (実機FB 2026-12-28: magStand が対角で入らない穴に lean で完落
+// した件と、全体レビューで見つかったリセット漏れ B-1/B-2)
+// ============================================================
+{
+  // ---- S57: magStand は D=2.7 では lean・音・消滅なし (対角ゲート) ----
+  {
+    let ok = false, detail = '';
+    try {
+      reset();
+      const tg = findEdible(e => e.key === 'magStand' && Math.abs(e.size - 2.53) < 0.15, 'S57 magStand');
+      const f = fpOf(tg.key, tg.x, tg.z);
+      const diag = Math.hypot(f.fpW, f.fpL);
+      const logBefore = (G().__swallowLog || []).filter(ev => ev.key === 'magStand').length;
+      G().__setHoleDiameter(2.7);
+      G().__setHolePos(tg.x, tg.z);
+      // v27 追記: 対象個体そのものの行を座標一致で追う。全走では
+      // stateNear (最近傍) が前シナリオの残状態を持つ近隣個体を
+      // 拾い、対象自身は無反応でも傾きだけ拾うことがあった
+      // (切り分け済み: 同一条件の単独再現では対象の傾きは 6 秒間
+      // 0.000、状態遷移・揺れ・落下ログすべてゼロ)
+      const selfRow = () => (G().__edibleProbe('magStand') || [])
+        .find(q => Math.abs(q.x - tg.x) < 0.05 && Math.abs(q.z - tg.z) < 0.05);
+      let maxTilt = 0, everNotIdle = false;
+      for (let t = 0; t < 3; t += 1 / 30) {
+        G().__stepSim(1 / 30);
+        const st = selfRow();
+        if (st) {
+          if (st.state !== 'idle') everNotIdle = true;
+          maxTilt = Math.max(maxTilt, st.tilt || 0);
+        }
+      }
+      const evCount = (G().__swallowLog || []).filter(ev => ev.key === 'magStand').length - logBefore;
+      const stEnd = selfRow();
+      ok = !everNotIdle && !!stEnd && stEnd.state === 'idle' && maxTilt < 0.005 && evCount === 0;
+      detail = `対角=${diag.toFixed(2)}m / D=2.7 (カット=${(0.97 * 2.7).toFixed(2)}) 非idle遷移=${everNotIdle} 最大傾き=${maxTilt.toFixed(3)} 落下ログ新規=${evCount}件 終端=${stEnd ? stEnd.state : '-'}`;
+    } catch (err) { detail = '例外: ' + err.message; }
+    record('S57', 'v27: magStand は D=2.7 では lean・揺れ・消滅なし (対角ゲート)', ok ? 'PASS' : 'FAIL', detail);
+  }
+
+  // ---- S58: magStand は対角がカット円に収まる D では通常どおり落ちる ----
+  {
+    let ok = false, detail = '';
+    try {
+      reset();
+      const tg = findEdible(e => e.key === 'magStand' && Math.abs(e.size - 2.53) < 0.15, 'S58 magStand');
+      const r = runFall(tg, { D: 4.1, pos: { x: tg.x, z: tg.z }, maxSec: 8 });
+      ok = r.gone;
+      detail = `gone=${r.gone} 所要=${r.dur.toFixed(2)}s 終端=${r.endState}`;
+    } catch (err) { detail = '例外: ' + err.message; }
+    record('S58', 'v27: magStand は D=4.1 (対角 3.75m がカット円に収まる) では通常どおり落ちる', ok ? 'PASS' : 'FAIL', detail);
+  }
+
+  // ---- S59: 細長い小物 (smallProp) の対角ゲート ----
+  {
+    let ok = false, detail = '', skipped = false;
+    try {
+      reset();
+      let cand = null;
+      for (const key of ['parkBench', 'aoBench', 'pBench', 'kkBench', 'rBench', 'picnic']) {
+        const list = G().__footprintDebug(key) || [];
+        for (const f of list) {
+          const diag = Math.hypot(f.fpW, f.fpL);
+          const a = f.height / Math.max(0.3, f.fpW); // fallClassOf の 'prop' 相当域 (flat/pole を除く)
+          if (f.height <= 2.0 && f.fpW <= 1.6 && diag >= 1.5 && diag <= 2.6 && a > 0.55 && a < 2.6
+            && f.kind !== 'building' && f.kind !== 'house') { cand = { ...f, diag }; break; }
+        }
+        if (cand) break;
+      }
+      if (!cand) { skipped = true; detail = '対象候補 (細長い小物) が見つからない'; }
+      else {
+        const Dng = Math.max(cand.fpL * 1.02, cand.diag / 0.97 * 0.90); // 対角がカット円を超える D
+        const rNg = runFall(cand, { D: Dng, pos: { x: cand.x, z: cand.z }, maxSec: 5 });
+        reset();
+        const Dok = cand.diag / 0.97 * 1.12; // 対角がカット円に収まる D
+        const rOk = runFall(cand, { D: Dok, pos: { x: cand.x, z: cand.z }, maxSec: 6 });
+        ok = !rNg.gone && rOk.gone;
+        detail = `対象=${cand.key} fp=${cand.fpW.toFixed(2)}x${cand.fpL.toFixed(2)} 対角=${cand.diag.toFixed(2)} / D=${Dng.toFixed(2)} (カット=${(0.97 * Dng).toFixed(2)}) gone=${rNg.gone} 終端=${rNg.endState} / D=${Dok.toFixed(2)} gone=${rOk.gone}`;
+      }
+    } catch (err) { detail = '例外: ' + err.message; }
+    record('S59', 'v27: 細長い小物は対角がカット円を超える間は落ちず、収まれば落ちる (smallProp 対角ゲート)', skipped ? 'SKIP' : ok ? 'PASS' : 'FAIL', detail);
+  }
+
+  // ---- S60 (B-1): 倒れた obj をリセットすると判定中心が立位へ戻る ----
+  {
+    let ok = false, detail = '';
+    try {
+      const tg = findEdible(e => e.kind === 'building' && e.height >= 14 && e.height <= 34, 'S60 building');
+      const D = +(Math.max(tg.fpL * 1.12, tg.fpW / 0.86 * 1.05)).toFixed(2);
+      reset();
+      G().__setHoleDiameter(D); G().__setHolePos(tg.x, tg.z);
+      let tipped = false;
+      for (let t = 0; t < 8; t += 1 / 30) {
+        G().__stepSim(1 / 30);
+        const fp = (G().__fallProbe() || []).find(p => p.key === tg.key && Math.abs(p.x - tg.x) < 3 && Math.abs(p.z - tg.z) < 3);
+        if (fp && fp.bldPhase === 'tip' && fp.bldAngle > 0.35) { tipped = true; break; }
+        const st = stateNear(tg.key, tg.x, tg.z);
+        if (st && st.state === 'gone') break;
+      }
+      G().__setHolePos(tg.x + 120, tg.z + 120); // 穴を大きく離して横倒し静止させる
+      let toppledPose = null;
+      for (let t = 0; t < 10; t += 1 / 30) {
+        G().__stepSim(1 / 30);
+        const pd = (G().__poseDebug(tg.key) || [])
+          .sort((a, b2) => ((a.sx - tg.x) ** 2 + (a.sz - tg.z) ** 2) - ((b2.sx - tg.x) ** 2 + (b2.sz - tg.z) ** 2))[0];
+        if (pd && pd.toppled) { toppledPose = pd; break; }
+      }
+      if (!toppledPose) { detail = `横倒し静止に至らなかった (tip開始=${tipped})`; }
+      else {
+        const standX = toppledPose.sx, standZ = toppledPose.sz;
+        const driftBefore = Math.hypot(toppledPose.x - standX, toppledPose.z - standZ);
+        G().__resetTown();
+        G().__stepSim(0.25);
+        const pd2 = (G().__poseDebug(tg.key) || [])
+          .sort((a, b2) => ((a.sx - standX) ** 2 + (a.sz - standZ) ** 2) - ((b2.sx - standX) ** 2 + (b2.sz - standZ) ** 2))[0];
+        const driftAfter = pd2 ? Math.hypot(pd2.x - standX, pd2.z - standZ) : null;
+        ok = !!pd2 && !pd2.toppled && driftAfter !== null && driftAfter < 0.6 && pd2.tiltFromStand < 0.02;
+        detail = `横倒し時の中心ずれ=${driftBefore.toFixed(2)}m → リセット後=${driftAfter !== null ? driftAfter.toFixed(2) : '-'}m / toppled=${pd2 ? pd2.toppled : '-'} 傾き=${pd2 ? pd2.tiltFromStand.toFixed(3) : '-'}`;
+      }
+    } catch (err) { detail = '例外: ' + err.message; }
+    record('S60', 'v27: 倒れた obj をリセットすると判定中心 (e.pos) が立位位置へ戻る (B-1)', ok ? 'PASS' : 'FAIL', detail);
+  }
+
+  // ---- S61 (B-2): 落下中の車をリセットすると姿勢が直立へ戻る ----
+  {
+    let ok = false, detail = '';
+    try {
+      reset();
+      const cars0 = G().__carDebug();
+      const ci = cars0.findIndex(c => !c.dead);
+      if (ci < 0) throw new Error('car not found');
+      G().__setHoleDiameter(6);
+      let maxTilt = 0, falling = false;
+      for (let t = 0; t < 10; t += 1 / 30) {
+        const c = G().__carDebug()[ci];
+        if (!c) break;
+        G().__setHolePos(c.x, c.z); // 穴を車へ追随させて落下させる
+        G().__stepSim(1 / 30);
+        const c2 = G().__carDebug()[ci];
+        if (c2 && c2.edible === 'swallowing') {
+          falling = true;
+          maxTilt = Math.max(maxTilt, Math.hypot(c2.rotX || 0, c2.rotZ || 0));
+          if (maxTilt > 0.08) break;
+        }
+      }
+      if (!falling || maxTilt <= 0.08) { detail = `車の落下/傾きを再現できなかった (falling=${falling} maxTilt=${maxTilt.toFixed(3)})`; }
+      else {
+        G().__resetTown();
+        G().__stepSim(0.5);
+        const c3 = G().__carDebug()[ci];
+        const tiltAfter = c3 ? Math.hypot(c3.rotX || 0, c3.rotZ || 0) : null;
+        ok = !!c3 && tiltAfter !== null && tiltAfter < 0.02 && c3.edible === 'idle';
+        detail = `落下中の傾き=${maxTilt.toFixed(3)} → リセット後=${tiltAfter !== null ? tiltAfter.toFixed(3) : '-'} / edible=${c3 ? c3.edible : '-'}`;
+      }
+    } catch (err) { detail = '例外: ' + err.message; }
+    record('S61', 'v27: 落下中の車をリセットすると姿勢が直立へ戻る (B-2)', ok ? 'PASS' : 'FAIL', detail);
   }
 }
 

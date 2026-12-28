@@ -68,17 +68,17 @@
 // リファクタリング (v17.1): 機能ごとにモジュール分割した。main.js は
 // 全モジュールの import とメインループ・起動シーケンスを担う。
 import * as THREE from 'three';
-import { AUTOTEST, GROWTH_PARAM, TOPVIEW, WORLD, camSnapPending, setCamSnapPending } from './config.js?v=26';
-import { DOM } from './dom.js?v=26';
-import { HOLE_CUT, SUN_TEXEL, _sunX, _sunY, camDistFor, camDistSmooth, camOffset, camPulse, camera, growthSmooth, growthT, renderer, scene, setCamDistSmooth, setCamPulse, setGrowthSmooth, setGrowthT, sun } from './engine.js?v=26';
-import { finishLoadProgress } from './loader.js?v=26';
-import { buildCity } from './town-build.js?v=26';
-import { cars, setSimTime, simTime, updateTraffic } from './traffic.js?v=26';
-import { buildWalkers, updateWalkers, walkers } from './walkers.js?v=26';
-import { buildAnimals, updateAnimals } from './animals.js?v=26';
-import { HOLE_D0, HOLE_DMAX, applyHoleScale, buildHole, groundYAt, holeCutYAt, holeGroundY, holeGroup, holeState, setHoleGroundY, updateXray } from './hole.js?v=26';
-import { updateSwallow } from './fall.js?v=26';
-import { inputVector } from './input.js?v=26';
+import { AUTOTEST, GROWTH_PARAM, TOPVIEW, WORLD, camSnapPending, setCamSnapPending } from './config.js?v=27';
+import { DOM } from './dom.js?v=27';
+import { HOLE_CUT, SUN_TEXEL, _sunX, _sunY, camDistFor, camDistSmooth, camOffset, camPulse, camera, growthSmooth, growthT, renderer, scene, setCamDistSmooth, setCamPulse, setGrowthSmooth, setGrowthT, sun } from './engine.js?v=27';
+import { finishLoadProgress } from './loader.js?v=27';
+import { buildCity } from './town-build.js?v=27';
+import { cars, setSimTime, simTime, updateTraffic } from './traffic.js?v=27';
+import { buildWalkers, updateWalkers, walkers } from './walkers.js?v=27';
+import { buildAnimals, updateAnimals } from './animals.js?v=27';
+import { HOLE_D0, HOLE_DMAX, applyHoleScale, buildHole, groundYAt, holeCutYAt, holeGroundY, holeGroup, holeState, setHoleGroundY, updateXray } from './hole.js?v=27';
+import { updateSwallow } from './fall.js?v=27';
+import { inputVector } from './input.js?v=27';
 
 const clock = new THREE.Clock();
 const camTarget = new THREE.Vector3();
