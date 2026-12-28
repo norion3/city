@@ -2,9 +2,9 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { M } from './loader.js?v=28';
-import { holeState } from './hole.js?v=28';
-import { fallClassOf, fallTotalOf } from './fall.js?v=28';
+import { M } from './loader.js?v=29';
+import { holeState } from './hole.js?v=29';
+import { fallClassOf, fallTotalOf } from './fall.js?v=29';
 
 export let AC = null, sfxMaster = null, sfxNoiseBuf = null;
 export let sfxMuted = false; // v12: 音量ボタンで切り替えるミュート状態
@@ -208,7 +208,7 @@ window.__sfxDebug = () => ({
   recovery: { flag: needsAudioRecovery, hardInits: sfxHardInits, pending: pendingTouchendUnlock, confirms: sfxConfirmPlayed },
   suck: { played: sfxSuckPlayed, lastKind: sfxSuckLastKind, lastDur: sfxSuckLastDur, lastAtt: sfxSuckLastAtt },
   layers: { metal: sfxMetalPlayed, voice: sfxVoicePlayed, rumble: sfxRumblePlayed, rumblesActive: sfxActiveRumbles }, // v18: 素材別レイヤーの発音数
-  samples: { loaded: Object.keys(voiceBuffers).length, played: sfxSamplePlayed, lastName: sfxSampleLastName }, // v25: 実音声サンプル
+  samples: { loaded: Object.keys(voiceBuffers).length, played: sfxSamplePlayed, lastName: sfxSampleLastName, suppressed: sfxVoiceSuppressed, activeVoices: sfxVoiceActive }, // v25: 実音声サンプル / v29: 間引きの実施数と同時発音数
 });
 // v14 (項目3): 音の作り直し。v12 の Kenney drop ポップ (重心
 // 715〜780Hz、0.19s の単音) は実機で「ペコンペコンという高い音」と
@@ -324,6 +324,11 @@ export function sfxMetalBurst(att = 1) {
 // より「わっ」という短い発声に寄せ、音量は控えめにする
 export function sfxVoice(att = 1) {
   if (!AC) return;
+  // v29: 実音声と同じ最小間隔で間引く (サンプル未デコード時の
+  // フォールバックが、連続落下で重なって鳴り続けないように)。
+  // 判定は performance 基準 (sfxPlaySample と同じ)
+  if (performance.now() / 1000 - sfxVoiceLastT < VOICE_MIN_INTERVAL) return;
+  sfxVoiceLastT = performance.now() / 1000;
   const t0 = AC.currentTime;
   const det = 0.92 + Math.random() * 0.16;
   const f0 = 820 * det;
@@ -395,16 +400,80 @@ export async function loadVoiceSamples() {
   }));
 }
 export let sfxSamplePlayed = 0, sfxSampleLastName = null;
+/* ---------- v29: 声の均し・短縮・間引き (ユーザーFB 2026-12-28) ----------
+ * 「人間や動物で音が大きすぎる声がある、ゲームの邪魔」「長い間
+ * 声が出続けるのも煩い」への対策。実測 (デコード済みバッファの
+ * RMS/ピーク/実質区間) では、男声の悲鳴2点の RMS が 0.51/0.45 で
+ * 女声 (0.12〜0.14) の約3.5〜4倍あり、ピーク正規化のまま一律の
+ * ゲインで鳴らしていたため男声だけが突出していた。動物では
+ * ハト (RMS 0.27) が突出し、犬・カモ等は鳴きの実質が 0.2〜0.7 秒
+ * しかないのに 1.2〜1.8 秒のクリップ全長を鳴らしていた。
+ * 対策は3点:
+ *   (1) 均し: クリップごとのゲイン係数 VOICE_NORM で RMS を
+ *       人声 0.13 / 動物 0.12 へ揃える (係数は実測 RMS から算出、
+ *       0.25〜1.30 にクランプ)。基礎音量も人声 0.17→0.13、
+ *       動物 0.14→0.11 へ下げ、吸い込み音より前に出ない水準にする
+ *   (2) 短縮: 再生は VOICE_TRIM の区間 (鳴きの実質部分。開始は
+ *       エネルギー立ち上がり位置、長さは人声最大 0.9 秒 / 動物
+ *       最大 0.8 秒) だけにし、末尾 0.18 秒でフェードアウトする
+ *   (3) 間引き: 実音声の同時発音は最大 2 件、開始の最小間隔は
+ *       0.30 秒。間引いた場合は「鳴らした扱い」(true) を返し、
+ *       合成音フォールバックが重なって鳴り続ける事態を防ぐ。
+ *       合成音フォールバック (sfxVoice) にも同じ最小間隔を適用 */
+export const VOICE_NORM = {
+  'voice-m-scream-a': 0.26, 'voice-m-scream-b': 0.29, // RMS 0.508 / 0.445
+  'voice-f-scream-a': 0.90, 'voice-f-shout-a': 1.06, 'voice-f-shout-b': 1.13, // RMS 0.144 / 0.123 / 0.115
+  'dog-a': 0.78, 'dog-b': 0.99, 'cat': 0.67, 'duck': 1.30, // RMS 0.154 / 0.121 / 0.180 / 0.073
+  'goose': 0.97, 'pigeon': 0.45, 'chick': 0.74, 'squirrel': 1.24, // RMS 0.124 / 0.267 / 0.161 / 0.097
+};
+export const VOICE_TRIM = { // { off: 開始位置 (秒), dur: 再生長 (秒, バッファ基準) }
+  'voice-m-scream-a': { off: 0.03, dur: 0.90 }, 'voice-m-scream-b': { off: 0.03, dur: 0.90 },
+  'voice-f-scream-a': { off: 0.50, dur: 0.60 }, 'voice-f-shout-a': { off: 0.01, dur: 0.45 },
+  'voice-f-shout-b': { off: 0.01, dur: 0.50 },
+  'dog-a': { off: 0.05, dur: 0.35 }, 'dog-b': { off: 0.25, dur: 0.55 },
+  'cat': { off: 0.00, dur: 0.80 }, 'duck': { off: 0.01, dur: 0.30 },
+  'goose': { off: 0.45, dur: 0.85 }, 'pigeon': { off: 0.00, dur: 0.80 },
+  'chick': { off: 0.15, dur: 0.50 }, 'squirrel': { off: 0.00, dur: 0.80 },
+};
+export const VOICE_MAX_ACTIVE = 2;      // 実音声の同時発音の上限
+export const VOICE_MIN_INTERVAL = 0.30; // 声の開始の最小間隔 (秒)
+export let sfxVoiceActive = 0, sfxVoiceSuppressed = 0, sfxVoiceLastT = -1e9;
 export function sfxPlaySample(name, att = 1, rate = 1, vol = 0.17) {
   const buf = voiceBuffers[name];
   if (!AC || !buf || !sfxMaster) return false;
+  // v29 (3): 間引き。同時発音の上限か最小間隔に触れたら鳴らさず、
+  // 「鳴らした扱い」で返してフォールバックの重なりを防ぐ。
+  // 間隔の判定は performance 基準にする (sfxTopple と同じ)。
+  // AudioContext.currentTime はヘッドレスや復旧直後に進まない
+  // 場合があり、間隔ゲートが永久に閉じる経路を断つため
+  const now = performance.now() / 1000;
+  if (sfxVoiceActive >= VOICE_MAX_ACTIVE || now - sfxVoiceLastT < VOICE_MIN_INTERVAL) {
+    sfxVoiceSuppressed++;
+    return true;
+  }
   try {
+    // v29 (2): 鳴きの実質区間だけを再生し、末尾はフェードアウト
+    const trim = VOICE_TRIM[name];
+    const cap = VOICE_FILES.animal.includes(name) ? 0.8 : 0.9;
+    const off = trim ? trim.off : 0;
+    const durB = Math.min(trim ? trim.dur : cap, Math.max(0.05, buf.duration - off));
+    const wall = durB / Math.max(0.2, rate); // 再生速度を込めた実時間の長さ
+    // v29 (1): クリップごとの RMS 均し係数を掛ける
+    const peak = vol * att * (VOICE_NORM[name] ?? 1);
     const src = AC.createBufferSource();
     src.buffer = buf;
     src.playbackRate.value = rate;
-    const g = AC.createGain(); g.gain.value = vol * att;
+    const g = AC.createGain();
+    const t0 = AC.currentTime;
+    g.gain.setValueAtTime(0, t0);
+    g.gain.linearRampToValueAtTime(peak, t0 + 0.01);
+    g.gain.setValueAtTime(peak, t0 + Math.max(0.01, wall - 0.18));
+    g.gain.linearRampToValueAtTime(0.0001, t0 + wall);
     src.connect(g); g.connect(sfxMaster);
-    src.start();
+    src.start(t0, off, durB + 0.05);
+    src.stop(t0 + wall + 0.1);
+    sfxVoiceActive++; sfxVoiceLastT = now;
+    setTimeout(() => { sfxVoiceActive = Math.max(0, sfxVoiceActive - 1); }, wall * 1000 + 120);
     sfxSamplePlayed++; sfxSampleLastName = name;
     return true;
   } catch (_) { return false; }
@@ -428,7 +497,7 @@ export function sfxSampleVoice(e, att = 1) {
   const name = names[Math.floor(Math.random() * names.length)];
   let rate = 0.92 + Math.random() * 0.16; // 繰り返し感を減らす微振れ
   if (pool === 'kid') rate *= 1.2 + Math.random() * 0.15; // 子供は女声プールを高めに再生
-  return sfxPlaySample(name, att, rate, 0.17); // 音量は合成音 sfxVoice と同水準
+  return sfxPlaySample(name, att, rate, 0.13); // v29: 基礎音量を 0.17→0.13 へ下げ、クリップごとの均し (VOICE_NORM) と併せて吸い込み音より前に出ない水準にする
 }
 // 動物の鳴き声 (種類ごと)。専用素材のない種は近い声の再生速度で代用:
 // ディンゴ=犬×0.9 / チワワ=犬×1.3 / キツネ=犬の単発×1.35 /
@@ -446,7 +515,7 @@ export function sfxSampleAnimal(e, att = 1) {
   }[base];
   if (!M) return false;
   const [name, rate] = M[Math.floor(Math.random() * M.length)];
-  return sfxPlaySample(name, att, rate * (0.95 + Math.random() * 0.1), 0.14);
+  return sfxPlaySample(name, att, rate * (0.95 + Math.random() * 0.1), 0.11); // v29: 基礎音量 0.14→0.11 (均しと併用)
 }
 // 建物ランブル: 傾いて沈む間ずっと続く低域ノイズ。開始時1回の
 // 衝撃音で終わらせず、落下総時間に合わせて持続させる。同時発音は

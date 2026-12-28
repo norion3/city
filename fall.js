@@ -2,14 +2,14 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { scene } from './engine.js?v=28';
-import { M } from './loader.js?v=28';
-import { EDIBLE_DEFS, _zeroM4, edibles } from './edibles.js?v=28';
-import { cars, simTime } from './traffic.js?v=28';
-import { walkers } from './walkers.js?v=28';
-import { animals } from './animals.js?v=28';
-import { EAT_C, EAT_P, HOLE_DMAX, applyHoleScale, groundYAt, holeGroundY, holeState, pitDepthFor } from './hole.js?v=28';
-import { sfxDrop, sfxGrowthCheck, sfxTopple } from './audio.js?v=28';
+import { scene } from './engine.js?v=29';
+import { M } from './loader.js?v=29';
+import { EDIBLE_DEFS, _zeroM4, edibles } from './edibles.js?v=29';
+import { cars, simTime } from './traffic.js?v=29';
+import { walkers } from './walkers.js?v=29';
+import { animals } from './animals.js?v=29';
+import { EAT_C, EAT_P, HOLE_DMAX, applyHoleScale, groundYAt, holeGroundY, holeState, pitDepthFor } from './hole.js?v=29';
+import { sfxDrop, sfxGrowthCheck, sfxTopple } from './audio.js?v=29';
 
 export const HANG_DUR = { prop: 0.11, mid: 0.22, car: 0.28, house: 0.44, building: 0.55 };
 export const TIP_DUR = { prop: 0.26, mid: 0.36, car: 0.44, house: 0.68, building: 0.95 };
@@ -585,7 +585,10 @@ export function poseBldPhys(e) {
   // 進んで支持が外れた分だけ沈んでいく。真下に穴があるのに沈まない
   // 詰まりは、覆われ率が高い建物では四隅がカット円内に入るため
   // 起きない (カット円内は拘束対象外)
-  const lift = hullLiftGround(e, _pv, _q2);
+  // v29: 建物は上限なし版で解く (3m 以上沈んだ後に穴が横移動すると、
+  // 深い点が浅い層を経由せずカット円外へ出て、通常版ではリフトが
+  // 効かず穴のない地面へ沈み続けた実測への対策)
+  const lift = hullLiftGround(e, _pv, _q2, true);
   if (lift > 0.002) _pv.y += lift;
   e.physVisSink = Math.max(0, e.physSink - (lift > 0.002 ? lift : 0));
   applyEdiblePose(e, _pv, _q2);
@@ -700,14 +703,23 @@ export function updateBldFall(e, dt) {
   e.vertH = vertExt;
   e.sinkTotal = vertExt + margin + fadeExtra;
   poseBldPhys(e);
-  /* 可視沈下を超える内部進行は持たない。穴が離れた建物の沈下が
-   * 静置リフトに隠れて保持され、再接近で一気に完走する v15.3 型
-   * の不具合と、穴のない地面へ沈んで見える絵の両方を防ぐ */
-  if (e.physSink > e.physVisSink + 0.35) {
-    e.physSink = e.physVisSink + 0.35;
-    e.physSinkVel = Math.min(e.physSinkVel, 3.0); // v21: 1.0→3.0 (クランプ解除後の再加速の鈍さを緩和)
-  }
+  /* v29: 内部進行 (physSink) は絶対に巻き戻さない。旧実装は
+   * 「可視沈下 + 0.35m」を超えた分を毎フレーム切り捨てていた
+   * ため、穴が離れて可視沈下が 0 へ戻ると内部進行も 0.35m まで
+   * 消え、穴が戻っても最初から沈み直す「元の位置に戻る」症状に
+   * なっていた (実機FB 2026-12-28)。代わりに、可視沈下から
+   * 0.35m 以上先行している間は積分だけを止める (ブレーキ)。
+   * 進行は保持され、穴が戻れば可視沈下が追いついて続きから
+   * 沈む。穴が離れている間の見た目 (地表への静置) は
+   * poseBldPhys の地面拘束が担い、穴のない地面へ沈むことはない */
+  if (e.physSink > e.physVisSink + 0.35) e.physSinkVel = 0;
   e.bldSink = e.physVisSink;
+  // v29: スライドの書き戻し。スライド量を論理位置 e.pos へ同期
+  // する。旧実装は physBasePos が再開始のたびに e.pos から作り
+  // 直され、滑った分 (実測で最大約9.6m) が消えて建物が元の
+  // 立位位置へスナップバックする経路が残っていた
+  e.pos.x = e.physBasePos.x + e.physSlideX;
+  e.pos.z = e.physBasePos.z + e.physSlideZ;
   fadeBySink(e, e.physVisSink);
   // v16 の全経路共通規則: 発音は沈下が実際に進むフレームで1回だけ
   if (e.physVisSink > 0.03) { e.sinkCommit = true; sinkSoundTry(e); }
@@ -1005,6 +1017,35 @@ export function fitsCutLoose(e, D) {
   const a = e.fpEx ?? e.fpL ?? e.size ?? 0;
   const b = e.fpEz ?? e.fpW ?? e.size ?? 0;
   return Math.min(a, b) <= CUT_R * d && Math.max(a, b) <= d;
+}
+/* ---------- v29: 建物の開始ゲート (今の穴で完落できるか) ----------
+ * ユーザーFB (2026-12-28): 「変に倒すんじゃなく、落とせないものは
+ * 動くこともないようにすればいい。落ちないのに、動くから変」。
+ * 建物も他のクラスと同じ原則 (飲み込めない物は完全無反応) に揃え、
+ * bldFall の開始前に「今の穴で完落まで見通せるか」を判定する。
+ * 収まらない建物は開始自体しない (傾き・スライド・沈みかけ・
+ * 地鳴り等の音、すべてなし)。
+ * 判定: フットプリント対角がカット円直径 (0.97D) 以下であること。
+ * 対角が収まれば、穴が建物の下に来たときに土台の全点が開口内へ
+ * 入り、地面拘束に跳ね返されず真っ直ぐ沈み切れる (完落が見通せる)。
+ * 円盤状の構造物 (観覧車など、高さ≒長辺で短辺が薄い物) は倒れて
+ * 入るため、直径 (長辺) がカット円に収まればよい (measureFootprint
+ * の円盤シグネチャと同じ条件で判定する)。
+ * 横倒しの建物は、倒れた姿勢のフットプリント (finishTopple が
+ * fpW/fpL へ入れ替えた値) の対角で判定する */
+export function bldCanComplete(e, D) {
+  const cutD = CUT_R * (D ?? holeState.displayD);
+  if (e.toppled) {
+    return Math.hypot(e.fpW ?? e.size ?? 0, e.fpL ?? e.len ?? e.size ?? 0) <= cutD;
+  }
+  const ex = e.fpEx ?? e.fpL ?? e.size ?? 0;
+  const ez = e.fpEz ?? e.fpW ?? e.size ?? 0;
+  const longSide = Math.max(ex, ez), shortSide = Math.min(ex, ez);
+  // 円盤シグネチャ: 高さが長辺と同等で短辺が薄い物は直径で判定
+  if ((e.height || 0) >= longSide * 0.85 && shortSide <= longSide * 0.45) {
+    return longSide <= cutD;
+  }
+  return Math.hypot(ex, ez) <= cutD;
 }
 export function startPoleVert(e) {
   startSwallow(e, false, true); // 縦落ちパスの初期化
@@ -1565,11 +1606,17 @@ export function hullLift(e, pos, quat, bandOnly = false, win = PEN_WINDOW) {
  * 浅層スコープと同じ考え)、毎フレーム解くため浅い層を突き抜けて
  * 深く入ることは起きない。カット円の内側は穴の内側であり、そちら
  * はピット壁クランプ (clampPitWall) の領域として扱う */
-export function hullLiftGround(e, pos, quat) {
+export function hullLiftGround(e, pos, quat, uncapped = false) {
   // v22: 歩行者・動物はスキニングされた bind ポーズ頂点では表面を
   // 表せない (腕等の突起が地面下に来て拘束が永久に効いてしまう)。
   // この2型は接地表現として設計された basePts (size/2 の円周点、
   // measureFall と同じ基準) を使う
+  // v29: uncapped は建物経路 (poseBldPhys) 専用。深さ GROUND_LAYER
+  // (3m) より深い点は「地中で見えない」前提で対象外だが、建物が
+  // 3m 以上沈んだ後に穴が横へ移動すると、深い点がカット円の外へ
+  // 横移動で出てくる (浅い層を経由しない) ため、通常の上限では
+  // リフトが一切効かず、穴のない地面へ沈み続ける実測があった。
+  // 建物は数が少なく大きいため、上限なしで全点を解く
   const useBase = (e.type === 'walker' || e.type === 'animal') && e.basePts && e.basePts.length;
   const pts = useBase ? e.basePts : collectHullPts(e);
   if (!pts.length) return 0;
@@ -1587,7 +1634,7 @@ export function hullLiftGround(e, pos, quat) {
       const dx = _hp.x - hx, dz = _hp.z - hz;
       if (dx * dx + dz * dz < cutR * cutR) continue; // カット円内 = 穴の内側
       const pen = (groundYAt(_hp.x, _hp.z) - (_hp.y + lift)) - (restArr ? restArr[i] : 0);
-      if (pen > 0 && pen <= GROUND_LAYER && pen > add) add = pen;
+      if (pen > 0 && (uncapped || pen <= GROUND_LAYER) && pen > add) add = pen;
     }
     if (add <= 0.0005) break;
     lift += add;
@@ -1723,6 +1770,11 @@ window.__fallProbe = () => edibles
     x: +e.pos.x.toFixed(1), z: +e.pos.z.toFixed(1),
     vertPhase: e.vertPhase || null,
     poleVert: !!e.poleVert, // v26: ポール類のまっすぐ沈下の確認用
+    // v29: 建物物理 (bldFall) の内部進行と可視沈下・スライドの実測用
+    physSink: +(e.physSink || 0).toFixed(2), physVisSink: +(e.physVisSink || 0).toFixed(2),
+    physAng: +(e.physAng || 0).toFixed(3),
+    physSlide: +(Math.hypot(e.physSlideX || 0, e.physSlideZ || 0)).toFixed(2),
+    objY: +((edibleTransform(e)?.position.y) ?? 0).toFixed(2),
     bldPhase: e.bldPhase || null, bldSink: +(e.bldSink || 0).toFixed(2), // v19
     bldAngle: +(e.bldAngle || 0).toFixed(3), bldSinkT: +(e.bldSinkT || 0).toFixed(2),
     vertSink: +(e.vertSink || 0).toFixed(2), vertVel: +(e.vertVel || 0).toFixed(2),
@@ -2251,7 +2303,7 @@ export function resetWobble(e) {
  * 確定 (commit) する。達しないうちに穴が離れれば、物は傾いたまま
  * その場に残る (直立へは戻さない)。再び覆われれば続きから進行する。
  * 捕捉は覆われ率 (面積ベース) で判定し、穴追従・中心引き寄せはしない */
-export const LEAN_TIME = { prop: 0.35, mid: 0.42, car: 0.45, house: 1.0, building: 1.4 }; // 完全な覆われでバランス点に達する秒数 v21: 中型以下を短縮 (中速で通過する穴でも確定まで届かず傾いたまま残る実害の対策)
+export const LEAN_TIME = { prop: 0.35, mid: 0.30, car: 0.45, house: 1.0, building: 1.4 }; // 完全な覆われでバランス点に達する秒数 v21: 中型以下を短縮 (中速で通過する穴でも確定まで届かず傾いたまま残る実害の対策) v29: mid 0.42→0.30 (間の圧縮)
 export const COV_ENTER = 0.18; // 覆われ率がこれ以上で傾きが進行し始める
 export const COV_FULL = 0.55;  // 覆われ率がこれ以上で最速進行 v21: 0.65→0.55 (幾何上 0.65 に届かない中型物の確定経路を確保)
 // 覆われ率: フットプリント矩形 (ローカル軸実寸) を 7x7 に割り、開口円
@@ -2585,6 +2637,10 @@ export function updateLean(e, dt) {
   if (fitW <= D * RIM_IN && !(fitL > D && fitL <= D * 2.0) && (!bigStruct || fitL <= D * 1.05) && dl <= (D / 2) * RIM_IN) {
     e.leanProg = 1;
   }
+  // v29: 車の縁ケースは、確定条件 (commitCovered) を満たした時点で
+  // 傾きの蓄積 (leanProg) の完了を待たず即確定へ進む (間の圧縮)。
+  // 確定の出口は従来どおり commitLean (対角ゲート込み) を使う
+  if ((e.type === 'car' || e.kind === 'car') && commitCovered(e)) { if (commitLean(e)) return; }
   let rate = 0;
   if (facing > 0.25) {
     // v16: 進行速度に下限 (0.5) を設ける。旧実装は覆われ率が閾値付近
@@ -2845,6 +2901,19 @@ export function updateSwallowVertical(e, dt) {
     // かった落下でも「沈んで戻る」動きが見えていた
     poseVerticalContact(e, tilt, 0);
     fadeBySink(e, 0);
+    // v29: 車の縁ケースは、確定条件 (commitCovered) を満たした時点で
+    // contact の残り時間を待たず即 drop へ移る (間の圧縮。従来は
+    // contact が終わるまで沈下ゼロのまま傾きだけが続く時間があった)
+    if (supCon && u < 1 && (e.type === 'car' || e.kind === 'car') && commitCovered(e)) {
+      e.sinkCommit = true;
+      e.vertPhase = 'drop';
+      const o = edibleTransform(e);
+      e.vertAnchor.x = o.position.x; e.vertAnchor.z = o.position.z;
+      e.vertSink = 0;
+      startVerticalDrop(e);
+      sinkSoundTry(e);
+      return;
+    }
     if (supCon && u >= 1) {
       if (commitCovered(e)) {
         // v15.4: 覆い切っている場合だけ沈降を確定する
@@ -3187,7 +3256,13 @@ export function updateSwallow(dt) {
           // 周期に傾いて戻り続けた)。収まらない静止物は開始自体
           // しない (完全無反応)。建物・住宅は bldFall の設計判断
           // のため対象外、移動体は従来どおり
-          const vertGateOk = !isStatic || e.kind === 'building' || e.kind === 'house' || fitsCutLoose(e, D);
+          // v29: 建物・住宅も開始ゲートの対象にする。今の穴で完落
+          // できる建物だけが bldFall へ入り、収まらない建物は開始
+          // 自体しない (完全無反応)。従来の「bldFall の設計判断の
+          // ため対象外」という免除は、収まらない建物が沈みかけ・
+          // スライド・地鳴りだけを続ける症状 (実機FB) の入口だった
+          const vertGateOk = !isStatic
+            || ((e.kind === 'building' || e.kind === 'house') ? bldCanComplete(e, D) : fitsCutLoose(e, D));
           // v6: 大物の同時開始を 0.15s ずらし、隣同士の同時傾倒による
           // めり込みを抑える (開始待ちの間はそのまま留まる)
           if (vertGateOk && !((e.kind === 'house' || e.kind === 'building') && simTime - lastLargeSwallowT < 0.15)) {
@@ -3225,7 +3300,8 @@ export function updateSwallow(dt) {
             // 閾値 (0.25) に達した時点で bldFall を直接開始し、それ
             // 未満は帯3 と同じ完全無反応にする。傾いたまま立って
             // 残る状態を建物に作らないための一本化
-            if (cov2 >= 0.25 && simTime - lastLargeSwallowT >= 0.15) {
+            // v29: 帯2 の建物開始にも完落ゲートを適用する (帯1 と同じ)
+            if (cov2 >= 0.25 && simTime - lastLargeSwallowT >= 0.15 && bldCanComplete(e, D)) {
               if (e.wobbling) resetWobble(e);
               startSwallow(e, false, false);
               leanStarted = true;
