@@ -2,9 +2,9 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { M } from './loader.js?v=24';
-import { holeState } from './hole.js?v=24';
-import { fallClassOf, fallTotalOf } from './fall.js?v=24';
+import { M } from './loader.js?v=25';
+import { holeState } from './hole.js?v=25';
+import { fallClassOf, fallTotalOf } from './fall.js?v=25';
 
 export let AC = null, sfxMaster = null, sfxNoiseBuf = null;
 export let sfxMuted = false; // v12: 音量ボタンで切り替えるミュート状態
@@ -65,6 +65,7 @@ export async function hardInitAudio(opts = {}) {
     if (old) { try { await old.close(); } catch (_) { /* 閉じられなくても作り直す */ } }
     if (!sfxBuildContext()) return false;
     builtOk = true;
+    loadVoiceSamples(); // v25: 実音声サンプルの読み込みを開始 (非同期)
     sfxHardInits++;
     needsAudioRecovery = false;
     // v15.1 (項目2): 間引きタイムスタンプをリセットする (時計基準は
@@ -108,6 +109,7 @@ export function sfxUnlock() {
     if (AC) { if (AC.state !== 'running') AC.resume(); return; }
     if (!sfxBuildContext()) return;
     if (AC.state !== 'running') AC.resume();
+    loadVoiceSamples(); // v25: 実音声サンプルの読み込みを開始 (非同期)
   } catch (_) { AC = null; }
 }
 {
@@ -192,7 +194,7 @@ export function sfxUnlock() {
 window.__texDebug = () => { // v15 (項目4): テクスチャフィルタの適用確認用
   const F = { 9728: 'NEAREST', 9729: 'LINEAR', 9984: 'NEAREST_MIPMAP_NEAREST', 9985: 'LINEAR_MIPMAP_NEAREST', 9986: 'NEAREST_MIPMAP_LINEAR', 9987: 'LINEAR_MIPMAP_LINEAR' };
   const out = {};
-  for (const k of ['bicycle', 'moped', 'townhouse', 'hN']) {
+  for (const k of ['bicycle', 'moped', 'townhouse', 'hN', 'treeS', 'treeL', 'streetTree']) { // v25: 樹木3種の minFilter 確認用に追加
     const g = M[k]; if (!g) { out[k] = null; continue; }
     let info = null;
     g.traverse(n => { if (!info && n.isMesh && n.material && n.material.map) info = { mag: F[n.material.map.magFilter] || n.material.map.magFilter, min: F[n.material.map.minFilter] || n.material.map.minFilter, aniso: n.material.map.anisotropy }; });
@@ -206,6 +208,7 @@ window.__sfxDebug = () => ({
   recovery: { flag: needsAudioRecovery, hardInits: sfxHardInits, pending: pendingTouchendUnlock, confirms: sfxConfirmPlayed },
   suck: { played: sfxSuckPlayed, lastKind: sfxSuckLastKind, lastDur: sfxSuckLastDur, lastAtt: sfxSuckLastAtt },
   layers: { metal: sfxMetalPlayed, voice: sfxVoicePlayed, rumble: sfxRumblePlayed, rumblesActive: sfxActiveRumbles }, // v18: 素材別レイヤーの発音数
+  samples: { loaded: Object.keys(voiceBuffers).length, played: sfxSamplePlayed, lastName: sfxSampleLastName }, // v25: 実音声サンプル
 });
 // v14 (項目3): 音の作り直し。v12 の Kenney drop ポップ (重心
 // 715〜780Hz、0.19s の単音) は実機で「ペコンペコンという高い音」と
@@ -343,6 +346,102 @@ export function sfxVoice(att = 1) {
   mk('triangle', 2, 0.30);   // 1オクターブ上の薄い層
   sfxVoicePlayed++;
 }
+/* ---------- v25: 実音声サンプル (人の声・動物の鳴き声) ----------
+ * ユーザーFB (2026-12-28): 人の落下音は合成音でなく実音声にする。
+ * 男声と女声を分け、怖い悲鳴でなく「驚いている悲鳴」寄りにする。
+ * 動物も種類ごとに実録の鳴き声にする。素材は全てパブリックドメイン
+ * / CC0 (クレジット不要) のみ。クリップは既存アセットと同じ
+ * Base64 方式 (assets/audio/<名前>.ogg.b64) で格納し、初回の音声
+ * 初期化後に非同期で読み込んでデコードする。デコードが間に合わない
+ * 落下では従来の合成音 (sfxVoice) へフォールバックし、無音の落下は
+ * 作らない。発音の規則は従来どおり「落下確定時に1回だけ」。
+ * 女声プールの選定 (ユーザーの調整指示): 恐怖・絶望・ホラー系の
+ * 長い悲鳴 (voice-f-fear-pt / voice-f-no-pt / voice-f-scream-b と、
+ * 持続型の悲鳴 voice-f-scream-c/e/f) は外し、驚き寄りの短い悲鳴・
+ * 助け叫び・短い驚き声だけを残した */
+export const VOICE_FILES = {
+  male: ['voice-m-help', 'voice-m-scream-a', 'voice-m-scream-b', 'voice-m-fall-a', 'voice-m-fall-b'],
+  female: ['voice-f-scream-a', 'voice-f-scream-d', 'voice-f-help-pt', 'voice-f-shout-a', 'voice-f-shout-b'],
+  animal: ['dog-a', 'dog-b', 'cat', 'duck', 'goose', 'pigeon', 'chick', 'squirrel'],
+};
+export const voiceBuffers = {}; // 名前 -> AudioBuffer (デコード済み)
+let voiceLoadStarted = false;
+export async function loadVoiceSamples() {
+  if (voiceLoadStarted || !AC) return;
+  voiceLoadStarted = true;
+  const names = [...VOICE_FILES.male, ...VOICE_FILES.female, ...VOICE_FILES.animal];
+  await Promise.all(names.map(async (name) => {
+    try {
+      const res = await fetch(`assets/audio/${name}.ogg.b64`);
+      if (!res.ok) return;
+      const b64 = (await res.text()).trim();
+      // loader.js の loadGltf と同じチャンク方式で Base64 を復元する
+      const bytes = new Uint8Array(Math.floor(b64.length * 3 / 4));
+      let off = 0;
+      const CH = 1 << 20;
+      for (let i = 0; i < b64.length; i += CH) {
+        const bin = atob(b64.slice(i, i + CH));
+        bytes.set(Uint8Array.from(bin, c => c.charCodeAt(0)), off);
+        off += bin.length;
+      }
+      if (AC) voiceBuffers[name] = await AC.decodeAudioData(bytes.buffer.slice(0, off));
+    } catch (_) { /* 取れなかった声は合成音フォールバックに任せる */ }
+  }));
+}
+export let sfxSamplePlayed = 0, sfxSampleLastName = null;
+export function sfxPlaySample(name, att = 1, rate = 1, vol = 0.17) {
+  const buf = voiceBuffers[name];
+  if (!AC || !buf || !sfxMaster) return false;
+  try {
+    const src = AC.createBufferSource();
+    src.buffer = buf;
+    src.playbackRate.value = rate;
+    const g = AC.createGain(); g.gain.value = vol * att;
+    src.connect(g); g.connect(sfxMaster);
+    src.start();
+    sfxSamplePlayed++; sfxSampleLastName = name;
+    return true;
+  } catch (_) { return false; }
+}
+// 歩行者の声プール (個体ごとに固定する: 同じ人の声が落ちるたびに
+// 変わらない)。性別はモデルパスのファイル名から判定する
+export function walkerVoicePool(e) {
+  const w = e.walker;
+  if (!w) return null;
+  if (w.__voicePool === undefined) {
+    const base = ((w.spec && w.spec.path) || '').split('/').pop();
+    w.__voicePool = /^kid/.test(base) ? 'kid'
+      : /woman/.test(base) ? 'female' : 'male';
+  }
+  return w.__voicePool;
+}
+export function sfxSampleVoice(e, att = 1) {
+  const pool = walkerVoicePool(e);
+  if (!pool) return false;
+  const names = pool === 'male' ? VOICE_FILES.male : VOICE_FILES.female;
+  const name = names[Math.floor(Math.random() * names.length)];
+  let rate = 0.92 + Math.random() * 0.16; // 繰り返し感を減らす微振れ
+  if (pool === 'kid') rate *= 1.2 + Math.random() * 0.15; // 子供は女声プールを高めに再生
+  return sfxPlaySample(name, att, rate, 0.17); // 音量は合成音 sfxVoice と同水準
+}
+// 動物の鳴き声 (種類ごと)。専用素材のない種は近い声の再生速度で代用:
+// ディンゴ=犬×0.9 / チワワ=犬×1.3 / キツネ=犬の単発×1.35 /
+// ノウサギ=リス×0.8。音量は動物クラスの吸い込み音 (vol 0.19) より
+// 前に出ない水準に抑える
+export function sfxSampleAnimal(e, att = 1) {
+  const a = e.animal;
+  if (!a || !a.spec) return false;
+  const base = (a.spec.path || '').split('/').pop().replace('.glb', '');
+  const M = {
+    corgi: [['dog-a', 1], ['dog-b', 1]], dog: [['dog-a', 1], ['dog-b', 1]],
+    chihuahua: [['dog-a', 1.3], ['dog-b', 1.3]], dingo: [['dog-a', 0.9], ['dog-b', 0.9]],
+    fox: [['dog-b', 1.35]], cat: [['cat', 1]], duck: [['duck', 1]], goose: [['goose', 1]],
+    pigeon: [['pigeon', 1]], chick: [['chick', 1]], squirrel: [['squirrel', 1]], hare: [['squirrel', 0.8]],
+  }[base];
+  if (!M) return false;
+  const [name, rate] = M[Math.floor(Math.random() * M.length)];
+  return sfxPlaySample(name, att, rate * (0.95 + Math.random() * 0.1), 0.14);
+}
 // 建物ランブル: 傾いて沈む間ずっと続く低域ノイズ。開始時1回の
 // 衝撃音で終わらせず、落下総時間に合わせて持続させる。同時発音は
 // 2件までに抑える (連続食いで音の塊が飽和しないように)
@@ -401,7 +500,8 @@ export function sfxDrop(e) {
     sfxSuckPlayed++; sfxSuckLastKind = e.kind; sfxSuckLastDur = +D.toFixed(2); sfxSuckLastAtt = att;
     // v18: 素材別レイヤーを同じトリガーに重ねる (発音回数の規則は
     // 吸い込み音と同じ「確定した落下に1回」を維持する)
-    if (e.type === 'walker') sfxVoice(att);
+    if (e.type === 'walker') { if (!sfxSampleVoice(e, att)) sfxVoice(att); } // v25: 実音声を優先し、未デコード時は合成音へフォールバック
+    else if (e.type === 'animal') sfxSampleAnimal(e, att); // v25: 種類ごとの実録の鳴き声
     else if (e.kind === 'building' || e.kind === 'house')
       sfxRumble(THREE.MathUtils.clamp(fallTotalOf(e), 1.2, 5.2), e.kind === 'building' ? 0.20 : 0.15);
     else if (sfxIsMetal(e)) sfxMetalBurst(att);

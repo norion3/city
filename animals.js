@@ -2,12 +2,12 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { hash2 } from './config.js?v=24';
-import { scene } from './engine.js?v=24';
-import { loadGltf, setLoadProgress } from './loader.js?v=24';
-import { regEdible } from './edibles.js?v=24';
-import { avoidPush, cloneSkinned, separationPush, smoothGltfTextures } from './walkers.js?v=24';
-import { clearFallFlags } from './ui.js?v=24';
+import { hash2 } from './config.js?v=25';
+import { scene } from './engine.js?v=25';
+import { loadGltf, setLoadProgress } from './loader.js?v=25';
+import { regEdible } from './edibles.js?v=25';
+import { avoidPush, cloneSkinned, separationPush, smoothGltfTextures } from './walkers.js?v=25';
+import { clearFallFlags } from './ui.js?v=25';
 
 export const ANIMALS = [
   // v6: 賑わい追加で増員 (合計 19→30体)
@@ -34,7 +34,15 @@ export const ANIMAL_PHI = 0; // Gobkit 動物の前方オフセット (検証で
 export const animals = [];
 export const ANIMAL_AREAS = [ // [x0, z0, x1, z1] 公園2か所の内側
   [-106, -10, -86, 10], [-42, 54, -22, 74],
+  // v25: プレイヤーのスタート地点 (穴の初期位置 80,16) 付近にも
+  // 動物を置く (ユーザー希望: 公園だけだと穴が大きくなった頃には
+  // 出会いづらい)。今後キャラが増えたら、そのスタート地点の区画を
+  // ここへ足し、ANIMAL_AREA_ROT にも行き先として混ぜる
+  [71, 7, 89, 25],
 ];
+// 配置先の巡回表 (ANIMAL_AREAS のインデックス)。公園2か所を主とし、
+// スタート付近 (2) へは 7体に1体程度 (66体で9体) を振り分ける
+export const ANIMAL_AREA_ROT = [0, 1, 0, 1, 2, 0, 1];
 export function pickAnimalTarget(a) {
   const [x0, z0, x1, z1] = a.area;
   a.tx = x0 + Math.random() * (x1 - x0);
@@ -78,7 +86,7 @@ export async function buildAnimals() {
       scene.add(o);
       const a = {
         obj: o, mixer, walkAct, idleAct: idleClip ? mixer.clipAction(idleClip) : null,
-        area: ANIMAL_AREAS[ai % ANIMAL_AREAS.length],
+        area: ANIMAL_AREAS[ANIMAL_AREA_ROT[ai % ANIMAL_AREA_ROT.length]], // v25: 巡回表でスタート付近にも振り分ける
         speed: spec.speed * (0.85 + hash2(ai, 3) * 0.4), angle: hash2(ai, 7) * 6.28,
         tx: 0, tz: 0, pauseT: 0, mode: 'walk', dead: false, swallowing: false,
         respawnT: 0, baseScale: scale, spec,
