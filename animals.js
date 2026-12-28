@@ -2,13 +2,13 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { hash2 } from './config.js?v=27';
-import { scene } from './engine.js?v=27';
-import { loadGltf, setLoadProgress } from './loader.js?v=27';
-import { regEdible } from './edibles.js?v=27';
-import { groundYAt } from './hole.js?v=27';
-import { avoidPush, cloneSkinned, separationPush, smoothGltfTextures } from './walkers.js?v=27';
-import { clearFallFlags } from './ui.js?v=27';
+import { hash2 } from './config.js?v=28';
+import { scene } from './engine.js?v=28';
+import { loadGltf, setLoadProgress } from './loader.js?v=28';
+import { regEdible } from './edibles.js?v=28';
+import { groundYAt } from './hole.js?v=28';
+import { avoidPush, cloneSkinned, separationPush, smoothGltfTextures } from './walkers.js?v=28';
+import { clearFallFlags } from './ui.js?v=28';
 
 export const ANIMALS = [
   // v6: 賑わい追加で増員 (合計 19→30体)

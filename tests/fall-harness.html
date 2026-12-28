@@ -2309,16 +2309,22 @@ function findIsolatedCrate() {
       }
       if (!cand) { skipped = true; detail = '対象候補 (細長い小物) が見つからない'; }
       else {
-        const Dng = Math.max(cand.fpL * 1.02, cand.diag / 0.97 * 0.90); // 対角がカット円を超える D
+        // v28 見直し: v27 の「落ちない側」の D (長辺×1.02) は、角の
+        // 許容 (短辺 ≤ カット円 かつ 長辺 ≤ D) では落ちる側に入る
+        // ため、「落ちない側」は両判定とも外れる D (長辺 > D) へ
+        // 移し、代わりに角の許容だけで落ちる中間帯を検証に加えた
+        const Dng = cand.fpL * 0.94; // 長辺 > D かつ 対角 > カット円 (どちらでも収まらない)
         const rNg = runFall(cand, { D: Dng, pos: { x: cand.x, z: cand.z }, maxSec: 5 });
+        const Dmid = cand.fpL * 1.03; // 角の許容の帯 (長辺 ≤ D、対角はカット円超過のまま)
+        const rMid = runFall(cand, { D: Dmid, pos: { x: cand.x, z: cand.z }, maxSec: 6 });
         reset();
         const Dok = cand.diag / 0.97 * 1.12; // 対角がカット円に収まる D
         const rOk = runFall(cand, { D: Dok, pos: { x: cand.x, z: cand.z }, maxSec: 6 });
-        ok = !rNg.gone && rOk.gone;
-        detail = `対象=${cand.key} fp=${cand.fpW.toFixed(2)}x${cand.fpL.toFixed(2)} 対角=${cand.diag.toFixed(2)} / D=${Dng.toFixed(2)} (カット=${(0.97 * Dng).toFixed(2)}) gone=${rNg.gone} 終端=${rNg.endState} / D=${Dok.toFixed(2)} gone=${rOk.gone}`;
+        ok = !rNg.gone && rMid.gone && rOk.gone;
+        detail = `対象=${cand.key} fp=${cand.fpW.toFixed(2)}x${cand.fpL.toFixed(2)} 対角=${cand.diag.toFixed(2)} / D=${Dng.toFixed(2)} (両判定外) gone=${rNg.gone} 終端=${rNg.endState} / D=${Dmid.toFixed(2)} (角の許容) gone=${rMid.gone} / D=${Dok.toFixed(2)} (対角内) gone=${rOk.gone}`;
       }
     } catch (err) { detail = '例外: ' + err.message; }
-    record('S59', 'v27: 細長い小物は対角がカット円を超える間は落ちず、収まれば落ちる (smallProp 対角ゲート)', skipped ? 'SKIP' : ok ? 'PASS' : 'FAIL', detail);
+    record('S59', 'v27/v28: 細長い小物は収まらない間は落ちず、角の許容・対角内の帯では落ちる (smallProp ゲート)', skipped ? 'SKIP' : ok ? 'PASS' : 'FAIL', detail);
   }
 
   // ---- S60 (B-1): 倒れた obj をリセットすると判定中心が立位へ戻る ----
@@ -2394,6 +2400,139 @@ function findIsolatedCrate() {
       }
     } catch (err) { detail = '例外: ' + err.message; }
     record('S61', 'v27: 落下中の車をリセットすると姿勢が直立へ戻る (B-2)', ok ? 'PASS' : 'FAIL', detail);
+  }
+}
+
+// ============================================================
+// v28 追加シナリオ (S62〜S66): 中物の停止2形態 (P1-a/P1-b)・角の
+// 許容 (P1-c)・ポール高速化と入口前倒し (P2/P3)・車の即沈下
+// (P4) の回帰固定 (実機FB 2026-12-28: 「穴が素早く移動しても
+// 穴がいなくなってから落ちる」「落ちるまでの時間が遅すぎる」)
+// ============================================================
+{
+  // ---- S62 (P1-a): 入る大きさの magStand は接近→中心保持で必ず完落する ----
+  {
+    let ok = false, detail = '';
+    try {
+      reset();
+      const tg = findEdible(e => e.key === 'magStand' && Math.abs(e.size - 2.53) < 0.15, 'S62 magStand');
+      G().__setHoleDiameter(4.2);
+      const logBefore = (G().__swallowLog || []).filter(ev => ev.key === 'magStand' && ev.ev === 'gone').length;
+      // 中心から 7m 手前 (+X) から 2.5m/s で接近し、中心で保持する。
+      // v27 では drop 途中で凍結して rest に入り、穴が真下にあって
+      // も二度と再開しなかった (実測: 20 秒保持しても未完落)。
+      // 完落の検出は落下ログで行う (落下中の個体はアンカー寄せで
+      // 座標が動くため、座標一致の行検索では追えない)
+      let gone = false, restSeen = false, t = 0;
+      for (; t < 16; t += 1 / 30) {
+        G().__setHolePos(tg.x + Math.max(0, 7 - 2.5 * t), tg.z);
+        G().__stepSim(1 / 30);
+        const fp = (G().__fallProbe() || []).find(p => p.key === tg.key && Math.abs(p.x - tg.x) < 0.6 && Math.abs(p.z - tg.z) < 0.6);
+        if (fp && fp.vertPhase === 'rest') restSeen = true;
+        const g = (G().__swallowLog || []).filter(ev => ev.key === 'magStand' && ev.ev === 'gone').length - logBefore;
+        if (g > 0) { gone = true; break; }
+      }
+      ok = gone;
+      detail = `gone=${gone} 所要=${t.toFixed(2)}s rest経由=${restSeen} (v27: 沈下途中で凍結し永久に再開しなかった)`;
+    } catch (err) { detail = '例外: ' + err.message; }
+    record('S62', 'v28: 入る大きさの magStand は接近→中心保持で必ず完落する (P1-a)', ok ? 'PASS' : 'FAIL', detail);
+  }
+
+  // ---- S63 (P1-b/P1-c): 角の許容で入る magStand は開始1回で完落する ----
+  {
+    let ok = false, detail = '';
+    try {
+      reset();
+      const tg = findEdible(e => e.key === 'magStand' && Math.abs(e.size - 2.53) < 0.15, 'S63 magStand');
+      const f = fpOf(tg.key, tg.x, tg.z);
+      const diag = Math.hypot(f.fpW, f.fpL);
+      const logBefore = (G().__swallowLog || []).filter(ev => ev.key === 'magStand' && ev.ev === 'start').length;
+      // D=3.6: 対角 3.75 はカット円 3.49 を超えるが、短辺 ≤ カット
+      // 円 かつ 長辺 ≤ D で角の許容に入る。v27 では入口ゲートが
+      // 無く wait→cancel の無限ループ (3.2 秒周期) になっていた
+      const r = runFall(tg, { D: 3.6, pos: { x: tg.x, z: tg.z }, maxSec: 8 });
+      const starts = (G().__swallowLog || []).filter(ev => ev.key === 'magStand' && ev.ev === 'start').length - logBefore;
+      ok = r.gone && starts === 1;
+      detail = `対角=${diag.toFixed(2)} / D=3.6 (カット=${(0.97 * 3.6).toFixed(2)}) gone=${r.gone} 所要=${r.dur.toFixed(2)}s 開始回数=${starts} (v27: 無限ループ)`;
+    } catch (err) { detail = '例外: ' + err.message; }
+    record('S63', 'v28: 角の許容で入る magStand は開始1回で完落する (P1-b/P1-c)', ok ? 'PASS' : 'FAIL', detail);
+  }
+
+  // ---- S64 (P1-c): 正方形に近い大物 (2.93x3.50) も角の許容で落ちる ----
+  {
+    let ok = false, detail = '';
+    try {
+      reset();
+      const tg = findEdible(e => e.key === 'magStand' && Math.abs(e.size - 3.08) < 0.15, 'S64 magStand');
+      const f = fpOf(tg.key, tg.x, tg.z);
+      const diag = Math.hypot(f.fpW, f.fpL);
+      // D=4.2: 対角 4.56 はカット円 4.07 を超えるが、短辺 2.93 ≤
+      // カット円 かつ 長辺 3.50 ≤ D で角の許容に入る (表示径の
+      // 黒い円にすっぽり入って見えるのに落ちない食い違いの解消)
+      const r = runFall(tg, { D: 4.2, pos: { x: tg.x, z: tg.z }, maxSec: 10 });
+      ok = r.gone;
+      detail = `fp=${f.fpW.toFixed(2)}x${f.fpL.toFixed(2)} 対角=${diag.toFixed(2)} / D=4.2 (カット=${(0.97 * 4.2).toFixed(2)}) gone=${r.gone} 所要=${r.dur.toFixed(2)}s 終端=${r.endState}`;
+    } catch (err) { detail = '例外: ' + err.message; }
+    record('S64', 'v28: 正方形に近い大物も角の許容で落ちる (P1-c)', ok ? 'PASS' : 'FAIL', detail);
+  }
+
+  // ---- S65 (P2/P3): ポールの全速通過と入口の前倒し ----
+  {
+    let ok = false, detail = '';
+    try {
+      // A: 全速 (12.4m/s) 通過でも完落し、消滅点が穴から大きく離れない
+      reset();
+      const pole = findEdible(e => e.key === 'traffic', 'S65 traffic');
+      G().__setHoleDiameter(3);
+      let goneA = false, distAtGone = -1;
+      for (let t = 0; t < 4; t += 1 / 30) {
+        const hx = pole.x - 14 + 12.4 * t;
+        G().__setHolePos(hx, pole.z);
+        G().__stepSim(1 / 30);
+        const st = stateNear('traffic', pole.x, pole.z);
+        if (st && st.state === 'gone') { goneA = true; distAtGone = Math.abs(hx - pole.x); break; }
+      }
+      // B: 横ずれ 1.5m の通過でも落ちる (入口 = 0.43D + 土台半径
+      // 0.36 = 1.65m。従来の中心一点判定 1.29m では開始しなかった)
+      reset();
+      const pole2 = findEdible(e => e.key === 'traffic', 'S65 traffic B');
+      G().__setHoleDiameter(3);
+      let goneB = false;
+      for (let t = 0; t < 5; t += 1 / 30) {
+        G().__setHolePos(pole2.x - 12 + 6 * t, pole2.z + 1.5);
+        G().__stepSim(1 / 30);
+        const st = stateNear('traffic', pole2.x, pole2.z);
+        if (st && st.state === 'gone') { goneB = true; break; }
+      }
+      ok = goneA && distAtGone >= 0 && distAtGone <= 3.5 && goneB;
+      detail = `A: gone=${goneA} 消滅時点の穴中心との距離=${distAtGone >= 0 ? distAtGone.toFixed(2) + 'm' : '-'} (v27 実測 5.8m) / B: 横ずれ1.5m通過 gone=${goneB} (v27: 入口 1.29m で開始せず)`;
+    } catch (err) { detail = '例外: ' + err.message; }
+    record('S65', 'v28: ポールは全速通過でも近くで落ち切り、入口も前倒しされた (P2/P3)', ok ? 'PASS' : 'FAIL', detail);
+  }
+
+  // ---- S66 (P4): 中心が開口内の車は前段階を経ず即沈下が始まる ----
+  {
+    let ok = false, detail = '';
+    try {
+      reset();
+      const car = findEdible(e => e.kind === 'car' && e.type === 'inst', 'S66 parked car');
+      const fc = fpOf(car.key, car.x, car.z); car.fpW = fc.fpW; car.fpL = fc.fpL;
+      const D = Math.max(6, Math.hypot(car.fpW, car.fpL) / 0.97 * 1.05);
+      G().__setHoleDiameter(D);
+      G().__setHolePos(car.x, car.z);
+      let firstPhase = null, lag = -1, tSwallow = -1;
+      for (let t = 0; t < 4; t += 1 / 30) {
+        G().__stepSim(1 / 30);
+        const fp = (G().__fallProbe() || []).find(p => p.key === car.key && Math.abs(p.x - car.x) < 0.6 && Math.abs(p.z - car.z) < 0.6);
+        if (fp) {
+          if (tSwallow < 0) { tSwallow = t; firstPhase = fp.vertPhase; }
+          if (fp.vertSink > 0.1) { lag = t - tSwallow; break; }
+        }
+      }
+      ok = firstPhase === 'drop' && lag >= 0 && lag <= 0.15;
+      detail = `車[${car.key} fp=${car.fpW.toFixed(2)}x${car.fpL.toFixed(2)} D=${D.toFixed(1)}] 捕捉直後のフェーズ=${firstPhase} 沈下>0.1mまでの遅れ=${lag >= 0 ? lag.toFixed(2) + 's' : '-'} (v27: hang+contact で約 0.4 秒沈下ゼロ)`;
+    } catch (err) { detail = '例外: ' + err.message; }
+    record('S66', 'v28: 中心が開口内にある車は前段階を経ず即沈下が始まる (P4)', ok ? 'PASS' : 'FAIL', detail);
   }
 }
 

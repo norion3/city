@@ -2,9 +2,9 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { M } from './loader.js?v=27';
-import { holeState } from './hole.js?v=27';
-import { fallClassOf, fallTotalOf } from './fall.js?v=27';
+import { M } from './loader.js?v=28';
+import { holeState } from './hole.js?v=28';
+import { fallClassOf, fallTotalOf } from './fall.js?v=28';
 
 export let AC = null, sfxMaster = null, sfxNoiseBuf = null;
 export let sfxMuted = false; // v12: 音量ボタンで切り替えるミュート状態
@@ -358,10 +358,16 @@ export function sfxVoice(att = 1) {
  * 女声プールの選定 (ユーザーの調整指示): 恐怖・絶望・ホラー系の
  * 長い悲鳴 (voice-f-fear-pt / voice-f-no-pt / voice-f-scream-b と、
  * 持続型の悲鳴 voice-f-scream-c/e/f) は外し、驚き寄りの短い悲鳴・
- * 助け叫び・短い驚き声だけを残した */
+ * 助け叫び・短い驚き声だけを残した
+ * v28 (ユーザー指示 2026-12-28「長すぎる声は不要」): 人の声は
+ * 2 秒を超えるクリップをプールから外した。外したのは男声
+ * voice-m-help (2.2s) / voice-m-fall-a (2.8s) / voice-m-fall-b
+ * (3.0s)、女声 voice-f-scream-d (2.2s) / voice-f-help-pt (2.5s)。
+ * ファイル自体はリポジトリに残し、読み込み対象から外すだけ。
+ * 動物の声は変更しない */
 export const VOICE_FILES = {
-  male: ['voice-m-help', 'voice-m-scream-a', 'voice-m-scream-b', 'voice-m-fall-a', 'voice-m-fall-b'],
-  female: ['voice-f-scream-a', 'voice-f-scream-d', 'voice-f-help-pt', 'voice-f-shout-a', 'voice-f-shout-b'],
+  male: ['voice-m-scream-a', 'voice-m-scream-b'],
+  female: ['voice-f-scream-a', 'voice-f-shout-a', 'voice-f-shout-b'],
   animal: ['dog-a', 'dog-b', 'cat', 'duck', 'goose', 'pigeon', 'chick', 'squirrel'],
 };
 export const voiceBuffers = {}; // 名前 -> AudioBuffer (デコード済み)
