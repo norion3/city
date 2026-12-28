@@ -2,9 +2,9 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { scene } from './engine.js?v=26';
-import { M } from './loader.js?v=26';
-import { pickRoofSlot, roofMatsByMaterial } from './town-data.js?v=26';
+import { scene } from './engine.js?v=27';
+import { M } from './loader.js?v=27';
+import { pickRoofSlot, roofMatsByMaterial } from './town-data.js?v=27';
 
 export const EDIBLE_DEFS = new Map(); // modelKey -> { size, kind, indiv? }
 export function defEdibles(M) {
@@ -141,6 +141,23 @@ export function regEdible(modelKey, size, kind, extra) {
   const e = Object.assign({ key: modelKey, size, kind, len: size, height: 1, state: 'idle', t: 0, dur: 0.6 }, extra);
   edibles.push(e);
   return e;
+}
+// v16 (監査 F-中8): 落下まわりのフラグを一括で初期状態へ戻す。
+// resetTown / respawn の各経路で掃除漏れがあった
+// v27: 定義を ui.js からここへ移した。ui.js 経由の import では
+// traffic.js との循環が評価順を変え、起動時に TDZ エラーに
+// なったため (clearFallFlags 自体は e のフィールドしか触らない
+// ため、依存のない edibles.js が置き場所として安全)
+export function clearFallFlags(e) {
+  e.sinkCommit = false; e.sinkSounded = false;
+  e.vertPhase = undefined; e.vertSink = 0; e.vertVel = 0; e.dropT = 0; e.dropSinkT = 0; e.tipSinkT = 0;
+  e.phaseT = 0; e.unsupT = 0; e.rebasedAway = false; e.supPrev = true; e.restLift = 0;
+  e.committed = false; e.held = false; e.holdT = 0;
+  e.bldFall = false; e.bldPhase = null; e.bldSink = 0; e.bldSinkT = 0; e.bldT = 0; e.bldAngle = 0; // v19
+  e.carTip = false; e.carTipPhase = null; e.vertStallT = 0; // v24: 車の縦倒し経路と drop 停滞決着
+  e.poleVert = false; // v26: ポール類のまっすぐ沈下
+  e.physAng = 0; e.physOmega = 0; e.physSink = 0; e.physSinkVel = 0; e.physVisSink = 0; // v20: 物理状態
+  e.physSlideX = 0; e.physSlideZ = 0; e.physGoneT = 0; e.physCov = 0;
 }
 
 /* ---------- instanced placement for static models ---------- */

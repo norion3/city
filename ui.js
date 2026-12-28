@@ -3,29 +3,17 @@
 // v18: ユーザーズーム廃止 (ボタン・状態・フックを削除)
 
 import * as THREE from 'three';
-import { setCamSnapPending } from './config.js?v=26';
-import { camDistFor, setCamDistSmooth } from './engine.js?v=26';
-import { edibles } from './edibles.js?v=26';
-import { respawnCar } from './traffic.js?v=26';
-import { respawnWalker } from './walkers.js?v=26';
-import { respawnAnimal, setAnimalMode } from './animals.js?v=26';
-import { HOLE_D0, applyHoleScale, holeState } from './hole.js?v=26';
-import { hardInitAudio, setSfxGrowthStage, setSfxMuted, sfxMaster, sfxMuted, sfxUnlock } from './audio.js?v=26';
-import { _probeQ, _pv, _qInv, applyDepthFade, applyEdiblePose, clearEdgeLean, edibleTransform, resetWobble } from './fall.js?v=26';
+import { setCamSnapPending } from './config.js?v=27';
+import { camDistFor, setCamDistSmooth } from './engine.js?v=27';
+import { clearFallFlags, edibles } from './edibles.js?v=27';
+export { clearFallFlags }; // v27: 定義は edibles.js へ移設 (循環 import の評価順対策)。walkers/animals の既存 import 互換のため再 export する
+import { respawnCar } from './traffic.js?v=27';
+import { respawnWalker } from './walkers.js?v=27';
+import { respawnAnimal } from './animals.js?v=27'; // v27: setAnimalMode は B-4 の respawnAnimal 一本化で未使用になったため外した
+import { HOLE_D0, applyHoleScale, holeState } from './hole.js?v=27';
+import { hardInitAudio, setSfxGrowthStage, setSfxMuted, sfxMaster, sfxMuted, sfxUnlock } from './audio.js?v=27';
+import { _probeQ, _pv, _qInv, applyDepthFade, applyEdiblePose, clearEdgeLean, edibleTransform, resetWobble } from './fall.js?v=27';
 
-export function clearFallFlags(e) {
-  // v16 (監査 F-中8): 落下まわりのフラグを一括で初期状態へ戻す。
-  // resetTown / respawn の各経路で掃除漏れがあった
-  e.sinkCommit = false; e.sinkSounded = false;
-  e.vertPhase = undefined; e.vertSink = 0; e.vertVel = 0; e.dropT = 0; e.dropSinkT = 0; e.tipSinkT = 0;
-  e.phaseT = 0; e.unsupT = 0; e.rebasedAway = false; e.supPrev = true; e.restLift = 0;
-  e.committed = false; e.held = false; e.holdT = 0;
-  e.bldFall = false; e.bldPhase = null; e.bldSink = 0; e.bldSinkT = 0; e.bldT = 0; e.bldAngle = 0; // v19
-  e.carTip = false; e.carTipPhase = null; e.vertStallT = 0; // v24: 車の縦倒し経路と drop 停滞決着
-  e.poleVert = false; // v26: ポール類のまっすぐ沈下
-  e.physAng = 0; e.physOmega = 0; e.physSink = 0; e.physSinkVel = 0; e.physVisSink = 0; // v20: 物理状態
-  e.physSlideX = 0; e.physSlideZ = 0; e.physGoneT = 0; e.physCov = 0;
-}
 export function resetTown() {
   for (const e of edibles) {
     clearFallFlags(e);
@@ -37,11 +25,17 @@ export function resetTown() {
         if (e.type === 'obj' || e.type === 'inst') { applyDepthFade(e, 1); }
         applyEdiblePose(e, e.standPos, e.standQuat);
         e.baseQuat.copy(e.standQuat);
+        // v27 (B-1): applyEdiblePose は e.pos を inst のときだけ同期
+        // するため、obj は見た目が立位へ戻っても判定中心 (e.pos) が
+        // 倒れた先のまま残っていた (judgePos・覆われ率・回避押し出し
+        // がずれた位置で働き続ける)。立位位置へ明示的に戻す
+        e.pos.copy(e.standPos);
       }
       e.toppled = false; e.toppleVert = 0; e.wobbleT = 0;
       e.t = 0; e.held = false; e.catchMode = false; e.dropStarted = false; e.extraTip = 0;
       if (e.fpStandW) { e.fpW = e.fpStandW; e.fpL = e.fpStandL; }
       e.basePts = null;
+      e.hullPts = null; e.hullRest = null; // v27 (B-6): 倒れた姿勢で測った接地基準 (hullRest) も破棄する (freezeAsRest の3点 null 化と揃える)
       e.state = 'idle';
       continue;
     }
@@ -75,6 +69,7 @@ export function resetTown() {
       if (wasGone) respawnCar(e.car); // 補充経路が state も idle へ戻す
       else { // 落下中: 走行状態へ戻せば次フレームで進路上の位置へ復帰する
         e.car.dead = false; e.car.speed = 0; e.car.obj.visible = true;
+        e.car.obj.quaternion.identity(); // v27 (B-2): 落下中の傾き (carTip は最大約90°) を戻す (respawnCar と揃える。走行更新は rotation.y しか書かないため、戻さないと傾いたまま走り続けた)
         applyDepthFade(e, 1); e.state = 'idle';
       }
       continue;
@@ -84,6 +79,8 @@ export function resetTown() {
       else { // 落下中: 歩道ループの更新が次フレームで位置・向きを戻す
         e.walker.swallowing = false;
         if (e.walker.action) e.walker.action.paused = false;
+        e.walker.obj.quaternion.identity(); // v27 (B-3): 落下中の傾きを戻す (歩行更新は rotation.y しか書かないため、戻さないと傾いたまま歩き続けた。向きは次フレームに w.angle から復帰する)
+        applyDepthFade(e, 1); // v27 (B-3): 深度フェードも戻す (car/obj 分岐と揃える)
         e.state = 'idle';
       }
       continue;
@@ -91,13 +88,13 @@ export function resetTown() {
     if (e.type === 'animal') {
       if (wasGone) respawnAnimal(e.animal);
       else {
-        e.animal.swallowing = false;
-        e.animal.obj.quaternion.identity();
-        e.animal.obj.scale.setScalar(e.animal.baseScale);
-        e.animal.obj.position.y = 0;
-        if (e.animal.walkAct) e.animal.walkAct.paused = false;
-        setAnimalMode(e.animal, 'walk');
-        e.state = 'idle';
+        // v27 (B-4): 落下中の個体も respawnAnimal で戻す。従来の個別
+        // 復帰は深度フェードを戻さず (暗いまま残る)、位置も落下地点
+        // のまま y=0 固定で、エリア外から徘徊を再開していた。
+        // respawnAnimal はエリア内への置き直し (groundYAt 準拠)・
+        // 姿勢/スケール復帰・フラグ掃除まで揃っている
+        respawnAnimal(e.animal);
+        applyDepthFade(e, 1); // v27 (B-4): 深度フェードも戻す
       }
       continue;
     }

@@ -2,10 +2,10 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { hash2 } from './config.js?v=26';
-import { scene } from './engine.js?v=26';
-import { EDIBLE_DEFS, regEdible } from './edibles.js?v=26';
-import { ROAD_XS, ROAD_ZS } from './town-data.js?v=26';
+import { hash2 } from './config.js?v=27';
+import { scene } from './engine.js?v=27';
+import { EDIBLE_DEFS, clearFallFlags, regEdible } from './edibles.js?v=27'; // v27 (B-5): clearFallFlags は edibles.js 定義 (ui.js 経由だと循環 import の評価順が壊れる)
+import { ROAD_XS, ROAD_ZS } from './town-data.js?v=27';
 
 export const LANE = 1.2;
 export const STOP_D = 5.4;
@@ -152,7 +152,7 @@ export function respawnCar(car) {
   car.dead = false;
   // v4.2: 補充時に edible の state を idle へ戻す（監査 H1: 戻し忘れで
   // 補充された車が二度と吸えなくなっていた）
-  if (car.edible) { car.edible.state = 'idle'; car.edible.t = 0; }
+  if (car.edible) { car.edible.state = 'idle'; car.edible.t = 0; clearFallFlags(car.edible); } // v27 (B-5): respawnCar だけ clearFallFlags を呼んでおらず、落下フラグ (sinkSounded 等) が idle の車に残留していた (歩行者・動物と揃える)
   makeCarSegToStop(car, from, dir);
   car.s = 0;
 }
@@ -222,6 +222,7 @@ export function updateTraffic(dt) {
 }
 window.__carDebug = () => cars.map(c => ({
   x: +c.obj.position.x.toFixed(1), z: +c.obj.position.z.toFixed(1),
+  rotX: +c.obj.rotation.x.toFixed(3), rotZ: +c.obj.rotation.z.toFixed(3), // v27: リセット復帰 (B-2) の機械確認用
   dir: c.dir, state: c.state, speed: +c.speed.toFixed(1),
   dead: c.dead, edible: c.edible ? c.edible.state : null,
 }));

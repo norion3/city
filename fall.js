@@ -2,14 +2,14 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { scene } from './engine.js?v=26';
-import { M } from './loader.js?v=26';
-import { EDIBLE_DEFS, _zeroM4, edibles } from './edibles.js?v=26';
-import { cars, simTime } from './traffic.js?v=26';
-import { walkers } from './walkers.js?v=26';
-import { animals } from './animals.js?v=26';
-import { EAT_C, EAT_P, HOLE_DMAX, applyHoleScale, groundYAt, holeGroundY, holeState, pitDepthFor } from './hole.js?v=26';
-import { sfxDrop, sfxGrowthCheck, sfxTopple } from './audio.js?v=26';
+import { scene } from './engine.js?v=27';
+import { M } from './loader.js?v=27';
+import { EDIBLE_DEFS, _zeroM4, edibles } from './edibles.js?v=27';
+import { cars, simTime } from './traffic.js?v=27';
+import { walkers } from './walkers.js?v=27';
+import { animals } from './animals.js?v=27';
+import { EAT_C, EAT_P, HOLE_DMAX, applyHoleScale, groundYAt, holeGroundY, holeState, pitDepthFor } from './hole.js?v=27';
+import { sfxDrop, sfxGrowthCheck, sfxTopple } from './audio.js?v=27';
 
 export const HANG_DUR = { prop: 0.11, mid: 0.22, car: 0.28, house: 0.44, building: 0.55 };
 export const TIP_DUR = { prop: 0.26, mid: 0.36, car: 0.44, house: 0.68, building: 0.95 };
@@ -365,6 +365,12 @@ export function startSwallow(e, catchMode = false, vertical = false) {
         e.hangDur *= 1.6;
       }
     }
+    // v27: 小物の対角ゲート。即時吸い込み (smallProp) の確定条件は
+    // 中心条件のみで、対角がカット円 (0.97D) を超える細長い小物
+    // (ベンチ等、実測で 0.1〜0.2m 級の超過) でも落ちていた。対角が
+    // 収まらない物は smallProp 扱い自体を外し、通常の厳格確定
+    // (commitCovered) へ落とす (poleFitsCut と同じ式)
+    if (e.smallProp && !poleFitsCut(e)) e.smallProp = false;
   }
   logSwallow(e, 'start', { D: +holeState.displayD.toFixed(2) });
 }
@@ -2157,7 +2163,12 @@ export function updateTopple(e, dt) {
   // 抜けていた)
   const lift = hullLiftGround(e, _pv, _q2);
   if (lift > 0.002) _pv.y += lift;
+  // v27: 拘束を解いた姿勢をそのまま渡すため、applyEdiblePose 内の
+  // 地面拘束の再計算は二重実行になる (toppling では壁クランプも
+  // 効かない。poseVertical と同じ扱い)
+  e.__groundLiftDone = true;
   applyEdiblePose(e, _pv, _q2);
+  e.__groundLiftDone = false;
 }
 // 検証用: 倒れている/倒れ中の物
 window.__toppleDebug = () => edibles
@@ -2263,6 +2274,10 @@ export function sinkCovered(e) {
 // 広げたもの — 中心が開口内に入っていれば確定する。通過中の小物は
 // hang 終了時点でこの条件を満たし、そのまま吸い込み切る
 export function smallPropCovered(e) {
+  // v27: 対角ゲートの二重化 (startSwallow 側で smallProp を外す
+  // 判定と同じ)。対角がカット円に収まらない物は smallProp 扱いを
+  // 外し、通常の厳格確定 (commitCovered) で判定する
+  if (!poleFitsCut(e)) { e.smallProp = false; return commitCovered(e); }
   if (sinkCovered(e)) return true;
   const jp = judgePos(e);
   const hr = holeState.displayD / 2;
@@ -2469,6 +2484,13 @@ export function startLean(e) {
   logSwallow(e, 'lean-start', { D: +holeState.displayD.toFixed(2) });
 }
 export function commitLean(e) {
+  // v27: 確定直前の対角ゲート (入口の帯ゲートとの二重化)。入口を
+  // 通った後に穴が育って帯1相当になった場合の即確定分岐や、倒れた
+  // 物の再捕捉など、入口ゲートを経由しない確定がありうるため、
+  // 確定の直前でも同じ幾何基準 (対角 ≤ 0.97D) を確認する。
+  // 収まらない場合は確定せず false を返し、呼び出し側 (updateLean)
+  // は傾いたまま保持する (直立へは戻さない)
+  if (!poleFitsCut(e)) { logSwallow(e, 'lean-gate-block'); return false; }
   const ang = e.leanAngle || 0;
   const angleBase = e.leanAngleBase || 0;
   const fromPos = e.leanFromPos.clone(), fromQuat = e.leanFromQuat.clone();
@@ -2488,6 +2510,7 @@ export function commitLean(e) {
   e.tipM0 = 0.25;
   e.t = e.hangDur; // フェーズA は飛ばし、現在の傾きから倒れ込みへ
   logSwallow(e, 'commit', { ang: +ang.toFixed(2) });
+  return true;
 }
 export function updateLean(e, dt) {
   const cov = coverageOf(e); // 覆われ率 (面積ベース)
@@ -2526,7 +2549,8 @@ export function updateLean(e, dt) {
     // 開口の上で支持を失っている) のどちらか。縁接触だけで進行が
     // 満ちた物は、傾いたまま保持する (覆われ直せば確定する)
     if (dl > (D / 2) * RIM_IN && cov < COV_FULL) e.leanProg = 0.99;
-    else { commitLean(e); return; }
+    else if (commitLean(e)) return;
+    else e.leanProg = 0.99; // v27: 対角ゲートで確定できない間は傾いたまま保持する (直立へは戻さない)
   }
   // 姿勢適用: 静止姿勢を支点まわりに ang だけ回す (落下の B1 と同じ式。
   // 進行が止まれば姿勢もそのまま残る = 傾いたまま静止)
@@ -2589,7 +2613,14 @@ export function poseVerticalCalc(e, sink, tilt) {
 }
 export function poseVertical(e, sink, tilt) {
   const lift = poseVerticalCalc(e, sink, tilt);
+  // v27: poseVerticalCalc は地面拘束 (hullLiftGround) を解いた姿勢
+  // を _pv へ返すため、applyEdiblePose 内の地面拘束の再計算は同じ
+  // 姿勢に対する二重実行になる (縦落ち経路では壁クランプも効か
+  // ない: vertTip は全経路で false)。rest 経路と同じ
+  // __groundLiftDone で内部の再計算を止める (姿勢の解は不変)
+  e.__groundLiftDone = true;
   applyEdiblePose(e, _pv, _q2);
+  e.__groundLiftDone = false;
   return lift;
 }
 export function poseVerticalContact(e, tilt, sink) {
@@ -2609,7 +2640,11 @@ export function poseVerticalContact(e, tilt, sink) {
   // 地面側の角が沈む分をここで解く)
   const lift = hullLiftGround(e, _pv, _q2);
   if (lift > 0.002) _pv.y += lift;
+  // v27: 拘束を解いた姿勢をそのまま渡すため、applyEdiblePose 内の
+  // 地面拘束の再計算は二重実行になる (poseVertical と同じ扱い)
+  e.__groundLiftDone = true;
   applyEdiblePose(e, _pv, _q2);
+  e.__groundLiftDone = false;
 }
 export function startVerticalDrop(e) {
   e.vertVel = e.fallProf ? e.fallProf.v0 : 1.0;
@@ -2839,7 +2874,7 @@ export function updateSwallowVertical(e, dt) {
     // 沈んだ分が1フレームで復元して見える (実測: 信号機 D=3.2 で
     // 沈み 3.69m が +3.73m 復元)。適用せずに落下を決着させる:
     // 深く沈んでいれば落とし切り、浅ければ傾き残りの静止へ移る
-    const liftTent = poseVerticalCalc(e, e.vertSink, dropTiltNow);
+    const liftTent = poseVerticalCalc(e, e.vertSink, dropTiltNow); // v27: 拘束はここで解かれる (下の applyEdiblePose では __groundLiftDone で再計算を止める)
     const visTent = Math.max(0, e.vertSink - liftTent - (e.restLift || 0));
     if (e.vertSink > 0.05 && visTent < e.vertSink - 0.02 &&
         e.vertVisPrev != null && visTent < e.vertVisPrev - 0.02) {
@@ -2847,7 +2882,9 @@ export function updateSwallowVertical(e, dt) {
       exitVertDrop(e);
       return;
     }
+    e.__groundLiftDone = true; // v27: poseVerticalCalc が拘束を解いた姿勢のため内部の再計算は二重実行
     applyEdiblePose(e, _pv, _q2);
+    e.__groundLiftDone = false;
     applyRestLift(e, dt, true);
     // v22: 可視沈下 (= 進行量 − 地面拘束リフト − 静置リフト) で
     // フェードを進める。縁に乗ってリフトで阻止されている間に
@@ -2938,6 +2975,15 @@ export function updateSwallow(dt) {
         else if (fitW <= D * RIM_IN && !(fitL > D && fitL <= D * 2.0) && (!bigStruct || fitL <= D * 1.05)) band = 1;
         else if (fitW <= D * 1.3 || (fitW <= D && fitL <= D * 2.0)) band = 2;
         else band = 3;
+        // v27: 帯2 lean の対角ゲート。lean 経路は入口 (覆われ率) と
+        // 確定 (commitLean) のどちらも対角を見ておらず、対角が
+        // カット円 (0.97D) を超える物 (実測例: magStand 対角 3.75m が
+        // D≈2.7m) でも倒し込んで完落させていた (実機FB 2026-12-28)。
+        // 車 (carFitsCutUpright)・ポール (poleFitsCut) と同じ幾何
+        // 基準を lean の入口にも適用し、収まらない物は帯3 (傾き・
+        // 揺れ・音の全て無反応) にする。建物・住宅は bldFall の
+        // 設計判断 (支持・重心で決める) のため対象外
+        if (band === 2 && !bigStruct && !poleFitsCut(e, D)) band = 3;
       } else if (fitL > D * 2.0) band = 3; // v15 (項目6): 移動体も同じ絶対条件を適用する
       else if (fitW <= D) band = 1; // 移動体は従来どおり size 判定 (帯1相当)
       // v24: 車 (駐車・走行とも) の入口を幾何条件へ揃える。直立の
