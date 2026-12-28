@@ -2,9 +2,9 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { scene } from './engine.js?v=29';
-import { M } from './loader.js?v=29';
-import { pickRoofSlot, roofMatsByMaterial } from './town-data.js?v=29';
+import { scene } from './engine.js?v=30';
+import { M } from './loader.js?v=30';
+import { pickRoofSlot, roofMatsByMaterial } from './town-data.js?v=30';
 
 export const EDIBLE_DEFS = new Map(); // modelKey -> { size, kind, indiv? }
 export function defEdibles(M) {
@@ -156,7 +156,7 @@ export function clearFallFlags(e) {
   e.bldFall = false; e.bldPhase = null; e.bldSink = 0; e.bldSinkT = 0; e.bldT = 0; e.bldAngle = 0; // v19
   e.carTip = false; e.carTipPhase = null; e.vertStallT = 0; // v24: 車の縦倒し経路と drop 停滞決着
   e.poleVert = false; // v26: ポール類のまっすぐ沈下
-  e.physAng = 0; e.physOmega = 0; e.physSink = 0; e.physSinkVel = 0; e.physVisSink = 0; // v20: 物理状態
+  e.physAng = 0; e.physOmega = 0; e.physSink = 0; e.physSinkVel = 0; e.physVisSink = 0; e.physBrake = false; // v20: 物理状態 / v30: ブレーキラッチも戻す
   e.physSlideX = 0; e.physSlideZ = 0; e.physGoneT = 0; e.physCov = 0;
 }
 
