@@ -2,9 +2,9 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { M } from './loader.js?v=30';
-import { holeState } from './hole.js?v=30';
-import { fallClassOf, fallTotalOf } from './fall.js?v=30';
+import { M } from './loader.js?v=31';
+import { holeState } from './hole.js?v=31';
+import { fallClassOf, fallTotalOf } from './fall.js?v=31';
 
 export let AC = null, sfxMaster = null, sfxNoiseBuf = null;
 export let sfxMuted = false; // v12: 音量ボタンで切り替えるミュート状態

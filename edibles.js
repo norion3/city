@@ -2,9 +2,9 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { scene } from './engine.js?v=30';
-import { M } from './loader.js?v=30';
-import { pickRoofSlot, roofMatsByMaterial } from './town-data.js?v=30';
+import { scene } from './engine.js?v=31';
+import { M } from './loader.js?v=31';
+import { pickRoofSlot, roofMatsByMaterial } from './town-data.js?v=31';
 
 export const EDIBLE_DEFS = new Map(); // modelKey -> { size, kind, indiv? }
 export function defEdibles(M) {
