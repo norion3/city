@@ -2,12 +2,13 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { hash2 } from './config.js?v=25';
-import { scene } from './engine.js?v=25';
-import { loadGltf, setLoadProgress } from './loader.js?v=25';
-import { regEdible } from './edibles.js?v=25';
-import { avoidPush, cloneSkinned, separationPush, smoothGltfTextures } from './walkers.js?v=25';
-import { clearFallFlags } from './ui.js?v=25';
+import { hash2 } from './config.js?v=26';
+import { scene } from './engine.js?v=26';
+import { loadGltf, setLoadProgress } from './loader.js?v=26';
+import { regEdible } from './edibles.js?v=26';
+import { groundYAt } from './hole.js?v=26';
+import { avoidPush, cloneSkinned, separationPush, smoothGltfTextures } from './walkers.js?v=26';
+import { clearFallFlags } from './ui.js?v=26';
 
 export const ANIMALS = [
   // v6: 賑わい追加で増員 (合計 19→30体)
@@ -32,17 +33,29 @@ export const ANIMALS = [
 ];
 export const ANIMAL_PHI = 0; // Gobkit 動物の前方オフセット (検証で必要なら調整)
 export const animals = [];
-export const ANIMAL_AREAS = [ // [x0, z0, x1, z1] 公園2か所の内側
-  [-106, -10, -86, 10], [-42, 54, -22, 74],
-  // v25: プレイヤーのスタート地点 (穴の初期位置 80,16) 付近にも
-  // 動物を置く (ユーザー希望: 公園だけだと穴が大きくなった頃には
-  // 出会いづらい)。今後キャラが増えたら、そのスタート地点の区画を
-  // ここへ足し、ANIMAL_AREA_ROT にも行き先として混ぜる
-  [71, 7, 89, 25],
+export const ANIMAL_AREAS = [ // [x0, z0, x1, z1] 初期配置と行動範囲 (自然な場所のみ)
+  [-106, -10, -86, 10],  // 0: 公園1 (bc2, br5) の内側
+  [-42, 54, -22, 74],    // 1: 公園2 (bc4, br7) の内側
+  [60.5, -3, 67.5, 3],   // 2: 遊園地 (bc7, br5) 中央南の芝生 (盛り土台地の上)
+  [-95, -11, -85, -1],   // 3: 公園1の池 (北東) の周囲 (ブロック東端 -84 の内側)
+  [-30, 53, -21, 62],    // 4: 公園2の池 (北東) の周囲 (ブロック端の内側)
+  [88, -8, 104, 8],      // 5: スタート東のマーケット広場 (bc8, br5)
+  [-8, 56, 8, 72],       // 6: 住宅区画 (bc5, br7) の内側
+  [120, -40, 136, -24],  // 7: 住宅区画 (bc9, br4) の内側
 ];
-// 配置先の巡回表 (ANIMAL_AREAS のインデックス)。公園2か所を主とし、
-// スタート付近 (2) へは 7体に1体程度 (66体で9体) を振り分ける
-export const ANIMAL_AREA_ROT = [0, 1, 0, 1, 2, 0, 1];
+// v26 (ユーザーFB 2026-12-28): 初期配置は種類ごとの住み分けで
+// 決める。「動物は道路に出てもよい。ただ、最初は自然な場所に
+// いればよい」ため、移動への道路回避は入れず、目標点もエリア内
+// のままにする。v25 の交差点中心エリア [71,7,89,25] は初期配置が
+// 車道の真ん中になるため廃止し、スタート付近は遊園地の芝生 (2) と
+// マーケット広場 (5) に置く形へ改めた
+export const ANIMAL_HOME = { // 種 (ファイル名) -> ANIMAL_AREAS の添字
+  'corgi.glb': [6, 7], 'chihuahua.glb': [6, 7], 'dog.glb': [6, 7], 'cat.glb': [6, 7], // 犬・猫は住宅付近
+  'duck.glb': [3, 4], 'goose.glb': [3, 4],           // 水鳥は公園の池の周囲
+  'pigeon.glb': [0, 1, 5], 'chick.glb': [0, 1, 5],   // ハト・ヒヨコは公園と広場
+  'fox.glb': [0, 1, 2], 'squirrel.glb': [0, 1, 2],   // キツネ・リスは草地 (公園・遊園地)
+  'hare.glb': [0, 1], 'dingo.glb': [0, 1],           // ノウサギ・ディンゴは公園の草地
+};
 export function pickAnimalTarget(a) {
   const [x0, z0, x1, z1] = a.area;
   a.tx = x0 + Math.random() * (x1 - x0);
@@ -84,15 +97,32 @@ export async function buildAnimals() {
       o.scale.setScalar(scale);
       o.traverse(m => { if (m.isMesh) m.castShadow = true; });
       scene.add(o);
+      // v26: 初期配置は種類ごとの住み分け (ANIMAL_HOME) で決め、
+      // 種の中でエリアを巡回させる
+      const home = ANIMAL_HOME[spec.path.split('/').pop()] || [0, 1];
       const a = {
         obj: o, mixer, walkAct, idleAct: idleClip ? mixer.clipAction(idleClip) : null,
-        area: ANIMAL_AREAS[ANIMAL_AREA_ROT[ai % ANIMAL_AREA_ROT.length]], // v25: 巡回表でスタート付近にも振り分ける
+        area: ANIMAL_AREAS[home[n % home.length]],
         speed: spec.speed * (0.85 + hash2(ai, 3) * 0.4), angle: hash2(ai, 7) * 6.28,
         tx: 0, tz: 0, pauseT: 0, mode: 'walk', dead: false, swallowing: false,
         respawnT: 0, baseScale: scale, spec,
       };
-      pickAnimalTarget(a);
-      o.position.set(a.tx, 0, a.tz);
+      // v26: 初期位置は静止物 (家など) の中を避けて選ぶ。住宅区画は
+      // 家のタイルが多く、建物の中に置くと最初の押し出しで道路側へ
+      // 弾き出されてしまうため、押し出し量が小さい候補を採用する
+      // (移動中の押し出し自体は従来どおり)
+      {
+        let bx = 0, bz = 0, best = Infinity;
+        for (let t = 0; t < 12; t++) {
+          pickAnimalTarget(a);
+          const p = avoidPush(a.tx, a.tz, (spec.size || 0.6) / 2 + 0.04);
+          const m = Math.hypot(p.x, p.z);
+          if (m < best) { best = m; bx = a.tx; bz = a.tz; }
+          if (m <= 0.3) break;
+        }
+        a.tx = bx; a.tz = bz;
+      }
+      o.position.set(a.tx, groundYAt(a.tx, a.tz), a.tz); // v26: 地面の高さに立たせる (遊園地の台地など)
       pickAnimalTarget(a);
       animals.push(a);
       o.updateMatrixWorld(true);
@@ -106,7 +136,7 @@ export async function buildAnimals() {
 }
 export function respawnAnimal(a) {
   pickAnimalTarget(a);
-  a.obj.position.set(a.tx, 0, a.tz);
+  a.obj.position.set(a.tx, groundYAt(a.tx, a.tz), a.tz);
   pickAnimalTarget(a);
   a.obj.visible = true;
   a.obj.quaternion.identity();
@@ -150,6 +180,9 @@ export function updateAnimals(dt) {
     const sep = separationPush(a, a.obj.position.x, a.obj.position.z, ar);
     a.obj.position.x += push.x + sep.x;
     a.obj.position.z += push.z + sep.z;
+    // v26: 高さは地形に追従させる (台地や公園の段差で浮いたり
+    // 埋まったりしないため)。道路への進出は妨げない
+    a.obj.position.y = groundYAt(a.obj.position.x, a.obj.position.z);
     if (Math.hypot(push.x, push.z) > 0.3) pickAnimalTarget(a);
     a.mixer.update(dt);
   }
@@ -170,7 +203,8 @@ window.__animalDebug = () => animals.map(a => ({
 // 増分の目安（従来比）: 小物(0.7m) +0.037 (約2/5) / 車(2.2m) +0.58 (約1/4) /
 // 家(6.8m) +8.7 (約2/11) / ビル(12.8m) +40 (約1/7)。
 // シード固定の貪欲計測（従来 → 本調整）: 車 3→12 / 家 52→101 / ビル 62→227 / 最大 80→361。
-// v16 (監査 D-低1): その後の調整で現在の EAT_C は 0.46 (下の実値が正)。
+// v16 (監査 D-低1): その後の調整で EAT_C は 0.46 になった。
+// v26 (ユーザーFB): 成長をさらにゆっくりにし、EAT_C は 0.30 (hole.js の実値が正)。
 // v16.1 (ユーザーFB 2026-12-24): 最終サイズを控えめに拡大 26 → 29
 // (+11.5%)。最大到達に必要な面積は 529 → 659 (+24.5%) だが、町の
 // 吸い込み価値の総和は約 169,000 で到達可能性に余裕がある (実測)

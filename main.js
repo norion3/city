@@ -68,17 +68,17 @@
 // リファクタリング (v17.1): 機能ごとにモジュール分割した。main.js は
 // 全モジュールの import とメインループ・起動シーケンスを担う。
 import * as THREE from 'three';
-import { AUTOTEST, GROWTH_PARAM, TOPVIEW, WORLD, camSnapPending, setCamSnapPending } from './config.js?v=25';
-import { DOM } from './dom.js?v=25';
-import { HOLE_CUT, SUN_TEXEL, _sunX, _sunY, camDistFor, camDistSmooth, camOffset, camPulse, camera, growthSmooth, growthT, renderer, scene, setCamDistSmooth, setCamPulse, setGrowthSmooth, setGrowthT, sun } from './engine.js?v=25';
-import { finishLoadProgress } from './loader.js?v=25';
-import { buildCity } from './town-build.js?v=25';
-import { cars, setSimTime, simTime, updateTraffic } from './traffic.js?v=25';
-import { buildWalkers, updateWalkers, walkers } from './walkers.js?v=25';
-import { buildAnimals, updateAnimals } from './animals.js?v=25';
-import { HOLE_D0, HOLE_DMAX, applyHoleScale, buildHole, groundYAt, holeCutYAt, holeGroundY, holeGroup, holeState, setHoleGroundY, updateXray } from './hole.js?v=25';
-import { updateSwallow } from './fall.js?v=25';
-import { inputVector } from './input.js?v=25';
+import { AUTOTEST, GROWTH_PARAM, TOPVIEW, WORLD, camSnapPending, setCamSnapPending } from './config.js?v=26';
+import { DOM } from './dom.js?v=26';
+import { HOLE_CUT, SUN_TEXEL, _sunX, _sunY, camDistFor, camDistSmooth, camOffset, camPulse, camera, growthSmooth, growthT, renderer, scene, setCamDistSmooth, setCamPulse, setGrowthSmooth, setGrowthT, sun } from './engine.js?v=26';
+import { finishLoadProgress } from './loader.js?v=26';
+import { buildCity } from './town-build.js?v=26';
+import { cars, setSimTime, simTime, updateTraffic } from './traffic.js?v=26';
+import { buildWalkers, updateWalkers, walkers } from './walkers.js?v=26';
+import { buildAnimals, updateAnimals } from './animals.js?v=26';
+import { HOLE_D0, HOLE_DMAX, applyHoleScale, buildHole, groundYAt, holeCutYAt, holeGroundY, holeGroup, holeState, setHoleGroundY, updateXray } from './hole.js?v=26';
+import { updateSwallow } from './fall.js?v=26';
+import { inputVector } from './input.js?v=26';
 
 const clock = new THREE.Clock();
 const camTarget = new THREE.Vector3();
@@ -140,10 +140,15 @@ function stepFrame(dt) {
     // 9.39 (D=15) / 9.05 (D=20) / 8.45 m/s (D=29 最大, 旧最大比 +12%)。
     // v7 の検討 (現行速度で消化率約89%、×1.2 で取り切る側) に対し、
     // v16 で町が約344m四方・対象 5,216 件へ増えた分の余裕の範囲内
-    const maxSpeed = 11.2 * (1 - 0.10 * growthSmooth);
+    const maxSpeed = 12.4 * (1 - 0.08 * growthSmooth);
     // v17 (FB項目6): 最大時 (D=34, g=1) で約 10.1m/s = 旧最大時
     // 8.45 の約1.2倍。序盤も 10.3 → 11.2 と控えめに底上げし、
     // 低下率を 0.18 → 0.10 に緩めて大型時のもっさり感を解く
+    // v26 (ユーザーFB 2026-12-28): 大きい穴の移動をもう少し速く
+    // する。12.4×(1-0.08g): 12.4 (D=1.6, 旧比 +11%) / 11.4 m/s
+    // (D=34 最大, 旧比 +13%)。町 (約344m) の横断は約34秒 → 約30秒。
+    // v26 で成長も遅くした (EAT_C 0.30) ため総消化量はむしろ減る
+    // 方向で、v7 の「速くしすぎると取り切る」側へは倒れない
     const tvx = x * mag * maxSpeed, tvz = y * mag * maxSpeed;
     const blend = 1 - Math.exp(-dt * (mag > 0.01 ? 7.5 : 10)); // 離したときは速めに止まる
     holeState.vel.x += (tvx - holeState.vel.x) * blend;

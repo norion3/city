@@ -2,15 +2,19 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { TILE } from './config.js?v=25';
-import { HOLE_CUT, camDistSmooth, camera, scene } from './engine.js?v=25';
-import { edibles } from './edibles.js?v=25';
-import { BLOCKS } from './town-data.js?v=25';
-import { PARK_BLOCKS } from './town-build.js?v=25';
-import { simTime } from './traffic.js?v=25';
-import { measureFootprint } from './fall.js?v=25';
+import { TILE } from './config.js?v=26';
+import { HOLE_CUT, camDistSmooth, camera, scene } from './engine.js?v=26';
+import { edibles } from './edibles.js?v=26';
+import { BLOCKS } from './town-data.js?v=26';
+import { PARK_BLOCKS } from './town-build.js?v=26';
+import { simTime } from './traffic.js?v=26';
+import { measureFootprint } from './fall.js?v=26';
 
-export const HOLE_D0 = 1.6, HOLE_DMAX = 34, EAT_C = 0.46, EAT_P = 2.4;
+export const HOLE_D0 = 1.6, HOLE_DMAX = 34, EAT_C = 0.30, EAT_P = 2.4;
+// v26 (ユーザーFB 2026-12-28): 成長をもっとゆっくりにする
+// (「穴が大きくなる楽しみがこのゲームの基本」)。EAT_C 0.46 → 0.30 で
+// 全帯一律に約1.5倍の個数が必要になる (混合ダイエット近似で最大径
+// 到達は約150個 → 約226個)。帯係数の階段 (fall.js の bandF) は不変
 // v17 (FB項目6/8): 最大径 29 → 34。根拠は実測: 現行最大の建物
 // megaTorre のフットプリント長辺 20.3m (高さ 118.8m)、区画ピッチ
 // (道路中心間) 32m。34m は「最大建物の長辺以上」と「1区画ピッチ
