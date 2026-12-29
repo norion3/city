@@ -2,12 +2,12 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { TILE, hash2 } from './config.js?v=32';
-import { patchGroundMaterial, renderer, scene } from './engine.js?v=32';
-import { M, loadModel, place, setLoadProgress } from './loader.js?v=32';
-import { defEdibles, flushInstanced, placeI } from './edibles.js?v=32';
-import { BLOCKS, DT_CENTER, ROAD_XS, ROAD_ZS, TILE_MAX, TILE_MIN, ZONES, blockOf, isRoadT, prepareRoofVariants, roadDir } from './town-data.js?v=32';
-import { initTraffic } from './traffic.js?v=32';
+import { TILE, hash2 } from './config.js?v=33';
+import { patchGroundMaterial, renderer, scene } from './engine.js?v=33';
+import { M, loadModel, place, setLoadProgress } from './loader.js?v=33';
+import { defEdibles, flushInstanced, placeI } from './edibles.js?v=33';
+import { BLOCKS, DT_CENTER, ROAD_XS, ROAD_ZS, TILE_MAX, TILE_MIN, ZONES, blockOf, isRoadT, prepareRoofVariants, roadDir } from './town-data.js?v=33';
+import { initTraffic } from './traffic.js?v=33';
 
 export async function buildCity() {
   const paths = {
@@ -41,7 +41,9 @@ export async function buildCity() {
     // v6 キュレーション: aoSky/aoApt/aoHouse/aoTower は質感が街に合わず
     // 配置から外したため読み込み自体も廃止 (ao-tower は ao-sky の複製で
     // 二重取得になっていた分も含め約2.6MB の取得削減)
-    aoGas: 'assets/town/ao-gas.glb',
+    // v33 項目4: AgentOnAir シリーズは残り全て (aoGas 含む) を読み込み・
+    // 配置・登録から外した (ユーザー指示「このシリーズのオブジェクトは
+    // すべて不要」)。モデルファイル自体はリポジトリに残置 (判断事項)
     megaTorre: 'assets/buildings/mega-torre.glb', kcPredioAlto: 'assets/buildings/kc-predio-alto.glb',
     indO: 'assets/industrial/building-o.glb', indP: 'assets/industrial/building-p.glb',
     indS: 'assets/industrial/building-s.glb', indT: 'assets/industrial/building-t.glb',
@@ -56,10 +58,6 @@ export async function buildCity() {
     hR: 'assets/houses/building-type-r.glb', hU: 'assets/houses/building-type-u.glb',
     driveway: 'assets/houses/driveway-short.glb', fence: 'assets/houses/fence-low.glb',
     treeL: 'assets/houses/tree-large.glb', treeS: 'assets/houses/tree-small.glb',
-    // v6 追加6: AgentOnAir City (CC0) の働く車 + ランドマークタワー
-    amb: 'assets/cars/ambulance.glb', fireTruck: 'assets/cars/fire-truck.glb',
-    bus: 'assets/cars/bus.glb', schoolBus: 'assets/cars/school-bus.glb',
-    garbage: 'assets/cars/garbage-truck.glb', iceCream: 'assets/cars/icecream-truck.glb',
     // v6 追加6: kit-cidade 施設 (CC0)。病院・学校・消防署・警察署・遊園地・映画館
     kcHospital: 'assets/buildings/kc-hospital.glb', kcSchool: 'assets/buildings/kc-school.glb',
     kcFireSt: 'assets/buildings/kc-fire-station.glb', kcPolice: 'assets/buildings/kc-police.glb',
@@ -95,10 +93,6 @@ export async function buildCity() {
     palm: 'assets/props/palm_tree_small.glb', fern: 'assets/props/fern_large.glb',
     clump: 'assets/props/broadleaf_clump.glb', flowerBush: 'assets/props/flowering_bush.glb',
     warnSign: 'assets/props/warning_sign.glb',
-    aoPhone: 'assets/props/ao-phone.glb', aoNews: 'assets/props/ao-news.glb',
-    aoBusSign: 'assets/props/ao-bussign.glb', aoJersey: 'assets/props/ao-jersey.glb',
-    aoSandbags: 'assets/props/ao-sandbags.glb', aoPsign: 'assets/props/ao-psign.glb',
-    aoMailbox: 'assets/props/ao-mailbox.glb', aoBench: 'assets/props/ao-bench.glb',
     // park pack (CC0, metre scale)
     swing: 'assets/park/swing-set.glb', swing2: 'assets/park/swing2.glb',
     slide: 'assets/park/slide.glb', seesaw: 'assets/park/seesaw.glb',
@@ -214,24 +208,14 @@ export async function buildCity() {
   }
   prepareRoofVariants(); // v11: 住宅の屋根色バリエーション (配置前に準備)
 
-  // v6 追加6: AgentOnAir 車両/タワーは原点が中心にあるため、接地するよう
-  // 子要素を上にずらす (clone は子要素の位置を保持するので配置側は無改修)。
-  // あわせて交通用の個別スケールを userData に持たせる
-  {
-    const lift = { amb: 6.2, fireTruck: 6.8, bus: 9, schoolBus: 8.5, garbage: 7, iceCream: 6 };
-    for (const [k, sc] of Object.entries(lift)) {
-      const t = M[k];
-      t.updateMatrixWorld(true);
-      const bb = new THREE.Box3().setFromObject(t);
-      if (isFinite(bb.min.y) && bb.min.y !== 0) for (const ch of t.children) ch.position.y -= bb.min.y;
-      if (sc) t.userData.trafficScale = sc;
-    }
-  }
+  // v33 項目4: AgentOnAir 車両の接地リフト表 (amb/fireTruck/bus/
+  // schoolBus/garbage/iceCream の trafficScale 設定) は、シリーズ
+  // 全削除に伴いブロックごと廃止した
 
   // v18: 新規素材 (KayKit/Seahill/haruka) は原点の高さがモデルごとに
   // ずれている (withoutBase 建物は +0.1 浮き、kk 車は -0.061 沈み、
-  // Seahill の家/塔は -0.23/-0.24 沈み)。ao 車両と同じ方式で子要素を
-  // ずらして接地させる (配置側は無改修)
+  // Seahill の家/塔は -0.23/-0.24 沈み)。子要素をずらして接地させる
+  // (配置側は無改修)
   {
     const groundKeys = ['kkA', 'kkB', 'kkC', 'kkD', 'kkE', 'kkF', 'kkG', 'kkH',
       'kkAw', 'kkBw', 'kkCw', 'kkDw', 'kkEw', 'kkFw', 'kkGw', 'kkHw', 'kkTower',
@@ -279,10 +263,10 @@ export async function buildCity() {
   buildParked();
   buildSpawnSupport();
   flushInstanced();
-  initTraffic([M.sedan, M.taxi, M.suv, M.van, M.hatch, M.police, M.delivery,
-    // v6 追加6: 働く車を通常交通に混ぜる (救急車・消防車・スクールバス・アイスクリーム車)
-    // v7: 緑一色で大きく街の雰囲気に合わないバス (AgentOnAir bus) は交通から除外
-    M.amb, M.fireTruck, M.schoolBus, M.iceCream]);
+  // v33 項目4: 交通は Kenney 車両 7 種のみ (台数は initTraffic 側で
+  // 30 台を維持)。AgentOnAir の働く車 (救急車・消防車・スクールバス・
+  // アイスクリーム車) はシリーズ全削除に伴い除外した
+  initTraffic([M.sedan, M.taxi, M.suv, M.van, M.hatch, M.police, M.delivery]);
 }
 
 /* ----- road + pavement tiles ----- */
@@ -344,8 +328,8 @@ export const towerPool = [
 ];
 // v5: ショッピング用プール (店舗棟。新規の商店/スーパーはここへ追加する)
 export const shopPool = [
-  ['cafe', 1.3], ['bookshop', 1.35], ['townhouse', 1.25], ['aoGas', 12],
-  ['bookshop', 1.35], ['bC', 8], ['bE', 8], ['townhouse', 1.25], ['aoGas', 11],
+  ['cafe', 1.3], ['bookshop', 1.35], ['townhouse', 1.25],
+  ['bookshop', 1.35], ['bC', 8], ['bE', 8], ['townhouse', 1.25],
   // v6: kit-cidade のスーパー (mercado) をアンカーとして重み付け追加。
   // shopping は実測 3.9 グリッド寸法なので scale 4 で ~15.6m 幅のモール棟にする
   // v11: kcMercado は実機で壁面がちらつくため除外し、同クラス (幅15.6m・
@@ -665,8 +649,6 @@ export function buildBlocks() {
             placeI(M.crate, x - 1.2, z - 1.2, 0, 1.6, { cast: false });
             placeI(M.crate, x - 2.8, z - 2.8, 0, 1.6, { cast: false, y: 0.54 });
             placeI(h < 0.4 ? M.chimM : M.chimL, x + 2.7, z - 2.7, 0, 4.2);
-            placeI(M.aoJersey, x + 0.4, z + 3.3, 0, 1, { cast: false });
-            placeI(M.aoJersey, x + 2.5, z + 3.3, 0, 1, { cast: false });
           } else {
             // 煙突ヤード: 煙突2基を北辺に整列、タンクとダンプスターを対角に
             placeI(M.chimM, x - 1.8, z - 2.6, 0, 4.2);
@@ -828,15 +810,17 @@ export function buildStreetProps() {
   ];
   for (const [sx, sz, r] of shelters) {
     placeI(M.busShelter, sx, sz, r, 1);
-    placeI(M.aoBusSign, sx + (r === -Math.PI / 2 || r === Math.PI / 2 ? 0 : -3.4), sz + (r === 0 || r === Math.PI ? 0 : -3.4), r, 1, { cast: false });
+    // v33 項目4: バス停標識 (aoBusSign) はシリーズ全削除に伴い配置を外した
   }
   // phone booths / mailboxes / vending machines at selected corners
   const corners = [
     [-16 + 5.2, -16 + 5.2], [16 - 5.2, -16 + 5.2], [-16 + 5.2, 16 - 5.2], [48 - 5.2, 16 + 5.2], [-48 + 5.2, 48 - 5.2],
   ];
   corners.forEach(([cx, cz], i) => {
-    placeI(i % 2 ? M.aoPhone : M.phoneBooth, cx, cz, (i % 4) * Math.PI / 2, 1);
-    placeI(i % 2 ? M.postBox : M.aoMailbox, cx + (i % 2 ? -1.6 : 1.6), cz + 0.4, (i % 4) * Math.PI / 2, 1, { cast: false });
+    // v33 項目4: aoPhone/aoMailbox との交互配置を廃し、phoneBooth /
+    // postBox に一本化した (配置位置・個数は従来分を維持)
+    placeI(M.phoneBooth, cx, cz, (i % 4) * Math.PI / 2, 1);
+    placeI(M.postBox, cx + (i % 2 ? -1.6 : 1.6), cz + 0.4, (i % 4) * Math.PI / 2, 1, { cast: false });
   });
   placeI(M.mailbox, -48 + 5.4, -48 + 5.4, Math.PI * 0.75, 1);
   for (const [vx, vz, r] of [[-11.8, -20.2, 0], [20.2, 11.8, Math.PI / 2], [-20.2, 43.8, -Math.PI / 2], [43.8, -43.8, Math.PI]])
@@ -848,7 +832,6 @@ export function buildStreetProps() {
   placeI(M.popcorn, -12.2, -43.6, 0, 1);
   placeI(M.totem, 20.4, -20.4, Math.PI * 0.75, 1, { cast: false });
   placeI(M.newsStand, -20.4, 20.4, Math.PI * 0.25, 1, { cast: false });
-  placeI(M.aoNews, 20.6, 20.6, Math.PI, 1, { cast: false });
   // cafe tables in front of the commercial rows (a couple of fixed spots)
   placeI(M.cafeTables, -20.5, -27.6, 0.4, 1, { cast: false });
   placeI(M.cafeTables, 27.8, 11.5, -0.7, 1, { cast: false });
@@ -860,16 +843,11 @@ export function buildStreetProps() {
   placeI(M.cone, 21.5, -21.8, 0, 1, { cast: false });
   placeI(M.cone, 23.2, -21.8, 0, 1, { cast: false });
   placeI(M.coneS, 22.3, -20.6, 0, 1, { cast: false });
-  placeI(M.aoJersey, 22.4, -23.4, 0, 1, { cast: false });
-  placeI(M.aoJersey, 24.5, -23.4, 0, 1, { cast: false });
-  placeI(M.aoSandbags, 20.6, -23.2, 0.2, 1, { cast: false });
   placeI(M.warnSign, 20.8, -21.2, Math.PI * 0.75, 1, { cast: false });
   // stop / parking signs at some intersections
   for (const [sx, sz, r] of [[-20.6, -11.4, Math.PI / 4], [20.6, 43.4, -Math.PI * 0.75], [43.4, -43.4, Math.PI], [-43.4, 20.6, Math.PI / 2]]) {
     placeI(M.stopSign, sx, sz, r, 1, { cast: false });
   }
-  placeI(M.aoPsign, -11.6, 20.5, Math.PI / 2, 1, { cast: false });
-  placeI(M.aoPsign, 11.6, -44.5, 0, 1, { cast: false });
   // mopeds + bicycles parked at kerbs / racks
   placeI(M.moped, -20.3, -11.9, Math.PI / 2, 1, { cast: false });
   placeI(M.moped, 44.2, 20.4, -Math.PI / 2, 1, { cast: false });
@@ -1011,9 +989,8 @@ export function buildParked() {
   placeI(M.truckGreen, 124, 68, Math.PI, 3.2);
   placeI(M.truckCargo, 96, 116, Math.PI * 0.95, 3.2);
   placeI(M.truckGreen, 68, 100, Math.PI * 0.9, 3.2);
-  // v6 追加6: ゴミ収集車 (働く車) を工業地帯のヤードに駐車。長軸が X 方向の
-  // モデルなので rotY 0 で他のトラックと並ぶ向きになる
-  placeI(M.garbage, 116, 92, 0, 7, { cast: true });
+  // v33 項目4: 工業地帯ヤードのゴミ収集車 (AgentOnAir garbage) は
+  // シリーズ全削除に伴い配置を外した
 }
 
 /* ---------- traffic: cars driving the network (left-hand traffic) ---------- */

@@ -2,13 +2,13 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { TILE } from './config.js?v=32';
-import { HOLE_CUT, camDistSmooth, camera, scene } from './engine.js?v=32';
-import { edibles } from './edibles.js?v=32';
-import { BLOCKS } from './town-data.js?v=32';
-import { PARK_BLOCKS } from './town-build.js?v=32';
-import { simTime } from './traffic.js?v=32';
-import { measureFootprint } from './fall.js?v=32';
+import { TILE } from './config.js?v=33';
+import { HOLE_CUT, camDistSmooth, camera, scene } from './engine.js?v=33';
+import { edibles } from './edibles.js?v=33';
+import { BLOCKS } from './town-data.js?v=33';
+import { PARK_BLOCKS } from './town-build.js?v=33';
+import { simTime } from './traffic.js?v=33';
+import { measureFootprint } from './fall.js?v=33';
 
 export const HOLE_D0 = 1.6, HOLE_DMAX = 34, EAT_C = 0.30, EAT_P = 2.4;
 // v26 (ユーザーFB 2026-12-28): 成長をもっとゆっくりにする
@@ -43,10 +43,19 @@ export let xrayGroup = null, xrayOpacity = 0, xrayOccluded = false; // v14 (項�
 // 上面は実測で y=0.16、公園ブロック内は小道・芝生で約 0.0。従来は層が道路上面と
 // 同一平面 (rim y=0.16) で z-fighting し、影/アウトライン層は上面より下に埋没
 // していた。層は地面 +0.03 / +0.045 に置き、場所による見た目の差をなくす。
-export const PARK_AREAS = PARK_BLOCKS.map(([bc, br]) => {
-  const [tx0, tx1] = BLOCKS[bc], [tz0, tz1] = BLOCKS[br];
-  return { x0: tx0 * TILE - 5, x1: tx1 * TILE + 5, z0: tz0 * TILE - 5, z1: tz1 * TILE + 5 };
-});
+// v33 項目3: 配置側 (edibles.js / traffic.js) が groundYAt を使うように
+// なったことで、モジュール評価順によっては town-build.js の
+// PARK_BLOCKS (const) が未初期化のうちに hole.js が評価される循環が
+// 生じた (TDZ で起動不能になった実測)。PARK_AREAS は初回利用時に
+// 遅延計算する形へ変え、評価順に依存しないようにする
+export let PARK_AREAS = null;
+function parkAreas() {
+  if (!PARK_AREAS) PARK_AREAS = PARK_BLOCKS.map(([bc, br]) => {
+    const [tx0, tx1] = BLOCKS[bc], [tz0, tz1] = BLOCKS[br];
+    return { x0: tx0 * TILE - 5, x1: tx1 * TILE + 5, z0: tz0 * TILE - 5, z1: tz1 * TILE + 5 };
+  });
+  return PARK_AREAS;
+}
 // v7: 盛り土状に高い地面。遊園地プラットフォームは区画全体が一段高く、
 // 従来の 0.16 扱いでは穴が台の下に潜って消えた (実機指摘)
 // v9: parque-base の実測では上面は2段だった: 芝生ベース面 0.312 (全面) の
@@ -61,7 +70,7 @@ export function groundYAt(x, z) {
   for (const a of RAISED_AREAS) if (x >= a.x0 && x <= a.x1 && z >= a.z0 && z <= a.z1) return a.y;
   // v9: 公園は 0.0 登録だったが園路・安全マットの実上面は 0.06〜0.14 あり、
   // 穴が園路の上に沈んで見えた (実測監査)。公園の代表面を 0.08 に上げる
-  return PARK_AREAS.some(a => x >= a.x0 && x <= a.x1 && z >= a.z0 && z <= a.z1) ? 0.08 : 0.16;
+  return parkAreas().some(a => x >= a.x0 && x <= a.x1 && z >= a.z0 && z <= a.z1) ? 0.08 : 0.16;
 }
 // 開口カットの高さゲート: 穴の円内に掛かる最も高い地面に合わせる。
 // v7 までは「穴の現在高さ + 0.2」だけで、縁をまたいだ先の高い地面

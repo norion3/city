@@ -2,9 +2,10 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { scene } from './engine.js?v=32';
-import { M } from './loader.js?v=32';
-import { pickRoofSlot, roofMatsByMaterial } from './town-data.js?v=32';
+import { scene } from './engine.js?v=33';
+import { M } from './loader.js?v=33';
+import { groundYAt } from './hole.js?v=33'; // v33 項目3: 配置時の地面上面 (循環 import だが呼び出しは配置時=評価完了後)
+import { pickRoofSlot, roofMatsByMaterial } from './town-data.js?v=33';
 
 export const EDIBLE_DEFS = new Map(); // modelKey -> { size, kind, indiv? }
 export function defEdibles(M) {
@@ -13,11 +14,11 @@ export function defEdibles(M) {
   const P = (k, size, kind = 'prop', len) => EDIBLE_DEFS.set(M[k], { size, kind, len: len || size });
   const B = (k, size, kind = 'building', len) => EDIBLE_DEFS.set(M[k], { size, kind, indiv: true, len: len || size });
   // street props / small items (metre scale)
-  P('mailbox', 0.7); P('aoMailbox', 0.7); P('postBox', 0.6);
-  P('parkBench', 1.8); P('pBench', 1.8); P('rBench', 1.8); P('aoBench', 1.8);
+  P('mailbox', 0.7); P('postBox', 0.6);
+  P('parkBench', 1.8); P('pBench', 1.8); P('rBench', 1.8);
   P('hydrant', 0.5); P('trashBin', 0.6); P('pLitter', 0.5); P('dogBin', 0.5);
   P('vLitter', 0.55); P('wheelie', 0.7); P('wheelBin', 0.9); P('vDumpster', 1.6, 'mid');
-  P('phoneBooth', 1.1); P('aoPhone', 1.1); P('busShelter', 3.6, 'mid');
+  P('phoneBooth', 1.1); P('busShelter', 3.6, 'mid');
   P('cone', 0.4); P('coneS', 0.3); P('parkMeter', 0.35); P('vParkMeter', 0.35);
   P('shopCart', 0.9); P('bikeRack', 1.6); P('pBikeRack', 1.6);
   P('bollard', 0.35); P('pBollard', 0.35); P('vBollard', 0.35);
@@ -26,8 +27,7 @@ export function defEdibles(M) {
   P('shrub', 1.0); P('hedge', 2.0, 'mid'); P('flowerBed', 2.2, 'mid');
   P('magStand', 2.2, 'mid'); P('popcorn', 1.6); P('foodCart', 2.2, 'mid');
   P('noodleCart', 2.0, 'mid'); P('pole', 0.4); P('totem', 0.8); P('crate', 1.0);
-  P('warnSign', 0.7); P('aoNews', 1.6); P('aoBusSign', 0.5); P('aoJersey', 2.0, 'mid');
-  P('aoSandbags', 1.4); P('aoPsign', 0.5); P('vending', 1.0); P('scooter', 0.9);
+  P('warnSign', 0.7); P('vending', 1.0); P('scooter', 0.9);
   P('moped', 1.6); P('bicycle', 1.4); P('cat', 0.5); P('cafeTables', 2.2, 'mid');
   P('newsStand', 2.4, 'mid'); P('dumpC', 0.9, 'mid'); P('dumpO', 0.9, 'mid');
   // park equipment
@@ -62,10 +62,8 @@ export function defEdibles(M) {
   P('sedan', 1.5, 'car', 2.55); P('taxi', 1.5, 'car', 2.75); P('van', 1.5, 'car', 2.75);
   P('police', 1.5, 'car', 2.9); P('delivery', 1.5, 'car', 3.25);
   P('suv', 1.5, 'car', 2.6); P('hatch', 1.45, 'car', 2.5);
-  // v6 追加6: AgentOnAir 働く車 (単位寸法。配置 scale は trafficScale / 個別指定)
-  P('amb', 0.47, 'car', 0.99); P('fireTruck', 0.36, 'car', 1.01);
-  P('bus', 0.35, 'car', 1.0); P('schoolBus', 0.41, 'car', 1.0);
-  P('garbage', 0.42, 'car', 0.99); P('iceCream', 0.51, 'car', 1.0);
+  // v33 項目4: AgentOnAir 働く車 (amb/fireTruck/bus/schoolBus/garbage/
+  // iceCream) の定義はシリーズ全削除に伴い廃止した
   // (旧 aoTower ランドマーク定義は v6 キュレーションで廃止。skyD に差し替え)
   // v6 追加6: 施設 (実測寸法、原点は接地済み)
   B('kcHospital', 4, 'building', 4); B('kcSchool', 4, 'building', 4);
@@ -104,7 +102,7 @@ export function defEdibles(M) {
   // Suburban 追加の家 (実測 min/max 寸法)
   B('hG', 1.18, 'house', 1.45); B('hJ', 0.92, 'house', 1.37); B('hK', 0.92, 'house', 1.02);
   B('hN', 1.38, 'house', 1.78); B('hR', 1.02, 'house', 1.03); B('hU', 1.09, 'house', 1.43);
-  B('aoGas', 1.0, 'house', 1.0);
+  // v33 項目4: aoGas (ガソリンスタンド) の定義はシリーズ全削除に伴い廃止した
   for (const k of ['indK', 'indL', 'indM', 'indN', 'indQ', 'indR']) B(k, 2.0);
   // v16: 工業バリエーション追加 (Kenney industrial o/p/s/t、CC0) と
   // 新規タワー (kit-cidade predio_alto / kit-predios torre_alta、CC0)
@@ -158,6 +156,7 @@ export function clearFallFlags(e) {
   e.poleVert = false; // v26: ポール類のまっすぐ沈下
   e.physAng = 0; e.physOmega = 0; e.physSink = 0; e.physSinkVel = 0; e.physVisSink = 0; e.physBrake = false; // v20: 物理状態 / v30: ブレーキラッチも戻す
   e.physLiftHold = null; // v32: 確定時リフト凍結量も戻す
+  e.physPoseYMin = null; e.physNoRise = false; e.physGuardHits = 0; // v33 項目1: 姿勢Y単調ガードの状態も戻す
   e.physSlideX = 0; e.physSlideZ = 0; e.physGoneT = 0; e.physCov = 0;
   e.physBaseCx = 0; e.physBaseCz = 0; // v32 項目5: 土台中心オフセットも戻す
 }
@@ -220,7 +219,11 @@ export function flushInstanced() {
           const im = new THREE.InstancedMesh(mesh.geometry, mesh.material, slist.length);
           slist.forEach((t, i) => {
             q.setFromEuler(e.set(0, t.rotY, 0));
-            m4.compose(pv.set(t.x, t.y, t.z), q, sv.set(t.scale, t.scale, t.scale));
+            // v33 項目3: 吸い込み対象は地面タイルの上面 (groundYAt) に
+            // 揃える。従来は y=0 基準で一律 0.16m 埋まっていた (タイヤ
+            // のめり込み)。def の無いモデル (地面タイル等) は対象外
+            const ey = t.y + (def ? groundYAt(t.x, t.z) : 0);
+            m4.compose(pv.set(t.x, ey, t.z), q, sv.set(t.scale, t.scale, t.scale));
             m4.multiply(mesh.matrixWorld);
             im.setMatrixAt(i, m4);
           });
@@ -241,8 +244,9 @@ export function flushInstanced() {
         if (def) {
           slist.forEach((t, i) => {
             q.setFromEuler(e.set(0, t.rotY, 0));
+            const ey = t.y + groundYAt(t.x, t.z); // v33 項目3: 上の compose と同じ上面基準
             const dummy = new THREE.Object3D();
-            dummy.position.set(t.x, t.y, t.z);
+            dummy.position.set(t.x, ey, t.z);
             dummy.quaternion.copy(q);
             dummy.scale.setScalar(t.scale);
             dummy.updateMatrix();
@@ -250,7 +254,7 @@ export function flushInstanced() {
               type: 'inst', parts, index: i, dummy, dummyBaseScale: t.scale,
               len: (def.len || def.size) * t.scale, height: modelH * t.scale,
               baseQuat: q.clone(),
-              pos: new THREE.Vector3(t.x, t.y, t.z),
+              pos: new THREE.Vector3(t.x, ey, t.z),
             });
           });
         }
@@ -276,7 +280,9 @@ export function buildIndiv() {
         if (vars && vars[slot]) n.material = vars[slot];
       });
     }
-    o.position.set(it.x, it.y, it.z);
+    // v33 項目3: 個別配置 (建物等) も地面タイルの上面に揃える
+    const ey = it.y + groundYAt(it.x, it.z);
+    o.position.set(it.x, ey, it.z);
     o.rotation.y = it.rotY;
     // sy: 縦方向のバリエーション（高層の階層積み増し相当。スカイライン用）
     o.scale.set(it.scale, it.scale * (it.sy || 1), it.scale);
@@ -285,7 +291,7 @@ export function buildIndiv() {
     o.updateMatrixWorld(true);
     const obox = new THREE.Box3().setFromObject(o);
     regEdible(modelKeyOf(it.model), it.def.size * it.scale, it.def.kind, {
-      type: 'obj', obj: o, pos: new THREE.Vector3(it.x, it.y, it.z),
+      type: 'obj', obj: o, pos: new THREE.Vector3(it.x, ey, it.z),
       baseScale: it.scale,
       len: (it.def.len || it.def.size) * it.scale,
       height: Math.max(0.1, obox.max.y - obox.min.y),
