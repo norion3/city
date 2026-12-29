@@ -1,19 +1,19 @@
 // fall.js — 落下のコア (開始・終了・キャンセル・全経路ディスパッチ)
 // v31: fall.js から責務単位で分割したモジュール。分割に伴う移動と import/export の付け替えのみで、ロジックは変更していない。
 import * as THREE from 'three';
-import { _zeroM4, edibles } from './edibles.js?v=31';
-import { simTime } from './traffic.js?v=31';
-import { EAT_C, EAT_P, HOLE_DMAX, applyHoleScale, holeState, pitDepthFor } from './hole.js?v=31';
-import { sfxGrowthCheck } from './audio.js?v=31';
-import { COV_ENTER, DROP_G, FALL_PROFILE, LEAN_FRAC, SINK_MARGIN, TILT_MAX, _leanQ, _probeQ, _pv, _q2, _qInv, _tiltQ, edibleTransform, fallClassOf, fallSplitOf, fallTotalOf, logSwallow } from './fall-shared.js?v=31';
-import { setupBldFall, updateBldFall } from './fall-building.js?v=31';
-import { startCarTip, updateCarTip } from './fall-car.js?v=31';
-import { bldCanComplete, carFitsCutUpright, carTipReady, coverageOf, fitsCutLoose, holeSupports, judgePos, poleFitsCut, sinkSoundTry, tipExtentTowardHole } from './fall-gates.js?v=31';
-import { startPoleVert, startVerticalDrop, updateSwallowVertical } from './fall-vertical.js?v=31';
-import { applyDepthFade, applyEdiblePose, fadeBySink } from './fall-pose.js?v=31';
-import { RIM_IN, _bpV, computeBasePts, hullLiftGround, measureFall, measureFootprint } from './fall-geom.js?v=31';
-import { TOPPLE_TIME, applyRestLift, resetWobble, restVisibleSink, startLean, startTopple, updateLean, updateTopple, wobbleEdible } from './fall-lean.js?v=31';
-import './fall-probes.js?v=31';
+import { _zeroM4, edibles } from './edibles.js?v=32';
+import { simTime } from './traffic.js?v=32';
+import { EAT_C, EAT_P, HOLE_DMAX, applyHoleScale, holeState, pitDepthFor } from './hole.js?v=32';
+import { sfxGrowthCheck } from './audio.js?v=32';
+import { COV_ENTER, DROP_G, FALL_PROFILE, LEAN_FRAC, SINK_MARGIN, TILT_MAX, _leanQ, _probeQ, _pv, _q2, _qInv, _tiltQ, edibleTransform, fallClassOf, fallSplitOf, fallTotalOf, logSwallow } from './fall-shared.js?v=32';
+import { setupBldFall, updateBldFall } from './fall-building.js?v=32';
+import { startCarTip, updateCarTip } from './fall-car.js?v=32';
+import { bldCanComplete, carFitsCutUpright, carTipReady, coverageOf, fitsCutLoose, holeSupports, judgePos, poleFitsCut, sinkSoundTry, tipExtentTowardHole } from './fall-gates.js?v=32';
+import { startPoleVert, startVerticalDrop, updateSwallowVertical } from './fall-vertical.js?v=32';
+import { applyDepthFade, applyEdiblePose, fadeBySink } from './fall-pose.js?v=32';
+import { RIM_IN, _bpV, computeBasePts, hullLiftGround, measureFall, measureFootprint } from './fall-geom.js?v=32';
+import { TOPPLE_TIME, applyRestLift, resetWobble, restVisibleSink, startLean, startTopple, updateLean, updateTopple, wobbleEdible } from './fall-lean.js?v=32';
+import './fall-probes.js?v=32';
 
 // v6: 大物 (house/building) の同時落下開始をずらすための最終開始時刻
 export let lastLargeSwallowT = -10;
@@ -887,11 +887,11 @@ export function updateSwallow(dt) {
 
 // v31: 分割先モジュールの公開名を fall.js 経由でも引けるようにする再エクスポート
 // (audio.js / hole.js / ui.js / walkers.js など既存の import 元を変えないため)
-export { COV_ENTER, COV_FULL, DROP_G, FALL_PROFILE, FALL_SPLIT, FALL_TOTAL, HANG_DUR, LEAN_FRAC, REST_LIFT_RATE, SINK_MARGIN, TILT_MAX, TIP_DUR, _IDENT_Q, _leanQ, _probeQ, _pv, _q2, _qInv, _swM4, _tiltQ, edibleTransform, fallClassOf, fallSplitOf, fallTotalOf, logSwallow } from './fall-shared.js?v=31';
-export { BLD_G_SINK, BLD_G_TIP, BLD_SLIDE_MAX, _bldS, bldExtentToward, bldSupport, bldSupportToppled, finishBldRest, poseBldPhys, setupBldFall, updateBldFall } from './fall-building.js?v=31';
-export { carTipToRest, initCarTipSink, poseCarTip, startCarTip, updateCarTip } from './fall-car.js?v=31';
-export { baseInsideCut, bldCanComplete, carFitsCutTipped, carFitsCutUpright, carTipReady, commitCovered, coverageOf, extentsTowardHole, fitsCutLoose, holeSupports, judgePos, poleFitsCut, sinkCovered, sinkCoveredStrict, sinkSoundTry, smallPropCovered, tipExtentTowardHole } from './fall-gates.js?v=31';
-export { _cpv, _cv1, _cv2, poseVertical, poseVerticalCalc, poseVerticalContact, startPoleVert, startVerticalDrop, updateSwallowVertical } from './fall-vertical.js?v=31';
-export { _clampDbg, _cwV, _fadeCol, applyDepthFade, applyEdiblePose, clampPitWall, ensureFadeMats, fadeBySink } from './fall-pose.js?v=31';
-export { CUT_R, GROUND_LAYER, PEN_WINDOW, RIM_IN, RIM_LIFT, RIM_OUT, RIM_SLAB, _bpV, _hp, _obbDepth, _staticOBB, _yawOfQuat, anyTransparentOf, collectHullPts, computeBasePts, groundPtsOf, hullLift, hullLiftGround, hullMinClear, measureFall, measureFootprint, minOpacityOf, surfYAt } from './fall-geom.js?v=31';
-export { LEAN_TIME, TOPPLE_TIME, aimLean, applyRestLift, clearEdgeLean, commitLean, finishTopple, invSmoothstep, rebaseContact, resetWobble, restVisibleSink, startLean, startTopple, updateLean, updateTopple, wobbleEdible } from './fall-lean.js?v=31';
+export { COV_ENTER, COV_FULL, DROP_G, FALL_PROFILE, FALL_SPLIT, FALL_TOTAL, HANG_DUR, LEAN_FRAC, REST_LIFT_RATE, SINK_MARGIN, TILT_MAX, TIP_DUR, _IDENT_Q, _leanQ, _probeQ, _pv, _q2, _qInv, _swM4, _tiltQ, edibleTransform, fallClassOf, fallSplitOf, fallTotalOf, logSwallow } from './fall-shared.js?v=32';
+export { BLD_G_SINK, BLD_G_TIP, BLD_SLIDE_MAX, _bldS, bldExtentToward, bldSupport, bldSupportToppled, finishBldRest, poseBldPhys, setupBldFall, updateBldFall } from './fall-building.js?v=32';
+export { carTipToRest, initCarTipSink, poseCarTip, startCarTip, updateCarTip } from './fall-car.js?v=32';
+export { baseInsideCut, bldCanComplete, carFitsCutTipped, carFitsCutUpright, carTipReady, commitCovered, coverageOf, extentsTowardHole, fitsCutLoose, holeSupports, judgePos, poleFitsCut, sinkCovered, sinkCoveredStrict, sinkSoundTry, smallPropCovered, tipExtentTowardHole } from './fall-gates.js?v=32';
+export { _cpv, _cv1, _cv2, poseVertical, poseVerticalCalc, poseVerticalContact, startPoleVert, startVerticalDrop, updateSwallowVertical } from './fall-vertical.js?v=32';
+export { _clampDbg, _cwV, _fadeCol, applyDepthFade, applyEdiblePose, clampPitWall, ensureFadeMats, fadeBySink } from './fall-pose.js?v=32';
+export { CUT_R, GROUND_LAYER, PEN_WINDOW, RIM_IN, RIM_LIFT, RIM_OUT, RIM_SLAB, _bpV, _hp, _obbDepth, _staticOBB, _yawOfQuat, anyTransparentOf, collectHullPts, computeBasePts, groundPtsOf, hullLift, hullLiftGround, hullMinClear, measureFall, measureFootprint, minOpacityOf, surfYAt } from './fall-geom.js?v=32';
+export { LEAN_TIME, TOPPLE_TIME, aimLean, applyRestLift, clearEdgeLean, commitLean, finishTopple, invSmoothstep, rebaseContact, resetWobble, restVisibleSink, startLean, startTopple, updateLean, updateTopple, wobbleEdible } from './fall-lean.js?v=32';

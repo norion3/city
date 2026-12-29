@@ -2,9 +2,9 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { scene } from './engine.js?v=31';
-import { M } from './loader.js?v=31';
-import { pickRoofSlot, roofMatsByMaterial } from './town-data.js?v=31';
+import { scene } from './engine.js?v=32';
+import { M } from './loader.js?v=32';
+import { pickRoofSlot, roofMatsByMaterial } from './town-data.js?v=32';
 
 export const EDIBLE_DEFS = new Map(); // modelKey -> { size, kind, indiv? }
 export function defEdibles(M) {
@@ -157,7 +157,9 @@ export function clearFallFlags(e) {
   e.carTip = false; e.carTipPhase = null; e.vertStallT = 0; // v24: 車の縦倒し経路と drop 停滞決着
   e.poleVert = false; // v26: ポール類のまっすぐ沈下
   e.physAng = 0; e.physOmega = 0; e.physSink = 0; e.physSinkVel = 0; e.physVisSink = 0; e.physBrake = false; // v20: 物理状態 / v30: ブレーキラッチも戻す
+  e.physLiftHold = null; // v32: 確定時リフト凍結量も戻す
   e.physSlideX = 0; e.physSlideZ = 0; e.physGoneT = 0; e.physCov = 0;
+  e.physBaseCx = 0; e.physBaseCz = 0; // v32 項目5: 土台中心オフセットも戻す
 }
 
 /* ---------- instanced placement for static models ---------- */
