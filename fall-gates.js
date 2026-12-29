@@ -1,10 +1,10 @@
 // fall-gates.js — 覆われ率と入口ゲート (飲み込み可否の判定群)
 // v31: fall.js から責務単位で分割したモジュール。分割に伴う移動と import/export の付け替えのみで、ロジックは変更していない。
 import * as THREE from 'three';
-import { holeState, pitDepthFor } from './hole.js?v=33';
-import { sfxDrop } from './audio.js?v=33';
-import { COV_FULL, edibleTransform, fallClassOf } from './fall-shared.js?v=33';
-import { CUT_R, RIM_IN, _bpV, collectHullPts, computeBasePts } from './fall-geom.js?v=33';
+import { holeState, pitDepthFor } from './hole.js?v=34';
+import { sfxDrop } from './audio.js?v=34';
+import { COV_FULL, edibleTransform, fallClassOf, fallSplitOf, fallTotalOf } from './fall-shared.js?v=34';
+import { CUT_R, RIM_IN, _bpV, collectHullPts, computeBasePts } from './fall-geom.js?v=34';
 
 /* ---------- v26: ポール類のまっすぐ沈下 (poleVert) ----------
  * v25 の倒れ込み経路 (poleTip: 支点回転で最大約81°まで倒してから
@@ -296,25 +296,12 @@ export function carFitsCutTipped(e, D) {
  * 0.34m しかなく、0.35m のマージンでは完落できるケースまで
  * 落としてしまうため 0.15m とした。穴が戻れば従来どおり rest
  * から sink へ進む経路は残る */
-const _ctAxis = new THREE.Vector3(), _ctTilt = new THREE.Quaternion(), _ctFull = new THREE.Quaternion(), _ctV = new THREE.Vector3(), _ctPos = new THREE.Vector3(), _ctPiv = new THREE.Vector3();
-export function carTipCompletes(e, D) {
-  const d = D ?? holeState.displayD;
-  const lim = (d / 2) * CUT_R - 0.15;
-  if (lim <= 0) return false;
-  computeBasePts(e);
-  const pts = e.basePts;
-  const o = edibleTransform(e);
-  if (e.type === 'inst') o.updateMatrix(); else o.updateMatrixWorld(true);
-  const [along, , ux, uz] = extentsTowardHole(e);
-  const dl = Math.hypot(holeState.pos.x - e.pos.x, holeState.pos.z - e.pos.z);
-  const pd = THREE.MathUtils.clamp(dl - (d / 2) * CUT_R, -along * 0.45, along * 0.45);
-  _ctPiv.set(e.pos.x + ux * pd, e.pos.y, e.pos.z + uz * pd);
-  _ctAxis.set(uz, 0, -ux); // startCarTip の tiltAxis と同じ
-  _ctTilt.setFromAxisAngle(_ctAxis, Math.PI / 2);
-  _ctFull.copy(_ctTilt).multiply(o.quaternion); // poseCarTip の合成と同じ
-  _ctPos.copy(e.pos).sub(_ctPiv).applyQuaternion(_ctTilt).add(_ctPiv);
-  const hx = holeState.pos.x, hz = holeState.pos.z;
-  const sx0 = o.scale.x, sy0 = o.scale.y, sz0 = o.scale.z;
+const _ctAxis = new THREE.Vector3(), _ctTilt = new THREE.Quaternion(), _ctFull = new THREE.Quaternion(), _ctV = new THREE.Vector3(), _ctPos = new THREE.Vector3(), _ctPiv = new THREE.Vector3(), _ctFit = new THREE.Vector3();
+/* 倒し切り姿勢 (_ctPos / _ctFull に構築済み) が、穴中心 (hx, hz) の
+ * カット円 (半径 lim) に収まるか。v33 の carTipCompletes 本体から
+ * 中心引数化して切り出したもので、判定内容は同一 */
+function carTipFitAt(e, d, lim, hx, hz, sx, sy, sz, pts) {
+  _ctFit.copy(_ctPos);
   /* 本物の倒し込みでは applyEdiblePose の clampPitWall が毎
    * フレーム効き、ピット壁を突き抜けた分だけ姿勢が穴中心側へ
    * 押し戻される (アンカー書き戻しで軌道ごと寄る)。静的な回転
@@ -331,8 +318,8 @@ export function carTipCompletes(e, D) {
         let shift = 0, sxn = 0, szn = 0;
         for (let i = 0; i < hull.length; i++) {
           const p = hull[i];
-          _ctV.set(p.x * sx0, p.y * sy0, p.z * sz0).applyQuaternion(_ctFull);
-          const wx = _ctPos.x + shX + _ctV.x, wy = _ctPos.y + _ctV.y, wz = _ctPos.z + shZ + _ctV.z;
+          _ctV.set(p.x * sx, p.y * sy, p.z * sz).applyQuaternion(_ctFull);
+          const wx = _ctFit.x + shX + _ctV.x, wy = _ctFit.y + _ctV.y, wz = _ctFit.z + shZ + _ctV.z;
           if (wy >= -0.01 || wy < -3.0) continue;
           const dx = wx - hx, dz = wz - hz;
           const rho = Math.hypot(dx, dz);
@@ -344,19 +331,66 @@ export function carTipCompletes(e, D) {
         if (shift <= 0.005) break;
         shX -= sxn * shift; shZ -= szn * shift;
       }
-      _ctPos.x += shX; _ctPos.z += shZ;
+      _ctFit.x += shX; _ctFit.z += shZ;
     }
   }
   if (!pts || !pts.length) {
     const rad = 0.5 * Math.hypot(e.fpEx || e.fpL || e.size || 0, e.fpEz || e.fpW || e.size || 0);
-    return Math.hypot(_ctPos.x - hx, _ctPos.z - hz) + rad <= lim;
+    return Math.hypot(_ctFit.x - hx, _ctFit.z - hz) + rad <= lim;
   }
-  const sx = o.scale.x, sy = o.scale.y, sz = o.scale.z;
   for (let i = 0; i < pts.length; i++) {
     const p = pts[i];
-    _ctV.set(p.x * sx, p.y * sy, p.z * sz).applyQuaternion(_ctFull).add(_ctPos);
+    _ctV.set(p.x * sx, p.y * sy, p.z * sz).applyQuaternion(_ctFull).add(_ctFit);
     const dx = _ctV.x - hx, dz = _ctV.z - hz;
     if (dx * dx + dz * dz > lim * lim) return false;
+  }
+  return true;
+}
+/* v34 項目1: 倒れ込み中の穴の移動の予測上限 (m)。予測変位
+ * (穴速度 × tipDur) はこの量で頭打ちにする */
+export const CARTIP_PREDICT_CAP = 3.0;
+export function carTipCompletes(e, D) {
+  const d = D ?? holeState.displayD;
+  const lim = (d / 2) * CUT_R - 0.15;
+  if (lim <= 0) return false;
+  computeBasePts(e);
+  const pts = e.basePts;
+  const o = edibleTransform(e);
+  if (e.type === 'inst') o.updateMatrix(); else o.updateMatrixWorld(true);
+  const [along, , ux, uz] = extentsTowardHole(e);
+  const dl = Math.hypot(holeState.pos.x - e.pos.x, holeState.pos.z - e.pos.z);
+  const pd = THREE.MathUtils.clamp(dl - (d / 2) * CUT_R, -along * 0.45, along * 0.45);
+  _ctPiv.set(e.pos.x + ux * pd, e.pos.y, e.pos.z + uz * pd);
+  _ctAxis.set(uz, 0, -ux); // startCarTip の tiltAxis と同じ
+  _ctTilt.setFromAxisAngle(_ctAxis, Math.PI / 2);
+  _ctFull.copy(_ctTilt).multiply(o.quaternion); // poseCarTip の合成と同じ
+  _ctPos.copy(e.pos).sub(_ctPiv).applyQuaternion(_ctTilt).add(_ctPiv);
+  const sx = o.scale.x, sy = o.scale.y, sz = o.scale.z;
+  if (!carTipFitAt(e, d, lim, holeState.pos.x, holeState.pos.z, sx, sy, sz, pts)) return false;
+  /* v34 項目1: 倒れ込み開始から飲み込み完了までの間に穴が動く
+   * 分を見込む。v33 の判定は開始時点の穴位置でしか収まりを見て
+   * おらず、実機FB (2026-12-29 夜) では穴が約3m/s で離れる間に
+   * 倒れ込んだタクシーが、倒れ終わった時点で土台が開口に収ま
+   * らず、穴の外の路面に 90°のまま約7秒残留した (縁接触5回でも
+   * 再開せず)。入口で「現在の穴速度が続いた場合の、完落時点の
+   * 穴位置」でも倒し切り姿勢が収まることを追加で要求し、収ま
+   * らない車は最初から完全無反応にする (建物の bldCanComplete
+   * と同じ「入口と完了条件の一致」の時間方向への延長)。
+   * 予測の時間軸は倒れ込み (tipDur) だけでなく沈降
+   * (tipSinkDur) まで含める: 実測では tipDur 分だけの予測だと
+   * 1〜2m/s の離脱で「倒れ終わって沈降中に穴が去り rest 化」
+   * が残った (修正記録 v34)。予測変位には上限を設け、高速移動
+   * 中の倒し込みが皆無にならないようにする (値の決定は実測に
+   * よる)。穴が減速すれば次のフレームの判定で予測が縮み、
+   * 開始できるようになる */
+  const sp = fallSplitOf(e), ft = fallTotalOf(e);
+  const horizon = THREE.MathUtils.clamp(ft * (sp.hang + sp.tip), 0.4, 0.95)
+    + Math.max(0.3, ft * (sp.drop + sp.tip * 0.5));
+  let mx = (holeState.vel.x || 0) * horizon, mz = (holeState.vel.z || 0) * horizon;
+  const ml = Math.hypot(mx, mz);
+  if (ml > 0.05) {
+    if (ml > CARTIP_PREDICT_CAP) { mx *= CARTIP_PREDICT_CAP / ml; mz *= CARTIP_PREDICT_CAP / ml; }
+    if (!carTipFitAt(e, d, lim, holeState.pos.x + mx, holeState.pos.z + mz, sx, sy, sz, pts)) return false;
   }
   return true;
 }

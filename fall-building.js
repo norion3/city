@@ -1,14 +1,14 @@
 // fall-building.js — 建物の落下 (bldFall 軽量物理)
 // v31: fall.js から責務単位で分割したモジュール。分割に伴う移動と import/export の付け替えのみで、ロジックは変更していない。
 import * as THREE from 'three';
-import { holeState } from './hole.js?v=33';
-import { sfxTopple } from './audio.js?v=33';
-import { SINK_MARGIN, _pv, _q2, _tiltQ, edibleTransform } from './fall-shared.js?v=33';
-import { finishSwallow } from './fall.js?v=33';
-import { applyEdiblePose, fadeBySink } from './fall-pose.js?v=33';
-import { RIM_IN, _bpV, hullLiftGround, hullMinClear } from './fall-geom.js?v=33';
-import { finishTopple } from './fall-lean.js?v=33';
-import { holeSupports, sinkSoundTry } from './fall-gates.js?v=33';
+import { holeState } from './hole.js?v=34';
+import { sfxTopple } from './audio.js?v=34';
+import { SINK_MARGIN, _pv, _q2, _tiltQ, edibleTransform } from './fall-shared.js?v=34';
+import { finishSwallow } from './fall.js?v=34';
+import { applyEdiblePose, fadeBldBySink } from './fall-pose.js?v=34';
+import { RIM_IN, _bpV, hullLiftGround, hullMinClear } from './fall-geom.js?v=34';
+import { finishTopple } from './fall-lean.js?v=34';
+import { holeSupports, sinkSoundTry } from './fall-gates.js?v=34';
 
 /* ---------- v20: 建物専用落下 (bldFall) — 軽量物理モデル ----------
  * 実機FB (2026-12-24, v19): 全建物を横倒しに統一した決め打ちの
@@ -51,7 +51,7 @@ import { holeSupports, sinkSoundTry } from './fall-gates.js?v=33';
 export const BLD_G_TIP = 36;    // 倒れの重力係数 (振り子の角加速度) v21: 30→36 + 高さ補正 (updateBldFall)
 export const BLD_G_SINK = 48;   // 沈下の重力係数 (覆われ率で効く) v21: 30→48 (全体に遅いという実機指摘)
 export const BLD_SLIDE_MAX = 6.5; // ズルズル引き寄せの最大速度 (m/s) v21: 1.5→2.6 / v32 項目5: 重心化とセットで高速化 (値の決定経緯は修正記録)
-export const BLD_BRAKE_LEAD = 1.0; // v32: ブレーキが許す内部進行の可視沈下からの先行量 (m)。v30 の 0.35 ではスライド中も沈下積分が凍結し、中心が合うまで沈んで見えなかった
+export const BLD_BRAKE_LEAD = 0.35; // v32: ブレーキが許す内部進行の可視沈下からの先行量 (m)。v30 の 0.35 ではスライド中も沈下積分が凍結し、中心が合うまで沈んで見えなかった
 export const BLD_SINK_EXTRA = 2.5; // v32: 完落必要量の「高さ+α」の α 上限 (m)。旧式は fadeDepth 連動で家でも +10m 級に膨らんでいた
 export function bldExtentToward(e, ux, uz) {
   if (!e.basePts || !e.basePts.length) return Math.max(e.fpW || e.size, e.fpL || e.len);
@@ -458,7 +458,7 @@ export function updateBldFall(e, dt) {
   // 立位位置へスナップバックする経路が残っていた
   e.pos.x = e.physBasePos.x + e.physSlideX;
   e.pos.z = e.physBasePos.z + e.physSlideZ;
-  fadeBySink(e, e.physVisSink);
+  fadeBldBySink(e, e.physVisSink); // v34 項目5: 建物専用フェード (fall-pose.js の注記参照)
   // v16 の全経路共通規則: 発音は沈下が実際に進むフレームで1回だけ
   // v30: 建物の発火条件は可視沈下 > 0.15m に上げる。旧 0.03m では
   // 縁に掛かって数cmだけ沈んだ状態 (デッドロック時の 0.07m 等)

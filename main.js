@@ -68,17 +68,17 @@
 // リファクタリング (v17.1): 機能ごとにモジュール分割した。main.js は
 // 全モジュールの import とメインループ・起動シーケンスを担う。
 import * as THREE from 'three';
-import { AUTOTEST, GROWTH_PARAM, TOPVIEW, WORLD, camSnapPending, setCamSnapPending } from './config.js?v=33';
-import { DOM } from './dom.js?v=33';
-import { HOLE_CUT, SUN_TEXEL, _sunX, _sunY, camDistFor, camDistSmooth, camOffset, camPulse, camera, growthSmooth, growthT, renderer, scene, setCamDistSmooth, setCamPulse, setGrowthSmooth, setGrowthT, sun } from './engine.js?v=33';
-import { finishLoadProgress } from './loader.js?v=33';
-import { buildCity } from './town-build.js?v=33';
-import { cars, setSimTime, simTime, updateTraffic } from './traffic.js?v=33';
-import { buildWalkers, updateWalkers, walkers } from './walkers.js?v=33';
-import { buildAnimals, updateAnimals } from './animals.js?v=33';
-import { HOLE_D0, HOLE_DMAX, applyHoleScale, buildHole, groundYAt, holeCutYAt, holeGroundY, holeGroup, holeState, setHoleGroundY, updateXray } from './hole.js?v=33';
-import { updateSwallow } from './fall.js?v=33';
-import { inputVector } from './input.js?v=33';
+import { AUTOTEST, GROWTH_PARAM, TOPVIEW, WORLD, camSnapPending, setCamSnapPending } from './config.js?v=34';
+import { DOM } from './dom.js?v=34';
+import { HOLE_CUT, SUN_TEXEL, _sunX, _sunY, camDistFor, camDistSmooth, camOffset, camPulse, camera, growthSmooth, growthT, renderer, scene, setCamDistSmooth, setCamPulse, setGrowthSmooth, setGrowthT, sun } from './engine.js?v=34';
+import { finishLoadProgress } from './loader.js?v=34';
+import { buildCity } from './town-build.js?v=34';
+import { cars, setSimTime, simTime, updateTraffic } from './traffic.js?v=34';
+import { buildWalkers, updateWalkers, walkers } from './walkers.js?v=34';
+import { buildAnimals, updateAnimals } from './animals.js?v=34';
+import { HOLE_D0, HOLE_DMAX, applyHoleScale, buildHole, groundYAt, holeCutYAt, holeDispPos, holeGroundY, holeGroup, holeState, setHoleGroundY, updateHoleDisp, updateXray } from './hole.js?v=34';
+import { updateSwallow } from './fall.js?v=34';
+import { inputVector } from './input.js?v=34';
 
 const clock = new THREE.Clock();
 const camTarget = new THREE.Vector3();
@@ -162,10 +162,13 @@ function stepFrame(dt) {
     const targetGroundY = groundYAt(holeState.pos.x, holeState.pos.z);
     if (targetGroundY > holeGroundY) setHoleGroundY(targetGroundY);
     else setHoleGroundY(holeGroundY + (targetGroundY - holeGroundY) * (1 - Math.exp(-18 * dt)));
-    holeGroup.position.set(holeState.pos.x, holeGroundY, holeState.pos.z);
+    // v34 項目4: 描画位置は平滑化した表示位置 (holeDispPos) に統一する。
+    // 判定・物理は論理位置 holeState.pos のまま (hole.js の注記参照)
+    updateHoleDisp(dt);
+    holeGroup.position.set(holeDispPos.x, holeGroundY, holeDispPos.z);
     updateXray(dt); // v14 (項目7): 遮蔽時のみ X 線リングを表示
-    HOLE_CUT.center.value.set(holeState.pos.x, holeState.pos.z); // 地面の開口を穴に追従
-    HOLE_CUT.y.value = holeCutYAt(holeState.pos.x, holeState.pos.z, holeState.displayD / 2); // v9: 円内に掛かる最高地面まで切る
+    HOLE_CUT.center.value.set(holeDispPos.x, holeDispPos.z); // 地面の開口を表示位置に追従
+    HOLE_CUT.y.value = holeCutYAt(holeDispPos.x, holeDispPos.z, holeState.displayD / 2); // v9: 円内に掛かる最高地面まで切る
     // 影カメラは穴に追従（範囲 ±62m に絞った分、解像度が上がる）
     sun.position.set(holeState.pos.x - 46, 92, holeState.pos.z - 32); // v18: 影を長めに (engine.js の初期値と一致)
     sun.target.position.set(holeState.pos.x, 0, holeState.pos.z);

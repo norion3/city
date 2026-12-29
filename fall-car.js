@@ -1,12 +1,12 @@
 // fall-car.js — 車の落下 (carTip 縁支点・縦倒し)
 // v31: fall.js から責務単位で分割したモジュール。分割に伴う移動と import/export の付け替えのみで、ロジックは変更していない。
 import * as THREE from 'three';
-import { holeState } from './hole.js?v=33';
-import { REST_LIFT_RATE, SINK_MARGIN, _pv, _q2, _tiltQ, edibleTransform, fallSplitOf, fallTotalOf, logSwallow } from './fall-shared.js?v=33';
-import { finishSwallow, startSwallow } from './fall.js?v=33';
-import { applyEdiblePose, fadeBySink } from './fall-pose.js?v=33';
-import { CUT_R, hullLiftGround } from './fall-geom.js?v=33';
-import { baseInsideCut, extentsTowardHole, holeSupports, sinkSoundTry } from './fall-gates.js?v=33';
+import { holeState } from './hole.js?v=34';
+import { REST_LIFT_RATE, SINK_MARGIN, _pv, _q2, _tiltQ, edibleTransform, fallSplitOf, fallTotalOf, logSwallow } from './fall-shared.js?v=34';
+import { finishSwallow, startSwallow } from './fall.js?v=34';
+import { applyEdiblePose, fadeBySink } from './fall-pose.js?v=34';
+import { CUT_R, hullLiftGround } from './fall-geom.js?v=34';
+import { baseInsideCut, extentsTowardHole, holeSupports, sinkSoundTry } from './fall-gates.js?v=34';
 
 /* ---------- v24: 車専用の縁支点・縦倒し経路 (carTip) ----------
  * ユーザーFB (2026-12-25): 「車の半分を穴にかけているなら、重心が
@@ -83,6 +83,13 @@ export function updateCarTip(e, dt) {
     if (baseInsideCut(e)) {
       if (!e.tipSinkInit) initCarTipSink(e);
       e.carTipPhase = 'sink';
+      /* v34 項目1: rest から沈降へ進む時点でも発音を試みる。
+       * 開始時の発音が失敗していた (sinkSounded が立っていない)
+       * 場合の取りこぼし防止で、発音済みなら sinkSoundTry 側で
+       * 何もしないため二重発音にはならない (v15.4 の設計どおり)。
+       * 実機FB (2026-12-29 夜) で rest 経由の完落が無音だった
+       * ことへの対策 */
+      sinkSoundTry(e);
     } else {
       if (e.vertRestPos) {
         _pv.copy(e.vertRestPos);
@@ -113,6 +120,7 @@ export function updateCarTip(e, dt) {
       if (baseInsideCut(e)) {
         if (!e.tipSinkInit) initCarTipSink(e);
         e.carTipPhase = 'sink';
+        sinkSoundTry(e); // v34: rest 経由と揃え、沈降開始でも発音を試みる (発音済みなら無動作)
       } else {
         // 倒し切ったが土台が開口に収まらない (穴が動いた等):
         // 倒れた姿勢のまま静止へ落とす

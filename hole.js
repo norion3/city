@@ -2,13 +2,13 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { TILE } from './config.js?v=33';
-import { HOLE_CUT, camDistSmooth, camera, scene } from './engine.js?v=33';
-import { edibles } from './edibles.js?v=33';
-import { BLOCKS } from './town-data.js?v=33';
-import { PARK_BLOCKS } from './town-build.js?v=33';
-import { simTime } from './traffic.js?v=33';
-import { measureFootprint } from './fall.js?v=33';
+import { TILE } from './config.js?v=34';
+import { HOLE_CUT, camDistSmooth, camera, scene } from './engine.js?v=34';
+import { edibles } from './edibles.js?v=34';
+import { BLOCKS } from './town-data.js?v=34';
+import { PARK_BLOCKS } from './town-build.js?v=34';
+import { simTime } from './traffic.js?v=34';
+import { measureFootprint } from './fall.js?v=34';
 
 export const HOLE_D0 = 1.6, HOLE_DMAX = 34, EAT_C = 0.30, EAT_P = 2.4;
 // v26 (ユーザーFB 2026-12-28): 成長をもっとゆっくりにする
@@ -240,7 +240,7 @@ export function updateXray(dt) {
   xrayOpacity += ((xrayOccluded ? 1 : 0) - xrayOpacity) * Math.min(1, dt * 7);
   if (xrayOpacity < 0.02 && !xrayOccluded) { xrayGroup.visible = false; xrayOpacity = 0; return; }
   xrayGroup.visible = true;
-  xrayGroup.position.set(holeState.pos.x, holeGroundY + 0.02, holeState.pos.z);
+  xrayGroup.position.set(holeDispPos.x, holeGroundY + 0.02, holeDispPos.z); // v34: 表示位置に統一
   const sc = holeState.displayD / 2;
   xrayGroup.scale.set(sc, 1, sc);
   xrayGroup.children[0].material.opacity = 0.6 * xrayOpacity;
@@ -259,6 +259,29 @@ export function applyHoleScale() {
   const depth = pitDepthFor(holeState.displayD);
   if (pitWall) { pitWall.scale.y = depth; pitBottom.position.y = -depth; }
   HOLE_CUT.radius.value = holeState.displayD / 2 * 0.97;
+}
+/* ---------- v34 項目4: 穴の表示位置の平滑化 (木のちらつき対策) ----------
+ * 実機FB (2026-12-29): 家の庭の木が、穴の縁にかかっている間
+ * ちらつく。原因は落下判定の振動ではなく、穴の微振動 (入力ノイズ
+ * 由来の細かい往復) に合わせて X 線リングと開口の縁が樹冠の上を
+ * 往復し、樹冠の見かけがフレームごとに変わること。
+ * 対策: 描画に使う位置 (穴グループ・開口カット中心・X 線リング)
+ * だけを指数平滑化した表示位置 holeDispPos に統一する。判定・物理・
+ * カメラが使う論理位置 holeState.pos は一切変えない。
+ * 時定数は速度連動: 止まっている時 (ちらつきが見える場面) は
+ * 強く平滑化し (tau 0.085s)、速い時は追従を優先して遅れを
+ * 最大約 0.2m に抑える (tau = 0.085 / (1 + speed/2.5))。
+ * 1m 以上のジャンプ (テレポート・リセット) では即座に追随する */
+export const holeDispPos = new THREE.Vector3(80, 0, 16);
+let _dispInit = false;
+export function updateHoleDisp(dt) {
+  if (!_dispInit) { holeDispPos.copy(holeState.pos); _dispInit = true; return; }
+  const dx = holeState.pos.x - holeDispPos.x, dz = holeState.pos.z - holeDispPos.z;
+  if (dx * dx + dz * dz > 1.0) { holeDispPos.copy(holeState.pos); return; }
+  const tau = 0.085 / (1 + (holeState.speed || 0) / 2.5);
+  const k = 1 - Math.exp(-dt / tau);
+  holeDispPos.x += dx * k;
+  holeDispPos.z += dz * k;
 }
 // テスト用フック: 直径を直接設定 / growth 経由 (?growth= / __setGrowthT) の初期反映
 window.__setHoleDiameter = (d) => {

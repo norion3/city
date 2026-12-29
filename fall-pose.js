@@ -1,9 +1,9 @@
 // fall-pose.js — 姿勢の適用 (ピット壁クランプ・実姿勢の書き込み・深さフェード)
 // v31: fall.js から責務単位で分割したモジュール。分割に伴う移動と import/export の付け替えのみで、ロジックは変更していない。
 import * as THREE from 'three';
-import { holeState, pitDepthFor } from './hole.js?v=33';
-import { _swM4, edibleTransform } from './fall-shared.js?v=33';
-import { collectHullPts, hullLiftGround } from './fall-geom.js?v=33';
+import { holeState, pitDepthFor } from './hole.js?v=34';
+import { _swM4, edibleTransform } from './fall-shared.js?v=34';
+import { collectHullPts, hullLiftGround } from './fall-geom.js?v=34';
 
 // 姿勢の一括適用（落下・揺れ共通）。inst はダミー行列を全 part へ伝播する。
 /* ---------- v15.1 (項目5): ピット内壁の貫通防止 ----------
@@ -185,4 +185,25 @@ export function fadeBySink(e, sink) {
   const f = THREE.MathUtils.clamp(
     (topDepth - start) / Math.max(0.6, fd - start), 0, 1);
   applyDepthFade(e, 1 - 0.65 * f);
+}
+/* ---------- v34 項目5: 建物専用の深度フェード ----------
+ * 実機FB (2026-12-29 夜): 沈んだ建物がピットの中で明るいまま
+ * 数秒見え続け、黒い円盤の上に立っているように見える。
+ * fadeBySink は「上端が沈んだ深さ」基準だが、建物の完落必要量は
+ * 高さ + 約2.5m (v32) しかなく、上端の深さは最大でも約2.5m。
+ * 大径の穴では fadeDepth が上限 12m で開始点が 6.6m になるため、
+ * 建物にはフェードが事実上まったく効いていなかった。
+ * 建物については「沈んだ割合 (sink / 垂直寸法)」×「ピット深さに
+ * 対する沈みの深さ」で進める。沈み始めは明るさを保ち (v17/v18
+ * の「すぐ暗くなって消える」への対策は維持)、沈むにつれて全体が
+ * 段階的に暗くなり、完落時には従来と同じ下限 (0.35) へ届く。
+ * 不透明のまま暗くする方式は fadeBySink と同一で、半透明化
+ * (ゴースト) は一切入れない (v19 の全廃を維持) */
+export function fadeBldBySink(e, sink) {
+  const fd = e.fadeDepth ?? 2;
+  const vh = Math.max(1, e.vertH ?? e.height ?? 1);
+  const sub = THREE.MathUtils.clamp(sink / vh, 0, 1);
+  const depthF = THREE.MathUtils.clamp(
+    (Math.min(sink, fd) - fd * 0.35) / Math.max(0.6, fd * 0.65), 0, 1);
+  applyDepthFade(e, 1 - 0.65 * sub * depthF);
 }

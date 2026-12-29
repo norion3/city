@@ -2,12 +2,12 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { TILE, hash2 } from './config.js?v=33';
-import { patchGroundMaterial, renderer, scene } from './engine.js?v=33';
-import { M, loadModel, place, setLoadProgress } from './loader.js?v=33';
-import { defEdibles, flushInstanced, placeI } from './edibles.js?v=33';
-import { BLOCKS, DT_CENTER, ROAD_XS, ROAD_ZS, TILE_MAX, TILE_MIN, ZONES, blockOf, isRoadT, prepareRoofVariants, roadDir } from './town-data.js?v=33';
-import { initTraffic } from './traffic.js?v=33';
+import { TILE, hash2 } from './config.js?v=34';
+import { patchGroundMaterial, renderer, scene } from './engine.js?v=34';
+import { M, loadModel, place, setLoadProgress } from './loader.js?v=34';
+import { defEdibles, flushInstanced, placeI } from './edibles.js?v=34';
+import { BLOCKS, DT_CENTER, ROAD_XS, ROAD_ZS, TILE_MAX, TILE_MIN, ZONES, blockOf, isRoadT, prepareRoofVariants, roadDir } from './town-data.js?v=34';
+import { initTraffic } from './traffic.js?v=34';
 
 export async function buildCity() {
   const paths = {
@@ -415,6 +415,17 @@ export function buildWater() {
   };
   mk(408, 28, 0, -186); mk(408, 28, 0, 186);
   mk(28, 352, -186, 0); mk(28, 352, 186, 0);
+  /* v34 項目6: 遠景の海面。実機FB (2026-12-29): 町の端では画面の
+   * 半分近くがマップ外の単色 (void) になった。水枠は ±200 まで
+   * しかなく、その先は背景テクスチャの単色だったため、町全体の
+   * 下に霧の彼方 (720m) を覆う大きな水面を 1 枚敷く。y=0 は区画
+   * 地面 (0.03) や地面タイル (上面 0.16) より下で、町の中では
+   * 一切見えない。開口カットの対象にはしない (装飾のみで、穴は
+   * 中心クランプ ±170 のため水の上には出ない) */
+  const sea = new THREE.Mesh(new THREE.PlaneGeometry(1250, 1250), mat);
+  sea.rotation.x = -Math.PI / 2;
+  sea.position.set(0, 0, 0);
+  scene.add(sea);
 }
 
 export function buildBlocks() {
