@@ -108,6 +108,13 @@ export function resetTown() {
       const bankedLean = (e.edgeLean || 0) > 0.0005 && e.baseQuat;
       applyEdiblePose(e, e.fromPos, bankedLean ? e.baseQuat : e.fromQuat);
       if (bankedLean) { e.edgeLean = 0; e.edgeSnap = null; }
+      // v32 項目5: applyEdiblePose は e.pos を inst のときだけ同期
+      // するため、obj の建物は落下中のスライド書き戻し (v29) で
+      // ずれた判定中心がリセット後も残っていた (実測: indO を縁
+      // 寄せで飲んだ後に +2.50m。見た目は立位へ戻るのに判定中心
+      // だけ滑った先にあり、次の落下のゲート・覆われ率がずれた
+      // 位置で働く)。v27 (B-1) の倒壊分岐と同じ明示復帰を入れる
+      e.pos.copy(e.fromPos);
     }
     e.state = 'idle';
   }

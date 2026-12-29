@@ -159,6 +159,7 @@ export function clearFallFlags(e) {
   e.physAng = 0; e.physOmega = 0; e.physSink = 0; e.physSinkVel = 0; e.physVisSink = 0; e.physBrake = false; // v20: 物理状態 / v30: ブレーキラッチも戻す
   e.physLiftHold = null; // v32: 確定時リフト凍結量も戻す
   e.physSlideX = 0; e.physSlideZ = 0; e.physGoneT = 0; e.physCov = 0;
+  e.physBaseCx = 0; e.physBaseCz = 0; // v32 項目5: 土台中心オフセットも戻す
 }
 
 /* ---------- instanced placement for static models ---------- */

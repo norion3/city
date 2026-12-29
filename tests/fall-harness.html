@@ -3105,6 +3105,84 @@ function findIsolatedCrate() {
     } catch (err) { detail = '例外: ' + err.message; }
     record('S79', 'v32: 大規模の縁寄せ停止 (0.30Dずれ) の完落時間 (≤3.0s)', ok ? 'PASS' : 'FAIL', detail);
   }
+
+  // ---- S80: 隅原点モデル (indO) はゲート付近の穴径で完落する ----
+  // v30 の残課題: indO は原点が土台の隅にあり、スライドが原点を
+  // 穴中心へ寄せるため土台が穴の外へ引きずり出され、視覚中心に
+  // 穴を置いても D≈14 まで完落しなかった。項目5 の前調査では
+  // スライド高速化だけで可視沈下 0.14m 止まりの stall (6秒超)
+  // になり S75 が回帰した。対策は「スライド目標の土台重心化」
+  // (寄せ先を原点でなく basePts 重心にする) + 高速化の併用。
+  // ここでは (A) 重心真下 (B) 重心への縁寄せ (C) 原点置き の
+  // 3形状とも、ゲート付近の穴径で stall せず完落することを固定
+  // する (実測: A 0.67s / B 接触→完落 1.00s / C 1.07s)
+  {
+    let ok = false, detail = '';
+    try {
+      const W = G();
+      const centroidOf = key => {
+        const dbg = W.__basePtsDebug(key);
+        if (!dbg || !dbg.pts || !dbg.pts.length) return null;
+        let cx = 0, cz = 0;
+        for (const p of dbg.pts) { cx += p[0]; cz += p[2]; }
+        return { x: cx / dbg.pts.length, z: cz / dbg.pts.length };
+      };
+      // 隅原点モデル: 小型建物かつ重心が原点から 2m 以上ずれている物
+      let tg = null, cen = null, off = 0;
+      for (const e of edibles()) {
+        if (e.kind !== 'building') continue;
+        const f = fpOf(e.key, e.x, e.z);
+        if (!f) continue;
+        const cand = { ...e, fpW: f.fpW, fpL: f.fpL, diag: Math.hypot(f.fpW, f.fpL) };
+        if (!(cand.diag < 7 && cand.height < 8)) continue;
+        const c = centroidOf(cand.key);
+        if (!c) continue;
+        const o = Math.hypot(c.x - cand.x, c.z - cand.z);
+        if (o > 2) { tg = cand; cen = c; off = o; break; }
+      }
+      if (!tg) throw new Error('隅原点モデルが見つからない');
+      const D = gateD(tg);
+      const DT = 1 / 30;
+      const goneWithin = (setup, maxSec) => {
+        reset();
+        G().__setHoleDiameter(D);
+        setup();
+        let t = 0;
+        while (t < maxSec) {
+          G().__stepSim(DT); t += DT;
+          const st = stateNear(tg.key, tg.x, tg.z);
+          if (st && st.state === 'gone') return +t.toFixed(2);
+        }
+        return null;
+      };
+      // (A) 重心の真下に保持
+      const durA = goneWithin(() => G().__setHolePos(cen.x, cen.z), 6);
+      // (B) 重心へ縁寄せ (5m/s で寄り 0.30D ずれて停止)
+      let durB = null;
+      {
+        reset();
+        G().__setHoleDiameter(D);
+        let t = 0, o2 = 0.85 * D, contactAt = null;
+        G().__setHolePos(cen.x + o2, cen.z);
+        while (t < 12) {
+          o2 = Math.max(0.30 * D, o2 - 5 * DT);
+          G().__setHolePos(cen.x + o2, cen.z);
+          G().__stepSim(DT); t += DT;
+          if (contactAt === null && fpNearV(tg.key, tg.x, tg.z)) contactAt = t;
+          const st = stateNear(tg.key, tg.x, tg.z);
+          if (st && st.state === 'gone') { durB = contactAt !== null ? +(t - contactAt).toFixed(2) : null; break; }
+        }
+      }
+      // (C) 原点の真下に保持 (旧スライドでは土台が引きずり出された置き方)
+      const durC = goneWithin(() => G().__setHolePos(tg.x, tg.z), 6);
+      const okA = durA !== null && durA <= 3.0;
+      const okB = durB !== null && durB <= 2.0;
+      const okC = durC !== null && durC <= 3.0;
+      ok = okA && okB && okC;
+      detail = `隅原点[${tg.key} 対角=${tg.diag.toFixed(1)}m 重心ずれ=${off.toFixed(2)}m D=${D}] 真下(重心)=${durA !== null ? durA + 's' : '完落せず'} / 縁寄せ=${durB !== null ? durB + 's' : '完落せず'} / 真下(原点)=${durC !== null ? durC + 's' : '完落せず'} (目標: 真下≤3.0s・縁寄せ≤2.0s・原点≤3.0s、stall なし)`;
+    } catch (err) { detail = '例外: ' + err.message; }
+    record('S80', 'v32 項目5: 隅原点モデルはゲート付近の穴径で3形状とも完落する (スライド目標の土台重心化)', ok ? 'PASS' : 'FAIL', detail);
+  }
 }
 
 const fails = results.filter(r => r.status === 'FAIL').length;

@@ -50,7 +50,7 @@ import { holeSupports, sinkSoundTry } from './fall-gates.js?v=32';
  * 素材別分離を維持。横倒しで終わる場合は着地音のみ) */
 export const BLD_G_TIP = 36;    // 倒れの重力係数 (振り子の角加速度) v21: 30→36 + 高さ補正 (updateBldFall)
 export const BLD_G_SINK = 48;   // 沈下の重力係数 (覆われ率で効く) v21: 30→48 (全体に遅いという実機指摘)
-export const BLD_SLIDE_MAX = 2.6; // ズルズル引き寄せの最大速度 (m/s) v21: 1.5→2.6
+export const BLD_SLIDE_MAX = 6.5; // ズルズル引き寄せの最大速度 (m/s) v21: 1.5→2.6 / v32 項目5: 重心化とセットで高速化 (値の決定経緯は修正記録)
 export const BLD_BRAKE_LEAD = 1.0; // v32: ブレーキが許す内部進行の可視沈下からの先行量 (m)。v30 の 0.35 ではスライド中も沈下積分が凍結し、中心が合うまで沈んで見えなかった
 export const BLD_SINK_EXTRA = 2.5; // v32: 完落必要量の「高さ+α」の α 上限 (m)。旧式は fadeDepth 連動で家でも +10m 級に膨らんでいた
 export function bldExtentToward(e, ux, uz) {
@@ -77,6 +77,7 @@ export function setupBldFall(e) {
   e.physSink = 0; e.physSinkVel = 0; e.physVisSink = 0; e.physBrake = false; // v30: ブレーキラッチ
   e.physLiftHold = null; // v32: 確定時点の地面リフト凍結量 (確定前は null)
   e.physSlideX = 0; e.physSlideZ = 0;
+  e.physBaseCx = 0; e.physBaseCz = 0; // v32 項目5: 土台中心 (輪郭の外接矩形の中心) の原点からのずれ (ワールド XZ)。下で計測する
   e.physGoneT = 0; // 支持を失ってからの時間 (静止確定の判定用)
   e.physDirX = 0; e.physDirZ = 0; // 倒れる方向 (単位ベクトル)
   e.physPivotS = 0; // 支点の中心からの距離 (穴方向)
@@ -97,6 +98,16 @@ export function setupBldFall(e) {
       else _bpV.copy(p).applyMatrix4(o.matrixWorld);
       e.physPts.push(_bpV.x - e.fromPos.x, _bpV.z - e.fromPos.z);
     }
+    // v32 項目5: 横倒しでもスライドの寄せ先は土台中心 (接地輪郭の
+    // 外接矩形の中心。定義の選定理由は下の立位側コメント参照)
+    if (e.physPts.length >= 2) {
+      let mnx = 1e9, mxx = -1e9, mnz = 1e9, mxz = -1e9;
+      for (let i = 0; i < e.physPts.length; i += 2) {
+        if (e.physPts[i] < mnx) mnx = e.physPts[i]; if (e.physPts[i] > mxx) mxx = e.physPts[i];
+        if (e.physPts[i + 1] < mnz) mnz = e.physPts[i + 1]; if (e.physPts[i + 1] > mxz) mxz = e.physPts[i + 1];
+      }
+      e.physBaseCx = (mnx + mxx) / 2; e.physBaseCz = (mnz + mxz) / 2;
+    }
     return;
   }
   // 立っていた姿勢を保存する (リセット復帰と judgePos の基準。
@@ -104,6 +115,30 @@ export function setupBldFall(e) {
   // ここは未倒壊の建物だけが通る)
   e.standPos = e.fromPos.clone();
   e.standQuat = e.fromQuat.clone();
+  /* v32 項目5: 土台中心の計測 (立位)。土台輪郭 (basePts) を現在
+   * 姿勢でワールド化し、その外接矩形の中心の原点からのずれを
+   * 記録する。スライドはこの中心を穴中心へ寄せる (updateBldFall
+   * 参照)。中心の定義は当初「輪郭点の平均」で実装したが、輪郭点
+   * は角度ビンの最遠点で標本密度に偏りがあり、kcApt では平均が
+   * 土台の実中心から 0.97m ずれて、寄せた結果かえって土台が
+   * カット円に収まらず完落しなくなった (実測)。外接矩形の中心
+   * は通常モデルでは原点とほぼ一致し (kcApt 0.00m / kkH 0.00m /
+   * megaTorre 0.00m / hB 0.04m)、中心からの最大距離も最小に
+   * なる。原点が土台の隅にあるモデル (indO: ずれ 3.44m) では
+   * 土台が穴に収まる位置が寄せ先になる */
+  {
+    const o = edibleTransform(e);
+    if (e.type === 'inst') o.updateMatrix(); else o.updateMatrixWorld(true);
+    let mnx = 1e9, mxx = -1e9, mnz = 1e9, mxz = -1e9, n = 0;
+    if (e.basePts) for (const p of e.basePts) {
+      if (e.type === 'inst') _bpV.copy(p).applyMatrix4(o.matrix);
+      else _bpV.copy(p).applyMatrix4(o.matrixWorld);
+      if (_bpV.x < mnx) mnx = _bpV.x; if (_bpV.x > mxx) mxx = _bpV.x;
+      if (_bpV.z < mnz) mnz = _bpV.z; if (_bpV.z > mxz) mxz = _bpV.z;
+      n++;
+    }
+    if (n) { e.physBaseCx = (mnx + mxx) / 2 - e.fromPos.x; e.physBaseCz = (mnz + mxz) / 2 - e.fromPos.z; }
+  }
   // 倒れた姿勢の接地基準 (finishTopple と共用する toppleRest0)
   e.toppleRest0 = hullMinClear(e, e.fromPos, e.fromQuat);
   // 初回の支持測定で倒れる方向と支点を合わせておく
@@ -265,7 +300,18 @@ export function updateBldFall(e, dt) {
    * 穴へ入っていく */
   if (fits && cov > 0.03) {
     const ax = e.physBasePos.x + e.physSlideX, az = e.physBasePos.z + e.physSlideZ;
-    const dx = holeState.pos.x - ax, dz = holeState.pos.z - az;
+    /* v32 項目5: 寄せ先はモデル原点ではなく土台中心 (輪郭の外接
+     * 矩形の中心、physBaseCx/Cz) にする。原点が土台の隅にある
+     * モデル (indO 等) では、原点を穴中心へ寄せると土台が穴の
+     * 外へ引きずり出され、スライド変位が約0.4m を超えた所から
+     * 地面リフトが可視沈下を相殺して、確定 (可視沈下 > 0.15m)
+     * との競走になっていた (実測: 実効スライド 3.6m/s 以上で
+     * 可視沈下 0.14m 止まりのまま 6 秒超 stall し、S75 が回帰)。
+     * 土台中心を穴中心へ寄せれば土台は穴に収まる側へだけ動き、
+     * この競走は起きない。中心オフセットは開始姿勢で固定した
+     * 量で、傾きが進んだ建物では寄せ自体がほぼ止まるため姿勢
+     * への影響はない */
+    const dx = holeState.pos.x - (ax + (e.physBaseCx || 0)), dz = holeState.pos.z - (az + (e.physBaseCz || 0));
     const dist = Math.hypot(dx, dz);
     if (dist > 0.05) {
       const rate = BLD_SLIDE_MAX * THREE.MathUtils.clamp((cov - 0.08) / 0.5, 0, 1);
