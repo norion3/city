@@ -2,9 +2,9 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { M } from './loader.js?v=32';
-import { holeState } from './hole.js?v=32';
-import { fallClassOf, fallTotalOf } from './fall.js?v=32';
+import { M } from './loader.js?v=33';
+import { holeState } from './hole.js?v=33';
+import { fallClassOf, fallTotalOf } from './fall.js?v=33';
 
 export let AC = null, sfxMaster = null, sfxNoiseBuf = null;
 export let sfxMuted = false; // v12: 音量ボタンで切り替えるミュート状態
@@ -296,7 +296,7 @@ export function sfxPlaySuck(P, dur, att = 1) {
  * v18 では吸い込み音 (sfxPlaySuck) を土台に残し、素材別の3層を
  * 同じ発音トリガー (sfxDrop = 確定した落下に1回) へ重ねる */
 export let sfxMetalPlayed = 0, sfxVoicePlayed = 0, sfxRumblePlayed = 0, sfxActiveRumbles = 0;
-export const METAL_KEYS = new Set(['lightSq', 'lightCv', 'traffic', 'pole', 'pLamp', 'stopSign', 'aoPsign', 'warnSign', 'totem', 'notice']);
+export const METAL_KEYS = new Set(['lightSq', 'lightCv', 'traffic', 'pole', 'pLamp', 'stopSign', 'warnSign', 'totem', 'notice']); // v33 項目4: aoPsign はシリーズ全削除に伴い除去
 export function sfxIsMetal(e) {
   return METAL_KEYS.has(e.key) || fallClassOf(e) === 'pole';
 }

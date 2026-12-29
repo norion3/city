@@ -1,9 +1,10 @@
 // fall-gates.js — 覆われ率と入口ゲート (飲み込み可否の判定群)
 // v31: fall.js から責務単位で分割したモジュール。分割に伴う移動と import/export の付け替えのみで、ロジックは変更していない。
-import { holeState } from './hole.js?v=32';
-import { sfxDrop } from './audio.js?v=32';
-import { COV_FULL, edibleTransform, fallClassOf } from './fall-shared.js?v=32';
-import { CUT_R, RIM_IN, _bpV } from './fall-geom.js?v=32';
+import * as THREE from 'three';
+import { holeState, pitDepthFor } from './hole.js?v=33';
+import { sfxDrop } from './audio.js?v=33';
+import { COV_FULL, edibleTransform, fallClassOf } from './fall-shared.js?v=33';
+import { CUT_R, RIM_IN, _bpV, collectHullPts, computeBasePts } from './fall-geom.js?v=33';
 
 /* ---------- v26: ポール類のまっすぐ沈下 (poleVert) ----------
  * v25 の倒れ込み経路 (poleTip: 支点回転で最大約81°まで倒してから
@@ -33,7 +34,8 @@ import { CUT_R, RIM_IN, _bpV } from './fall-geom.js?v=32';
  *   - 速さ: drop 時間は高さ連動 (v28 で 0.28〜0.42 秒級へ圧縮し、
  *     沈下カーブも前倒しにした)。対象は pole クラス全般と電話
  *     ボックス (phoneBooth / aoPhone: prop クラスだが同じ縦落ち
- *     構造のため、ルーティング側で振り分ける) */
+ *     構造のため、ルーティング側で振り分ける。aoPhone は v33 で
+ *     シリーズ全削除となり対象は phoneBooth のみ) */
 // 土台 (フットプリント対角) がカット円の直径 (0.97D) に収まる
 // 大きさか。車の carFitsCutUpright と同じ幾何基準
 export function poleFitsCut(e, D) {
@@ -275,11 +277,96 @@ export function carFitsCutTipped(e, D) {
   const [, across] = extentsTowardHole(e);
   return Math.hypot(across, e.height || e.size) <= CUT_R * (D ?? holeState.displayD);
 }
-// 縦倒し経路の入口: 倒し切れば収まる幾何であること、重心 (中心)
-// の投影が開口 (0.86R) 内にあること、覆われ率が半分程度以上
+/* ---------- v33 項目2: carTip の入口を完了条件と揃える ----------
+ * 実機FB (2026-12-29、市場エリア): delivery 車が穴の縁で 90°に
+ * 倒れたまま固まった。原因は入口と完了条件の食い違い: 入口の
+ * carFitsCutTipped は近似対角 hypot(横幅, 高さ) <= 0.97D だけで、
+ * 完了条件 baseInsideCut は「倒し切った姿勢の土台ハル全点が
+ * カット円内」という厳密判定。近似では収まる大きさでも、実際に
+ * 倒すと土台の角がカット円からはみ出す車 (D≈3〜7m の縁掛け帯)
+ * が倒し始めてしまい、倒し切った先で baseInsideCut が永遠に
+ * 満たされず、rest に出口なく固まっていた。
+ * 対策 (建物の bldCanComplete の横展開): 入口で「今の穴のまま
+ * 倒し切った姿勢」を startCarTip と同じ支点計算で組み立て、
+ * その姿勢の土台ハル全点がカット円 (マージン 0.15m 内側) に
+ * 収まる場合だけ倒し始める。収まらない車は完全無反応になる。
+ * マージンは倒し込み (最大 0.95 秒) の間に穴が動く分を入口側で
+ * 吸収するためのもの。実測 (v32・D=5 縁掛け delivery の倒し切り
+ * 姿勢) ではハル最大距離 2.084m / カット半径 2.425m で余裕は
+ * 0.34m しかなく、0.35m のマージンでは完落できるケースまで
+ * 落としてしまうため 0.15m とした。穴が戻れば従来どおり rest
+ * から sink へ進む経路は残る */
+const _ctAxis = new THREE.Vector3(), _ctTilt = new THREE.Quaternion(), _ctFull = new THREE.Quaternion(), _ctV = new THREE.Vector3(), _ctPos = new THREE.Vector3(), _ctPiv = new THREE.Vector3();
+export function carTipCompletes(e, D) {
+  const d = D ?? holeState.displayD;
+  const lim = (d / 2) * CUT_R - 0.15;
+  if (lim <= 0) return false;
+  computeBasePts(e);
+  const pts = e.basePts;
+  const o = edibleTransform(e);
+  if (e.type === 'inst') o.updateMatrix(); else o.updateMatrixWorld(true);
+  const [along, , ux, uz] = extentsTowardHole(e);
+  const dl = Math.hypot(holeState.pos.x - e.pos.x, holeState.pos.z - e.pos.z);
+  const pd = THREE.MathUtils.clamp(dl - (d / 2) * CUT_R, -along * 0.45, along * 0.45);
+  _ctPiv.set(e.pos.x + ux * pd, e.pos.y, e.pos.z + uz * pd);
+  _ctAxis.set(uz, 0, -ux); // startCarTip の tiltAxis と同じ
+  _ctTilt.setFromAxisAngle(_ctAxis, Math.PI / 2);
+  _ctFull.copy(_ctTilt).multiply(o.quaternion); // poseCarTip の合成と同じ
+  _ctPos.copy(e.pos).sub(_ctPiv).applyQuaternion(_ctTilt).add(_ctPiv);
+  const hx = holeState.pos.x, hz = holeState.pos.z;
+  const sx0 = o.scale.x, sy0 = o.scale.y, sz0 = o.scale.z;
+  /* 本物の倒し込みでは applyEdiblePose の clampPitWall が毎
+   * フレーム効き、ピット壁を突き抜けた分だけ姿勢が穴中心側へ
+   * 押し戻される (アンカー書き戻しで軌道ごと寄る)。静的な回転
+   * だけの予測ではハルが実際より約0.2m 大きく出て、完落できる
+   * ケース (実測: D=5 縁掛けで実姿勢の最大距離 2.084m に対し
+   * 予測 2.28m 超) まで落としてしまうため、同じ押し戻し計算を
+   * 予測姿勢に対して再現してから判定する */
+  {
+    const hull = collectHullPts(e);
+    if (hull && hull.length) {
+      const R = d / 2, depth = pitDepthFor(d);
+      let shX = 0, shZ = 0;
+      for (let pass = 0; pass < 3; pass++) {
+        let shift = 0, sxn = 0, szn = 0;
+        for (let i = 0; i < hull.length; i++) {
+          const p = hull[i];
+          _ctV.set(p.x * sx0, p.y * sy0, p.z * sz0).applyQuaternion(_ctFull);
+          const wx = _ctPos.x + shX + _ctV.x, wy = _ctPos.y + _ctV.y, wz = _ctPos.z + shZ + _ctV.z;
+          if (wy >= -0.01 || wy < -3.0) continue;
+          const dx = wx - hx, dz = wz - hz;
+          const rho = Math.hypot(dx, dz);
+          if (rho > R || rho < 1e-6) continue;
+          const wallR = R * (0.96 - 0.18 * Math.min(1, -wy / depth));
+          const excess = rho - wallR;
+          if (excess > shift) { shift = excess; sxn = dx / rho; szn = dz / rho; }
+        }
+        if (shift <= 0.005) break;
+        shX -= sxn * shift; shZ -= szn * shift;
+      }
+      _ctPos.x += shX; _ctPos.z += shZ;
+    }
+  }
+  if (!pts || !pts.length) {
+    const rad = 0.5 * Math.hypot(e.fpEx || e.fpL || e.size || 0, e.fpEz || e.fpW || e.size || 0);
+    return Math.hypot(_ctPos.x - hx, _ctPos.z - hz) + rad <= lim;
+  }
+  const sx = o.scale.x, sy = o.scale.y, sz = o.scale.z;
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i];
+    _ctV.set(p.x * sx, p.y * sy, p.z * sz).applyQuaternion(_ctFull).add(_ctPos);
+    const dx = _ctV.x - hx, dz = _ctV.z - hz;
+    if (dx * dx + dz * dz > lim * lim) return false;
+  }
+  return true;
+}
+// 縦倒し経路の入口: 倒し切れば収まる幾何であること (近似対角と
+// v33 の厳密ハル判定の両方)、重心 (中心) の投影が開口 (0.86R)
+// 内にあること、覆われ率が半分程度以上
 export function carTipReady(e, D) {
   const d = D ?? holeState.displayD;
   if (!carFitsCutTipped(e, d)) return false;
+  if (!carTipCompletes(e, d)) return false;
   const jp = judgePos(e);
   const dx = jp.x - holeState.pos.x, dz = jp.z - holeState.pos.z;
   if (Math.hypot(dx, dz) > (d / 2) * RIM_IN) return false;

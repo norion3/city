@@ -2,10 +2,11 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { hash2 } from './config.js?v=32';
-import { scene } from './engine.js?v=32';
-import { EDIBLE_DEFS, clearFallFlags, regEdible } from './edibles.js?v=32'; // v27 (B-5): clearFallFlags は edibles.js 定義 (ui.js 経由だと循環 import の評価順が壊れる)
-import { ROAD_XS, ROAD_ZS } from './town-data.js?v=32';
+import { hash2 } from './config.js?v=33';
+import { scene } from './engine.js?v=33';
+import { EDIBLE_DEFS, clearFallFlags, regEdible } from './edibles.js?v=33'; // v27 (B-5): clearFallFlags は edibles.js 定義 (ui.js 経由だと循環 import の評価順が壊れる)
+import { ROAD_XS, ROAD_ZS } from './town-data.js?v=33';
+import { groundYAt } from './hole.js?v=33'; // v33 項目3: 走行車の接地 (hole.js とは元々 simTime で循環)
 
 export const LANE = 1.2;
 export const STOP_D = 5.4;
@@ -216,7 +217,10 @@ export function updateTraffic(dt) {
       } else decideTurn(car);
     }
     const p = segPoint(car.seg, Math.min(car.s, car.seg.len));
-    car.obj.position.set(p.x, 0, p.z);
+    // v33 項目3: 走行車も地面タイルの上面に揃える (従来は y=0 で
+    // タイヤが 0.16m 埋まっていた)。車の edible の pos は obj.position
+    // そのもの (共有参照) のため、落下開始の fromY も自動で揃う
+    car.obj.position.set(p.x, groundYAt(p.x, p.z), p.z);
     car.obj.rotation.y = Math.atan2(p.dx, p.dz);
   }
 }

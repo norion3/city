@@ -1,14 +1,14 @@
 // fall-building.js — 建物の落下 (bldFall 軽量物理)
 // v31: fall.js から責務単位で分割したモジュール。分割に伴う移動と import/export の付け替えのみで、ロジックは変更していない。
 import * as THREE from 'three';
-import { holeState } from './hole.js?v=32';
-import { sfxTopple } from './audio.js?v=32';
-import { SINK_MARGIN, _pv, _q2, _tiltQ, edibleTransform } from './fall-shared.js?v=32';
-import { finishSwallow } from './fall.js?v=32';
-import { applyEdiblePose, fadeBySink } from './fall-pose.js?v=32';
-import { RIM_IN, _bpV, hullLiftGround, hullMinClear } from './fall-geom.js?v=32';
-import { finishTopple } from './fall-lean.js?v=32';
-import { holeSupports, sinkSoundTry } from './fall-gates.js?v=32';
+import { holeState } from './hole.js?v=33';
+import { sfxTopple } from './audio.js?v=33';
+import { SINK_MARGIN, _pv, _q2, _tiltQ, edibleTransform } from './fall-shared.js?v=33';
+import { finishSwallow } from './fall.js?v=33';
+import { applyEdiblePose, fadeBySink } from './fall-pose.js?v=33';
+import { RIM_IN, _bpV, hullLiftGround, hullMinClear } from './fall-geom.js?v=33';
+import { finishTopple } from './fall-lean.js?v=33';
+import { holeSupports, sinkSoundTry } from './fall-gates.js?v=33';
 
 /* ---------- v20: 建物専用落下 (bldFall) — 軽量物理モデル ----------
  * 実機FB (2026-12-24, v19): 全建物を横倒しに統一した決め打ちの
@@ -76,6 +76,7 @@ export function setupBldFall(e) {
   e.physAng = 0; e.physOmega = 0;
   e.physSink = 0; e.physSinkVel = 0; e.physVisSink = 0; e.physBrake = false; // v30: ブレーキラッチ
   e.physLiftHold = null; // v32: 確定時点の地面リフト凍結量 (確定前は null)
+  e.physPoseYMin = null; e.physNoRise = false; e.physGuardHits = 0; // v33 項目1: 姿勢Y単調ガードの状態
   e.physSlideX = 0; e.physSlideZ = 0;
   e.physBaseCx = 0; e.physBaseCz = 0; // v32 項目5: 土台中心 (輪郭の外接矩形の中心) の原点からのずれ (ワールド XZ)。下で計測する
   e.physGoneT = 0; // 支持を失ってからの時間 (静止確定の判定用)
@@ -259,6 +260,30 @@ export function poseBldPhys(e) {
   }
   if (applied > 0.002) _pv.y += applied;
   e.physVisSink = Math.max(0, e.physSink - (applied > 0.002 ? applied : 0));
+  /* v33 項目1: 姿勢Yの単調ガード。実機FB (2026-12-29、塔が沈み
+   * 始めに約2m せり上がってから沈んだ) への構造対策。可視沈下が
+   * 一度でも進んだ (physVisSink > 0.02) 建物は、以後この落下の間
+   * 姿勢Yが過去最小より上へ戻らないことを保証する。確定前は姿勢Y
+   * が「fromY − physSink + その瞬間のリフト」で毎フレーム組み直
+   * されるため、土台輪郭点がカット円境界を出入りしてリフトが増
+   * えると、ブレーキ上限 (可視沈下 + 1.0m) までしか先行できない
+   * physSink では吸収し切れず、増分だけ建物がせり上がり得る。
+   * ガードは超過分を physSink へ吸収する (ブレーキ上限の例外)。
+   * 可視沈下の帳尻 (physSink − applied) は変えず、内部進行が前へ
+   * 進むだけなので「始まった落下は落ち切る」側にしか働かない。
+   * 確定後は v32 の凍結リフトで元々単調であり、ガードは実質
+   * 働かない。ヘッドレス再現では全シナリオで発動 0 件 (検証記録
+   * 参照)。physGuardHits は発動回数の計測用に残す */
+  if (e.physVisSink > 0.02) e.physNoRise = true;
+  if (e.physNoRise) {
+    if (e.physPoseYMin == null || _pv.y < e.physPoseYMin) e.physPoseYMin = _pv.y;
+    else if (_pv.y > e.physPoseYMin) {
+      const excess = _pv.y - e.physPoseYMin;
+      _pv.y = e.physPoseYMin;
+      e.physSink += excess;
+      e.physGuardHits = (e.physGuardHits || 0) + 1;
+    }
+  }
   // v32: 確定済みは自前の解 (凍結リフト込み) を最終姿勢とし、
   // applyEdiblePose 内の最終地面拘束で二重に押し戻さない
   // (縦落ち rest 等と同じ __groundLiftDone の使い方)

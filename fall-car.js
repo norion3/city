@@ -1,12 +1,12 @@
 // fall-car.js — 車の落下 (carTip 縁支点・縦倒し)
 // v31: fall.js から責務単位で分割したモジュール。分割に伴う移動と import/export の付け替えのみで、ロジックは変更していない。
 import * as THREE from 'three';
-import { holeState } from './hole.js?v=32';
-import { REST_LIFT_RATE, SINK_MARGIN, _pv, _q2, _tiltQ, edibleTransform, fallSplitOf, fallTotalOf, logSwallow } from './fall-shared.js?v=32';
-import { finishSwallow, startSwallow } from './fall.js?v=32';
-import { applyEdiblePose, fadeBySink } from './fall-pose.js?v=32';
-import { CUT_R, hullLiftGround } from './fall-geom.js?v=32';
-import { baseInsideCut, extentsTowardHole, holeSupports, sinkSoundTry } from './fall-gates.js?v=32';
+import { holeState } from './hole.js?v=33';
+import { REST_LIFT_RATE, SINK_MARGIN, _pv, _q2, _tiltQ, edibleTransform, fallSplitOf, fallTotalOf, logSwallow } from './fall-shared.js?v=33';
+import { finishSwallow, startSwallow } from './fall.js?v=33';
+import { applyEdiblePose, fadeBySink } from './fall-pose.js?v=33';
+import { CUT_R, hullLiftGround } from './fall-geom.js?v=33';
+import { baseInsideCut, extentsTowardHole, holeSupports, sinkSoundTry } from './fall-gates.js?v=33';
 
 /* ---------- v24: 車専用の縁支点・縦倒し経路 (carTip) ----------
  * ユーザーFB (2026-12-25): 「車の半分を穴にかけているなら、重心が
@@ -137,11 +137,23 @@ export function updateCarTip(e, dt) {
   const lift = poseCarTip(e, e.tipAng || Math.PI / 2, sink);
   const visSink = Math.max(0, sink - lift);
   fadeBySink(e, visSink);
-  if (lift > 0.02 && visSink < sink - 0.02) {
+  /* v33 項目2/3 の相互作用: 配置の接地を正した (項目3) ことで、
+   * 静止時のめり込み許容量 (hullRest) が v32 の一律 0.16m から
+   * 0 になり、地面拘束がその分強くなった。縁掛けの倒し切り姿勢
+   * では土台ハルがカット円内に収まっていても、ハル頂点の一部が
+   * 円外の地面に乗り、リフトが沈降を相殺し続けて巻き戻しループ
+   * のまま固まるケースが出た (実測: D=5 縁掛け delivery が 90°の
+   * まま 11 秒超停滞。v32 では約2秒で完落)。入口ゲート (項目2) が
+   * 「倒し切った姿勢のハルがカット円内」を保証した車については、
+   * 建物の確定後完落保証と同じ原則で、巻き戻しをせず時計どおり
+   * 完落させる (リフト自体は姿勢に効かせ続けるため、見た目の
+   * 地面めり込みは v32 以下に収まる) */
+  const inside = baseInsideCut(e);
+  if (lift > 0.02 && visSink < sink - 0.02 && !inside) {
     // v22 (縦落ち drop と同じ): 拘束で沈めなかった分は沈降時計から
     // 差し引く。縁に乗ったまま時計だけ終わって消える事態を防ぐ
     e.tipSinkCur = visSink;
     e.tipSinkT = (e.tipSinkDur || 0.3) * Math.pow(THREE.MathUtils.clamp(visSink / Math.max(0.1, e.tipSinkNeed || 0), 0, 1), 1 / 1.6);
   }
-  if (su >= 1 && visSink >= sink - 0.02) finishSwallow(e);
+  if (su >= 1 && (visSink >= sink - 0.02 || inside)) finishSwallow(e);
 }
