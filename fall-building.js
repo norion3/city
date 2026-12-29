@@ -1,14 +1,14 @@
 // fall-building.js — 建物の落下 (bldFall 軽量物理)
 // v31: fall.js から責務単位で分割したモジュール。分割に伴う移動と import/export の付け替えのみで、ロジックは変更していない。
 import * as THREE from 'three';
-import { holeState } from './hole.js?v=34';
-import { sfxTopple } from './audio.js?v=34';
-import { SINK_MARGIN, _pv, _q2, _tiltQ, edibleTransform } from './fall-shared.js?v=34';
-import { finishSwallow } from './fall.js?v=34';
-import { applyEdiblePose, fadeBldBySink } from './fall-pose.js?v=34';
-import { RIM_IN, _bpV, hullLiftGround, hullMinClear } from './fall-geom.js?v=34';
-import { finishTopple } from './fall-lean.js?v=34';
-import { holeSupports, sinkSoundTry } from './fall-gates.js?v=34';
+import { holeState } from './hole.js?v=35';
+import { sfxTopple } from './audio.js?v=35';
+import { SINK_MARGIN, _pv, _q2, _tiltQ, edibleTransform } from './fall-shared.js?v=35';
+import { finishSwallow } from './fall.js?v=35';
+import { applyEdiblePose } from './fall-pose.js?v=35';
+import { RIM_IN, _bpV, hullLiftGround, hullMinClear } from './fall-geom.js?v=35';
+import { finishTopple } from './fall-lean.js?v=35';
+import { holeSupports, sinkSoundTry } from './fall-gates.js?v=35';
 
 /* ---------- v20: 建物専用落下 (bldFall) — 軽量物理モデル ----------
  * 実機FB (2026-12-24, v19): 全建物を横倒しに統一した決め打ちの
@@ -426,7 +426,8 @@ export function updateBldFall(e, dt) {
   // 旧式は fadeDepth (ピット深さ連動・最大12m) をほぼ全量足して
   // おり、高さ 7.1m の家で 17.4m 沈まないと落ち切ったことに
   // ならず、真下保持でも約1.2秒かかっていた (実測 2026-12-29)。
-  // 暗転の完了は fadeDepth 側の見え方で、完落の判定量とは分ける
+  // fadeExtra は fadeDepth 由来の沈下距離側の量で、完落の判定量とは
+  // 分ける (v35: fadeDepth は明るさには使わない。距離側だけ残る)
   e.sinkTotal = vertExt + Math.min(margin + fadeExtra, BLD_SINK_EXTRA);
   // v30: 内部進行は完落必要量 (sinkTotal) で頭打ちにする。v29 の
   // ブレーキ漏れで physSink が sinkTotal を大きく超えて残る
@@ -458,7 +459,8 @@ export function updateBldFall(e, dt) {
   // 立位位置へスナップバックする経路が残っていた
   e.pos.x = e.physBasePos.x + e.physSlideX;
   e.pos.z = e.physBasePos.z + e.physSlideZ;
-  fadeBldBySink(e, e.physVisSink); // v34 項目5: 建物専用フェード (fall-pose.js の注記参照)
+  // v35 項目2: 建物専用フェード (fadeBldBySink) は撤去した (沈下連動の
+  // 暗転は全廃。fall-pose.js の v35 注記参照)
   // v16 の全経路共通規則: 発音は沈下が実際に進むフレームで1回だけ
   // v30: 建物の発火条件は可視沈下 > 0.15m に上げる。旧 0.03m では
   // 縁に掛かって数cmだけ沈んだ状態 (デッドロック時の 0.07m 等)
@@ -492,10 +494,24 @@ export function updateBldFall(e, dt) {
   if (e.physAng >= Math.PI / 2 - 0.001) { finishBldRest(e); return; }
   if (e.physGoneT > 0.5) {
     if (!e.sinkCommit && e.physAng < 0.02 && e.physVisSink < 0.05) {
-      // 実質的に何も始まっていない (縁にかすっただけ)。姿勢は
-      // 立位のままで何も変わっていないため、静かに idle へ戻す
+      // 実質的に何も始まっていない (縁にかすっただけ)。静かに
+      // idle へ戻す。ただし傾きと可視沈下はほぼ 0 でも、スライドは
+      // 上の書き戻し (v29) で e.pos へ永続化されており、このまま
+      // 戻すと「落ちなかった建物が横へずれて残る」(v35 項目4:
+      // 高速の縁掛かり素通りで実測 3.4〜7.9m。ユーザーの原則
+      // 「落とせない物は一切動かさない」に反する)。落下開始前の
+      // 位置 (physBasePos) へ論理位置と姿勢を戻し、スライドを
+      // 解放してから idle へ戻す。確定後の完落保証 (v32) は
+      // sinkCommit 専用の経路であり、この未確定分岐では触れない。
+      // 姿勢の復帰は state を idle にしてから行う (applyEdiblePose
+      // の壁クランプ・最終地面拘束は落下中の姿勢専用で、静止姿勢
+      // そのものは落下開始時点で正しかったため解き直さない)
+      e.pos.x = e.physBasePos.x; e.pos.z = e.physBasePos.z;
+      e.physSlideX = 0; e.physSlideZ = 0;
       e.bldFall = false; e.bldPhase = null;
       e.state = 'idle';
+      _pv.set(e.physBasePos.x, e.fromY, e.physBasePos.z);
+      applyEdiblePose(e, _pv, e.physBaseQuat);
       return;
     }
     // バランス点の手前で支持を失った → 傾いたまま残る

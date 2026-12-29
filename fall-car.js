@@ -1,12 +1,12 @@
 // fall-car.js — 車の落下 (carTip 縁支点・縦倒し)
 // v31: fall.js から責務単位で分割したモジュール。分割に伴う移動と import/export の付け替えのみで、ロジックは変更していない。
 import * as THREE from 'three';
-import { holeState } from './hole.js?v=34';
-import { REST_LIFT_RATE, SINK_MARGIN, _pv, _q2, _tiltQ, edibleTransform, fallSplitOf, fallTotalOf, logSwallow } from './fall-shared.js?v=34';
-import { finishSwallow, startSwallow } from './fall.js?v=34';
-import { applyEdiblePose, fadeBySink } from './fall-pose.js?v=34';
-import { CUT_R, hullLiftGround } from './fall-geom.js?v=34';
-import { baseInsideCut, extentsTowardHole, holeSupports, sinkSoundTry } from './fall-gates.js?v=34';
+import { holeState } from './hole.js?v=35';
+import { REST_LIFT_RATE, SINK_MARGIN, _pv, _q2, _tiltQ, edibleTransform, fallSplitOf, fallTotalOf, logSwallow } from './fall-shared.js?v=35';
+import { finishSwallow, startSwallow } from './fall.js?v=35';
+import { applyEdiblePose } from './fall-pose.js?v=35';
+import { CUT_R, hullLiftGround } from './fall-geom.js?v=35';
+import { baseInsideCut, extentsTowardHole, holeSupports, sinkSoundTry } from './fall-gates.js?v=35';
 
 /* ---------- v24: 車専用の縁支点・縦倒し経路 (carTip) ----------
  * ユーザーFB (2026-12-25): 「車の半分を穴にかけているなら、重心が
@@ -44,7 +44,7 @@ export function startCarTip(e) {
   logSwallow(e, 'cartip-start', { D: +D.toFixed(2), along: +along.toFixed(2), across: +across.toFixed(2), pd: +pd.toFixed(2) });
 }
 export function initCarTipSink(e) {
-  // 倒し切った姿勢の垂直寸法 + フェード分を沈降距離にする
+  // 倒し切った姿勢の垂直寸法 + 余裕分を沈降距離にする
   const ang = e.tipAng || 0;
   const vertExtent = (e.tipAlong || e.len || e.size) * Math.sin(ang) + (e.height || e.size) * Math.cos(ang);
   const margin = SINK_MARGIN[e.kind] ?? 0.4;
@@ -102,7 +102,6 @@ export function updateCarTip(e, dt) {
         e.__groundLiftDone = true; // 静置リフトは自分で担う (縦落ち rest と同じ)
         applyEdiblePose(e, _pv, _q2);
         e.__groundLiftDone = false;
-        fadeBySink(e, Math.max(0, (e.tipSinkCur || 0) - e.vertSettle));
       }
       return;
     }
@@ -113,9 +112,6 @@ export function updateCarTip(e, dt) {
     const ang = (Math.PI / 2) * Math.pow(u, 1.6); // 支点を越えたら加速する倒れ込み (その場倒れと同じ型)
     e.tipAng = ang;
     const lift = poseCarTip(e, ang, 0);
-    // フェードは支点より穴側の沈み込み量で進める
-    const noseSink = Math.max(0, ((e.tipAlong || 0) * 0.5 - (e.tipPivotDist || 0)) * Math.sin(ang) - lift);
-    fadeBySink(e, noseSink);
     if (u >= 1) {
       if (baseInsideCut(e)) {
         if (!e.tipSinkInit) initCarTipSink(e);
@@ -144,7 +140,6 @@ export function updateCarTip(e, dt) {
   e.tipSinkCur = sink;
   const lift = poseCarTip(e, e.tipAng || Math.PI / 2, sink);
   const visSink = Math.max(0, sink - lift);
-  fadeBySink(e, visSink);
   /* v33 項目2/3 の相互作用: 配置の接地を正した (項目3) ことで、
    * 静止時のめり込み許容量 (hullRest) が v32 の一律 0.16m から
    * 0 になり、地面拘束がその分強くなった。縁掛けの倒し切り姿勢

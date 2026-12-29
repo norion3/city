@@ -2,12 +2,12 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { TILE, hash2 } from './config.js?v=34';
-import { patchGroundMaterial, renderer, scene } from './engine.js?v=34';
-import { M, loadModel, place, setLoadProgress } from './loader.js?v=34';
-import { defEdibles, flushInstanced, placeI } from './edibles.js?v=34';
-import { BLOCKS, DT_CENTER, ROAD_XS, ROAD_ZS, TILE_MAX, TILE_MIN, ZONES, blockOf, isRoadT, prepareRoofVariants, roadDir } from './town-data.js?v=34';
-import { initTraffic } from './traffic.js?v=34';
+import { TILE, hash2 } from './config.js?v=35';
+import { patchGroundMaterial, renderer, scene } from './engine.js?v=35';
+import { M, loadModel, place, setLoadProgress } from './loader.js?v=35';
+import { defEdibles, flushInstanced, placeI } from './edibles.js?v=35';
+import { BLOCKS, DT_CENTER, ROAD_XS, ROAD_ZS, TILE_MAX, TILE_MIN, ZONES, blockOf, isRoadT, prepareRoofVariants, roadDir } from './town-data.js?v=35';
+import { initTraffic } from './traffic.js?v=35';
 
 export async function buildCity() {
   const paths = {
@@ -35,7 +35,9 @@ export async function buildCity() {
     // 既存 kc 住宅と同クラス。CC0、CREDITS 参照)
     kcCasaMedia: 'assets/houses/kc-casa-media.glb', kcCasaSimplesB: 'assets/houses/kc-casa-simples-b.glb',
     kcCasaSimplesC: 'assets/houses/kc-casa-simples-c.glb', kcCasaSotao: 'assets/houses/kc-casa-sotao.glb',
-    kcCasaMadeira: 'assets/houses/kc-casa-madeira.glb',
+    // v35 項目1: kcCasaMadeira は庭の丸木 (モデル内包) が実機でちらつくため
+    // ユーザー指示で撤去し、読み込みを停止した (モデルファイル自体は
+    // リポジトリに残置。kcMercado の読込停止前例と同じ扱い)
     // v5: 未使用在庫から追加した建物バリエーション
     // v11: vinApt1/vinApt2 はちらつきのため除外 (読込停止)
     // v6 キュレーション: aoSky/aoApt/aoHouse/aoTower は質感が街に合わず
@@ -312,7 +314,7 @@ export const housePool = [
   ['kcSobrado', 3.4], ['kcTerraco', 3.4], ['kcGeminadas', 3.4],
   // v11: 住宅バリエーション追加 (kit-cidade casa 系 5 種)
   ['kcCasaMedia', 3.4], ['kcCasaSimplesB', 3.4], ['kcCasaSimplesC', 3.4],
-  ['kcCasaSotao', 3.4], ['kcCasaMadeira', 3.4],
+  ['kcCasaSotao', 3.4], ['kcCasaMadeira', 3.4], // v35 項目1: kcCasaMadeira は撤去済み (配置側で skip する。プール長を変えると pickFrom のハッシュ列がずれて町全体の家が入れ替わるため、エントリ自体は残置)
 ];
 // v5: ダウンタウン用タワープール (中心ほど高い)。新規取得タワーはここへ追加する
 export const towerPool = [
@@ -612,23 +614,28 @@ export function buildBlocks() {
         if (frontage) {
           const hx = x - dx * 0.8, hz = z - dz * 0.8; // house sits back from the road
           const [hk, hs] = pickFrom(housePool, tx, tz);
-          placeI(M[hk], hx, hz, faceRoad, hs);
-          // driveway between house and road
-          placeI(M.driveway, x + dx * 3.6, z + dz * 3.6, dx ? 0 : Math.PI / 2, TILE, { cast: false });
-          // side fences perpendicular to the facing direction
-          // (skip any that would land on a road tile or outside the map)
-          const fenceOK = (fx, fz) => {
-            const ftx = Math.round(fx / TILE), ftz = Math.round(fz / TILE);
-            return ftx >= TILE_MIN && ftx <= TILE_MAX && ftz >= TILE_MIN && ftz <= TILE_MAX && !isRoadT(ftx) && !isRoadT(ftz);
-          };
-          if (dz !== 0) {
-            if (fenceOK(hx - 4.4, hz)) placeI(M.fence, hx - 4.4, hz, Math.PI / 2, TILE, { cast: false });
-            if (fenceOK(hx + 4.4, hz)) placeI(M.fence, hx + 4.4, hz, Math.PI / 2, TILE, { cast: false });
-          } else {
-            if (fenceOK(hx, hz - 4.4)) placeI(M.fence, hx, hz - 4.4, 0, TILE, { cast: false });
-            if (fenceOK(hx, hz + 4.4)) placeI(M.fence, hx, hz + 4.4, 0, TILE, { cast: false });
+          // v35 項目1: kcCasaMadeira の区画は家・ドライブウェイ・フェンス・
+          // 前面樹木ごと何も置かない (撤去。代替も置かない。空き区画の扱いは
+          // 市場のバリケード枠を空きのままにした前例に倣う)
+          if (hk !== 'kcCasaMadeira') {
+            placeI(M[hk], hx, hz, faceRoad, hs);
+            // driveway between house and road
+            placeI(M.driveway, x + dx * 3.6, z + dz * 3.6, dx ? 0 : Math.PI / 2, TILE, { cast: false });
+            // side fences perpendicular to the facing direction
+            // (skip any that would land on a road tile or outside the map)
+            const fenceOK = (fx, fz) => {
+              const ftx = Math.round(fx / TILE), ftz = Math.round(fz / TILE);
+              return ftx >= TILE_MIN && ftx <= TILE_MAX && ftz >= TILE_MIN && ftz <= TILE_MAX && !isRoadT(ftx) && !isRoadT(ftz);
+            };
+            if (dz !== 0) {
+              if (fenceOK(hx - 4.4, hz)) placeI(M.fence, hx - 4.4, hz, Math.PI / 2, TILE, { cast: false });
+              if (fenceOK(hx + 4.4, hz)) placeI(M.fence, hx + 4.4, hz, Math.PI / 2, TILE, { cast: false });
+            } else {
+              if (fenceOK(hx, hz - 4.4)) placeI(M.fence, hx, hz - 4.4, 0, TILE, { cast: false });
+              if (fenceOK(hx, hz + 4.4)) placeI(M.fence, hx, hz + 4.4, 0, TILE, { cast: false });
+            }
+            if (h < 0.3) placeI(h < 0.15 ? M.treeS : M.sapling, hx - dx * 2.5 + (dz ? 2.6 : 0), hz - dz * 2.5 + (dx ? 2.6 : 0), h * 6.28, TILE * (h < 0.15 ? 1 : 0.55), { cast: false });
           }
-          if (h < 0.3) placeI(h < 0.15 ? M.treeS : M.sapling, hx - dx * 2.5 + (dz ? 2.6 : 0), hz - dz * 2.5 + (dx ? 2.6 : 0), h * 6.28, TILE * (h < 0.15 ? 1 : 0.55), { cast: false });
         } else {
           // garden tile
           placeI(h < 0.5 ? M.treeDef : M.treeDet, x - 1.5, z - 1, h * 6.28, 3.2);

@@ -2,13 +2,13 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { TILE } from './config.js?v=34';
-import { HOLE_CUT, camDistSmooth, camera, scene } from './engine.js?v=34';
-import { edibles } from './edibles.js?v=34';
-import { BLOCKS } from './town-data.js?v=34';
-import { PARK_BLOCKS } from './town-build.js?v=34';
-import { simTime } from './traffic.js?v=34';
-import { measureFootprint } from './fall.js?v=34';
+import { TILE } from './config.js?v=35';
+import { HOLE_CUT, camDistSmooth, camera, scene } from './engine.js?v=35';
+import { edibles } from './edibles.js?v=35';
+import { BLOCKS } from './town-data.js?v=35';
+import { PARK_BLOCKS } from './town-build.js?v=35';
+import { simTime } from './traffic.js?v=35';
+import { measureFootprint } from './fall.js?v=35';
 
 export const HOLE_D0 = 1.6, HOLE_DMAX = 34, EAT_C = 0.30, EAT_P = 2.4;
 // v26 (ユーザーFB 2026-12-28): 成長をもっとゆっくりにする
@@ -249,7 +249,8 @@ export function updateXray(dt) {
 window.__xrayDebug = () => ({ occluded: xrayOccluded, opacity: +xrayOpacity.toFixed(2), occluder: xrayOccluder });
 // v12: ピットの深さ。v11 までは D×0.55 (最大 8.5m) で、物が底面に
 // 遮られて消えるのが早く「深さ」が読めなかった。係数を上げて深い縦穴に
-// し、物の沈下距離と暗転もこの深さに連動させる (startSwallow/fadeBySink)
+// し、物の沈下距離もこの深さに連動させる (startSwallow。v35: 暗転は
+// 沈下連動の全廃に伴い、この深さは明るさには使わない)
 export function pitDepthFor(d) { return THREE.MathUtils.clamp(d * 0.85, 2.2, 15); } // v17: 器化に合わせ深さ上限を 13 → 15 (最大径 34 でも深さが頭打ちにならないように)
 export function applyHoleScale() {
   // Y は拡縮しない（層の高さが直径で変わると、小さい穴が道路上面の下に
