@@ -56,6 +56,11 @@
 // v29 追加: 建物の完落ゲート (S67: 収まらない建物は完全無反応) /
 // 進行の巻き戻し廃止と再開完落 (S68) / スライドの書き戻し (S69) /
 // 声の間引き (S70) / lean (mid) の間の圧縮 (S71)。
+// v32: S68 を v32 仕様へ書き換え (確定した建物は穴が離れても
+// 復活せず・半分沈んだまま残らず、最後まで落ち切る。v29 の
+// 「地表で待って戻れば再開」は確定済みの建物については廃止)。
+// 新規 S76〜S79: 完落時間の目標 (真下保持 / 縁寄せ停止) と
+// 沈み始めてからの穴離脱で落ち切ることの回帰固定。
 // 各シナリオは数値計測 + 機械判定。
 // 結果は window.__harness.results に入り、画面にも表示される。
 // ============================================================
@@ -2591,7 +2596,12 @@ function findIsolatedCrate() {
     record('S67', 'v29: 完落できない建物は真下でも完全無反応 (傾き・スライド・開始なし)', ok ? 'PASS' : 'FAIL', detail);
   }
 
-  // ---- S68: 沈みかけた建物は穴が離れても進行が巻き戻らず、戻れば続きから完落する ----
+  // ---- S68: 確定した建物は穴が離れても復活せず・残らず、最後まで落ち切る ----
+  // v32 で仕様変更: v29 の「地表で待ち、戻れば続きから完落」は、
+  // 確定済みの建物については 2026-12-29 のユーザー指示 (落ち始め
+  // が決まった建物は穴が途中で動いても最後まで落ち切る。半分
+  // 沈んだまま残すのは不可) で上書きされた。未確定の建物の
+  // 「進行を巻き戻さない」点は S69 等で引き続き担保する
   {
     let ok = false, detail = '';
     try {
@@ -2599,47 +2609,39 @@ function findIsolatedCrate() {
       const D = 26;
       reset();
       G().__setHoleDiameter(D); G().__setHolePos(tg.x, tg.z);
-      let metA = false, sinkInt = 0;
+      let metA = false, sinkInt = 0, visInt = 0;
       for (let t = 0; t < 8 && !metA; t += 1 / 30) {
         G().__stepSim(1 / 30);
         const fp = fpNear(tg.key, tg.x, tg.z);
-        if (fp && fp.physVisSink >= 2.0) { metA = true; sinkInt = fp.physSink; }
+        if (fp && fp.physVisSink >= 2.0) { metA = true; sinkInt = fp.physSink; visInt = fp.physVisSink; }
       }
-      // 穴を 9m/s で +22.5m までドリフトし、1 秒保持する (建物の
-      // フットプリントが開口から完全に外れる距離まで離す)
-      let minSink = Infinity, goneB = false;
-      for (let t = 0; t < 2.5; t += 1 / 30) {
+      // 穴を 9m/s で +22.5m までドリフトし、そのまま保持する
+      // (建物のフットプリントが開口から完全に外れる距離)。確定
+      // 済みの建物はこの間に必ず落ち切り (gone)、内部進行は
+      // 一度も減らず、可視沈下も確定後は減らない (復活しない)
+      let minSink = Infinity, maxVisDrop = 0, prevVis = visInt, goneB = false;
+      const awayStep = () => {
+        G().__stepSim(1 / 30);
+        const fp = fpNear(tg.key, tg.x, tg.z);
+        if (fp) {
+          minSink = Math.min(minSink, fp.physSink);
+          if (prevVis - fp.physVisSink > maxVisDrop) maxVisDrop = prevVis - fp.physVisSink;
+          prevVis = Math.max(prevVis, fp.physVisSink);
+        }
+        const st = stateNear(tg.key, tg.x, tg.z);
+        if (st && st.state === 'gone') goneB = true;
+      };
+      for (let t = 0; t < 2.5 && !goneB; t += 1 / 30) {
         G().__setHolePos(tg.x + 9 * (t + 1 / 30), tg.z);
-        G().__stepSim(1 / 30);
-        const fp = fpNear(tg.key, tg.x, tg.z);
-        if (fp) minSink = Math.min(minSink, fp.physSink);
-        const st = stateNear(tg.key, tg.x, tg.z);
-        if (st && st.state === 'gone') { goneB = true; break; }
+        awayStep();
       }
-      for (let t = 0; t < 1 && !goneB; t += 1 / 30) {
-        G().__setHolePos(tg.x + 22.5, tg.z);
-        G().__stepSim(1 / 30);
-        const fp = fpNear(tg.key, tg.x, tg.z);
-        if (fp) minSink = Math.min(minSink, fp.physSink);
-        const st = stateNear(tg.key, tg.x, tg.z);
-        if (st && st.state === 'gone') { goneB = true; break; }
-      }
-      const fpB = fpNear(tg.key, tg.x, tg.z);
-      const visB = fpB ? fpB.physVisSink : null;
-      // 穴を真下へ戻し、完落するかを見る
-      G().__setHoleDiameter(D); G().__setHolePos(tg.x, tg.z);
-      let goneC = false;
-      for (let t = 0; t < 10 && !goneC; t += 1 / 30) {
-        G().__stepSim(1 / 30);
-        const st = stateNear(tg.key, tg.x, tg.z);
-        if (st && st.state === 'gone') goneC = true;
-      }
+      G().__setHolePos(tg.x + 22.5, tg.z);
+      for (let t = 0; t < 2.5 && !goneB; t += 1 / 30) awayStep();
       if (minSink === Infinity) minSink = sinkInt;
-      ok = metA && !goneB && minSink >= sinkInt - 0.02
-        && visB !== null && visB <= 0.4 && goneC;
-      detail = `建物[${tg.key} 対角=${tg.diag.toFixed(1)}m D=${D}] 沈下到達=${metA} 離脱時内部進行=${sinkInt.toFixed(2)}m 離脱中の内部進行最小=${minSink.toFixed(2)}m 離脱後の可視沈下=${visB !== null ? visB.toFixed(2) : '-'}m 離脱中gone=${goneB} 戻し後完落=${goneC}`;
+      ok = metA && goneB && minSink >= sinkInt - 0.02 && maxVisDrop <= 0.02;
+      detail = `建物[${tg.key} 対角=${tg.diag.toFixed(1)}m D=${D}] 沈下到達=${metA} 離脱時内部進行=${sinkInt.toFixed(2)}m 離脱中の内部進行最小=${minSink.toFixed(2)}m 確定後の可視沈下の最大減少=${maxVisDrop.toFixed(3)}m 離脱中に完落=${goneB}`;
     } catch (err) { detail = '例外: ' + err.message; }
-    record('S68', 'v29: 建物は穴が離れても進行が巻き戻らず、地表で待ち、戻れば続きから完落する', ok ? 'PASS' : 'FAIL', detail);
+    record('S68', 'v32: 確定した建物は穴が離れても進行が巻き戻らず・可視沈下も減らず、残らずに落ち切る', ok ? 'PASS' : 'FAIL', detail);
   }
 
   // ---- S69: スライドした建物は落下が終わっても元の位置へ戻らない ----
@@ -2946,6 +2948,162 @@ function findIsolatedCrate() {
       detail = `indL: ${fmt(tInd)} / 小型[${small.key} 対角${small.diag.toFixed(1)}]: ${fmt(tSmall)} / megaTorre: ${fmt(tMega)}`;
     } catch (err) { detail = '例外: ' + err.message; }
     record('S75', 'v30: 建物音はサイズ連動 (indL は段階2級、小型は地鳴り≤0.10、超高層は従来級 0.20)', ok ? 'PASS' : 'FAIL', detail);
+  }
+}
+
+// ============================================================
+// v32 追加シナリオ (S76〜S79): 建物の確定後完落と速さの回帰固定
+// (実機FB 2026-12-29: 「建物が穴に落ちる速度が遅いから違和感の
+// ある動きにしかならず、穴から復活している」。承認済みの直し:
+// 確定した建物は穴が動いても落ち切る / 横滑り中も沈みを進める /
+// 確定後は加速全開 / 完落必要量は高さ+約2.5m)
+// 目標値: 家 (高さ〜8m) 真下 ≤0.8s・縁寄せ ≤1.2s / 中規模
+// (高さ〜15m) 真下 ≤1.2s・縁寄せ ≤1.5s / 大規模 (高さ30m超)
+// 真下 ≤2.5s・縁寄せ ≤3.0s。縁寄せは「穴が 5m/s で寄り、中心
+// から 0.30D ずれて停止」し、接触 (落下開始) から完落までを測る
+// ============================================================
+{
+  const fpNearV = (key, x, z) => {
+    const list = (G().__fallProbe() || []).filter(p => p.key === key);
+    let best = null, bd = 1e18;
+    for (const p of list) { const d = (p.x - x) ** 2 + (p.z - z) ** 2; if (d < bd) { bd = d; best = p; } }
+    return bd <= 81 ? best : null;
+  };
+  const pickK = (kind, pred, label) => {
+    for (const e of edibles()) {
+      if (e.kind !== kind) continue;
+      const f = fpOf(e.key, e.x, e.z);
+      if (!f) continue;
+      const cand = { ...e, fpW: f.fpW, fpL: f.fpL, diag: Math.hypot(f.fpW, f.fpL) };
+      if (pred(cand)) return cand;
+    }
+    throw new Error('対象が見つからない: ' + label);
+  };
+  const gateD = tg => +(tg.diag / 0.97 + 1).toFixed(2);
+  // 真下保持: 落下開始→完落の秒数
+  const centreRun = (tg, D, maxSec = 12) => {
+    reset();
+    G().__setHoleDiameter(D); G().__setHolePos(tg.x, tg.z);
+    let t = 0, startAt = null, goneAt = null;
+    while (t < maxSec) {
+      G().__stepSim(1 / 30); t += 1 / 30;
+      if (startAt === null && fpNearV(tg.key, tg.x, tg.z)) startAt = t;
+      const st = stateNear(tg.key, tg.x, tg.z);
+      if (st && st.state === 'gone') { goneAt = t; break; }
+    }
+    return (startAt !== null && goneAt !== null) ? +(goneAt - startAt).toFixed(2) : null;
+  };
+  // 縁寄せ: 穴が 5m/s で 0.85D から寄り、0.30D ずれて停止。
+  // 接触 (落下開始) →完落の秒数
+  const edgeRun = (tg, D, maxSec = 15) => {
+    reset();
+    G().__setHoleDiameter(D);
+    const stopOff = 0.30 * D;
+    let t = 0, off = 0.85 * D, contactAt = null, goneAt = null;
+    G().__setHolePos(tg.x + off, tg.z);
+    while (t < maxSec) {
+      off = Math.max(stopOff, off - 5 / 30);
+      G().__setHolePos(tg.x + off, tg.z);
+      G().__stepSim(1 / 30); t += 1 / 30;
+      if (contactAt === null && fpNearV(tg.key, tg.x, tg.z)) contactAt = t;
+      const st = stateNear(tg.key, tg.x, tg.z);
+      if (st && st.state === 'gone') { goneAt = t; break; }
+    }
+    return (contactAt !== null && goneAt !== null) ? +(goneAt - contactAt).toFixed(2) : null;
+  };
+  const pickHouse = () => pickK('house', e => e.height >= 4 && e.height <= 8, 'S76 house');
+  const pickMid = () => pickK('building', e => e.height >= 12 && e.height <= 15, 'S76 mid');
+  const pickLarge = () => pickK('building', e => e.height >= 30 && e.height <= 60 && e.diag <= 30, 'S76 large');
+
+  // ---- S76: 真下保持での完落時間 (家・中規模・大規模) ----
+  {
+    let ok = false, detail = '';
+    try {
+      const cases = [
+        { tg: pickHouse(), limit: 0.8, name: '家' },
+        { tg: pickMid(), limit: 1.2, name: '中規模' },
+        { tg: pickLarge(), limit: 2.5, name: '大規模' },
+      ];
+      const parts = [];
+      let allOk = true;
+      for (const c of cases) {
+        const D = gateD(c.tg);
+        const dur = centreRun(c.tg, D);
+        const caseOk = dur !== null && dur <= c.limit;
+        allOk = allOk && caseOk;
+        parts.push(`${c.name}[${c.tg.key} 高さ=${c.tg.height.toFixed(1)}m D=${D}] 完落=${dur !== null ? dur + 's' : 'なし'} (目標≤${c.limit}s)`);
+      }
+      ok = allOk;
+      detail = parts.join(' / ');
+    } catch (err) { detail = '例外: ' + err.message; }
+    record('S76', 'v32: 真下保持の完落時間 (家≤0.8s・中規模≤1.2s・大規模≤2.5s)', ok ? 'PASS' : 'FAIL', detail);
+  }
+
+  // ---- S77: 縁寄せ停止での完落時間 (家・中規模) ----
+  {
+    let ok = false, detail = '';
+    try {
+      const cases = [
+        { tg: pickHouse(), limit: 1.2, name: '家' },
+        { tg: pickMid(), limit: 1.5, name: '中規模' },
+      ];
+      const parts = [];
+      let allOk = true;
+      for (const c of cases) {
+        const D = gateD(c.tg);
+        const dur = edgeRun(c.tg, D);
+        const caseOk = dur !== null && dur <= c.limit;
+        allOk = allOk && caseOk;
+        parts.push(`${c.name}[${c.tg.key} 高さ=${c.tg.height.toFixed(1)}m D=${D}] 接触→完落=${dur !== null ? dur + 's' : 'なし'} (目標≤${c.limit}s)`);
+      }
+      ok = allOk;
+      detail = parts.join(' / ');
+    } catch (err) { detail = '例外: ' + err.message; }
+    record('S77', 'v32: 縁寄せ停止 (0.30Dずれ) の完落時間 (家≤1.2s・中規模≤1.5s)', ok ? 'PASS' : 'FAIL', detail);
+  }
+
+  // ---- S78: 沈み始めてから穴が離れても、家は復活せず・残らず落ち切る ----
+  {
+    let ok = false, detail = '';
+    try {
+      const tg = pickHouse();
+      const D = gateD(tg);
+      reset();
+      G().__setHoleDiameter(D); G().__setHolePos(tg.x, tg.z);
+      let t = 0, committed = false, prevVis = 0, maxVisDrop = 0, goneAt = null, depT = 0;
+      while (t < 10) {
+        if (committed) { depT += 1 / 30; G().__setHolePos(tg.x + 12 * depT, tg.z); }
+        G().__stepSim(1 / 30); t += 1 / 30;
+        const fp = fpNearV(tg.key, tg.x, tg.z);
+        if (fp && fp.sinkCommit) {
+          if (!committed) { committed = true; prevVis = fp.physVisSink; }
+          else {
+            if (prevVis - fp.physVisSink > maxVisDrop) maxVisDrop = prevVis - fp.physVisSink;
+            prevVis = Math.max(prevVis, fp.physVisSink);
+          }
+        }
+        const st = stateNear(tg.key, tg.x, tg.z);
+        if (st && st.state === 'gone') { goneAt = t; break; }
+      }
+      const stEnd = stateNear(tg.key, tg.x, tg.z);
+      ok = committed && goneAt !== null && maxVisDrop <= 0.02
+        && !!stEnd && stEnd.state === 'gone';
+      detail = `家[${tg.key} 高さ=${tg.height.toFixed(1)}m D=${D}] 確定到達=${committed} 離脱後の完落=${goneAt !== null ? (goneAt).toFixed(2) + 's' : 'なし'} 確定後の可視沈下の最大減少=${maxVisDrop.toFixed(3)}m 最終状態=${stEnd ? stEnd.state : '?'}`;
+    } catch (err) { detail = '例外: ' + err.message; }
+    record('S78', 'v32: 沈み始めた家は穴が離れても可視沈下が減らず (復活せず)、残らずに落ち切る', ok ? 'PASS' : 'FAIL', detail);
+  }
+
+  // ---- S79: 大規模の縁寄せ停止での完落時間 ----
+  {
+    let ok = false, detail = '';
+    try {
+      const tg = pickLarge();
+      const D = gateD(tg);
+      const dur = edgeRun(tg, D);
+      ok = dur !== null && dur <= 3.0;
+      detail = `大規模[${tg.key} 高さ=${tg.height.toFixed(1)}m 対角=${tg.diag.toFixed(1)}m D=${D}] 接触→完落=${dur !== null ? dur + 's' : 'なし'} (目標≤3.0s)`;
+    } catch (err) { detail = '例外: ' + err.message; }
+    record('S79', 'v32: 大規模の縁寄せ停止 (0.30Dずれ) の完落時間 (≤3.0s)', ok ? 'PASS' : 'FAIL', detail);
   }
 }
 
