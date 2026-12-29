@@ -2,14 +2,14 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { TILE } from './config.js?v=33';
-import { renderer, scene } from './engine.js?v=33';
-import { loadGltf, setLoadProgress } from './loader.js?v=33';
-import { edibles, regEdible } from './edibles.js?v=33';
-import { BLOCKS } from './town-data.js?v=33';
-import { animals } from './animals.js?v=33';
-import { _obbDepth, _staticOBB } from './fall.js?v=33';
-import { clearFallFlags } from './ui.js?v=33';
+import { TILE } from './config.js?v=34';
+import { renderer, scene } from './engine.js?v=34';
+import { loadGltf, setLoadProgress } from './loader.js?v=34';
+import { edibles, regEdible } from './edibles.js?v=34';
+import { BLOCKS } from './town-data.js?v=34';
+import { animals } from './animals.js?v=34';
+import { _obbDepth, _staticOBB } from './fall.js?v=34';
+import { clearFallFlags } from './ui.js?v=34';
 
 export const PEOPLE = [
   { path: 'assets/people/man-blue.glb', clip: 'andar', phi: 0, scale: 0.96 },
