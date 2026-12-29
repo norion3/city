@@ -2,12 +2,12 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { TILE, hash2 } from './config.js?v=35';
-import { patchGroundMaterial, renderer, scene } from './engine.js?v=35';
-import { M, loadModel, place, setLoadProgress } from './loader.js?v=35';
-import { defEdibles, flushInstanced, placeI } from './edibles.js?v=35';
-import { BLOCKS, DT_CENTER, ROAD_XS, ROAD_ZS, TILE_MAX, TILE_MIN, ZONES, blockOf, isRoadT, prepareRoofVariants, roadDir } from './town-data.js?v=35';
-import { initTraffic } from './traffic.js?v=35';
+import { TILE, hash2 } from './config.js?v=36';
+import { patchGroundMaterial, renderer, scene } from './engine.js?v=36';
+import { M, loadModel, place, setLoadProgress } from './loader.js?v=36';
+import { defEdibles, flushInstanced, placeI } from './edibles.js?v=36';
+import { BLOCKS, DT_CENTER, ROAD_XS, ROAD_ZS, TILE_MAX, TILE_MIN, ZONES, blockOf, isRoadT, prepareRoofVariants, roadDir } from './town-data.js?v=36';
+import { initTraffic } from './traffic.js?v=36';
 
 export async function buildCity() {
   const paths = {
@@ -420,11 +420,18 @@ export function buildWater() {
   /* v34 項目6: 遠景の海面。実機FB (2026-12-29): 町の端では画面の
    * 半分近くがマップ外の単色 (void) になった。水枠は ±200 まで
    * しかなく、その先は背景テクスチャの単色だったため、町全体の
-   * 下に霧の彼方 (720m) を覆う大きな水面を 1 枚敷く。y=0 は区画
-   * 地面 (0.03) や地面タイル (上面 0.16) より下で、町の中では
-   * 一切見えない。開口カットの対象にはしない (装飾のみで、穴は
-   * 中心クランプ ±170 のため水の上には出ない) */
-  const sea = new THREE.Mesh(new THREE.PlaneGeometry(1250, 1250), mat);
+   * 下に霧の彼方 (720m) を覆う大きな水面を 1 枚敷く。
+   * v36 修正: v34 の想定「y=0 は地面より下で町の中では一切見え
+   * ない」は誤りだった。地面は開口カット (discard) で切り抜か
+   * れるが海面はカット対象外だったため、開口を通して y=0 の海面
+   * がピット内壁・底より手前に描かれ、穴の中心が青い円盤に見え
+   * た (実機FB 2026-12-30「穴の真ん中が黒くない」)。池の水面と
+   * 同じく patchGroundMaterial で開口を切り、海面だけの専用
+   * マテリアルにする。水枠 (±200) の共有 mat は従来どおり
+   * カットしない。穴は中心クランプ ±170 のため、切り抜きが
+   * 町の外の海面に及ぶことはない */
+  const sea = new THREE.Mesh(new THREE.PlaneGeometry(1250, 1250),
+    patchGroundMaterial(new THREE.MeshLambertMaterial({ color: 0x3f74a8 })));
   sea.rotation.x = -Math.PI / 2;
   sea.position.set(0, 0, 0);
   scene.add(sea);

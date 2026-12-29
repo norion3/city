@@ -3,8 +3,8 @@
 
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { TILE } from './config.js?v=35';
-import { scene } from './engine.js?v=35';
+import { TILE } from './config.js?v=36';
+import { scene } from './engine.js?v=36';
 
 export const loader = new GLTFLoader();
 export async function loadGltf(path) {
