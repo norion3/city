@@ -2,10 +2,10 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { scene } from './engine.js?v=34';
-import { M } from './loader.js?v=34';
-import { groundYAt } from './hole.js?v=34'; // v33 項目3: 配置時の地面上面 (循環 import だが呼び出しは配置時=評価完了後)
-import { pickRoofSlot, roofMatsByMaterial } from './town-data.js?v=34';
+import { scene } from './engine.js?v=35';
+import { M } from './loader.js?v=35';
+import { groundYAt } from './hole.js?v=35'; // v33 項目3: 配置時の地面上面 (循環 import だが呼び出しは配置時=評価完了後)
+import { pickRoofSlot, roofMatsByMaterial } from './town-data.js?v=35';
 
 export const EDIBLE_DEFS = new Map(); // modelKey -> { size, kind, indiv? }
 export function defEdibles(M) {
@@ -265,6 +265,51 @@ export function flushInstanced() {
   buildIndiv();
 }
 export function mHBox(model) { const b = new THREE.Box3().setFromObject(model); return Math.max(0.1, b.max.y - b.min.y); }
+/* v35 項目3: 土台輪郭の外接矩形の中心 (モデル単位、原点からのずれ)。
+ * computeBasePts (fall-geom.js) と同じ抽出 (全頂点の XZ 投影を角度
+ * ビン最遠点で輪郭化し、その外接矩形の中心) を配置前のモデル単体に
+ * 対して行う。中心の定義は v32 項目5 のスライド目標 (土台外接矩形
+ * の中心) と揃えてある。ind* 工業モデルは原点がこの中心から実効
+ * 2.1〜3.5m ずれており、落下判定の基準点 (e.pos) が見た目の中心と
+ * 一致していなかった (実測・対策は v35 修正記録の項目3) */
+const _baseCenterCache = new Map(); // model -> {x, z}
+export function baseCenterOf(model) {
+  if (_baseCenterCache.has(model)) return _baseCenterCache.get(model);
+  model.updateMatrixWorld(true);
+  const raw = [];
+  const pos = new THREE.Vector3();
+  model.traverse(n => {
+    const attr = n.isMesh && n.geometry && n.geometry.attributes && n.geometry.attributes.position;
+    if (!attr) return;
+    for (let i = 0; i < attr.count; i++) {
+      pos.fromBufferAttribute(attr, i).applyMatrix4(n.matrixWorld);
+      raw.push(pos.x, pos.z);
+    }
+  });
+  let c = { x: 0, z: 0 };
+  if (raw.length >= 6) {
+    let cx = 0, cz = 0;
+    for (let i = 0; i < raw.length; i += 2) { cx += raw[i]; cz += raw[i + 1]; }
+    cx /= raw.length / 2; cz /= raw.length / 2;
+    const NB = 20, bins = new Array(NB).fill(null);
+    for (let i = 0; i < raw.length; i += 2) {
+      const dx = raw[i] - cx, dz = raw[i + 1] - cz;
+      const d2 = dx * dx + dz * dz;
+      const bi = Math.floor(((Math.atan2(dz, dx) + Math.PI) / (Math.PI * 2)) * NB) % NB;
+      if (!bins[bi] || d2 > bins[bi][2]) bins[bi] = [raw[i], raw[i + 1], d2];
+    }
+    let mnx = 1e9, mxx = -1e9, mnz = 1e9, mxz = -1e9, n = 0;
+    for (const bn of bins) {
+      if (!bn) continue;
+      if (bn[0] < mnx) mnx = bn[0]; if (bn[0] > mxx) mxx = bn[0];
+      if (bn[1] < mnz) mnz = bn[1]; if (bn[1] > mxz) mxz = bn[1];
+      n++;
+    }
+    if (n) c = { x: (mnx + mxx) / 2, z: (mnz + mxz) / 2 };
+  }
+  _baseCenterCache.set(model, c);
+  return c;
+}
 // 建物など: ジオメトリ/マテリアルを共有する個別オブジェクトとして配置する。
 // (clone はジオメトリ・マテリアル参照を共有するため描画コール増は棟数のみ)
 export function buildIndiv() {
@@ -280,9 +325,29 @@ export function buildIndiv() {
         if (vars && vars[slot]) n.material = vars[slot];
       });
     }
+    /* v35 項目3: ind* 工業モデルだけ原点を土台中心へ再センタリング
+     * する (案A。影響範囲は工場類に閉じる)。クローン側の形状を
+     * 中心ぶんだけ逆向きにずらし、配置座標は回転・scale を通した
+     * 中心ぶんを足して補償するため、町の見た目 (実形状の位置) は
+     * 一切変わらない。変わるのは判定の基準点 e.pos で、土台中心に
+     * 一致するようになる。これで落下開始後の土台スライド (実測
+     * 2.4〜4.9m) とその間の可視沈下の張り付きが消え、indO のように
+     * 原点ずれが開口内円半径を超えて見た目の中心では落下が始まら
+     * なかった問題も解消する */
+    const key = modelKeyOf(it.model);
+    let px = it.x, pz = it.z;
+    if (/^ind[A-Z]$/.test(key)) {
+      const c = baseCenterOf(it.model);
+      if (Math.abs(c.x) > 0.01 || Math.abs(c.z) > 0.01) {
+        for (const ch of o.children) { ch.position.x -= c.x; ch.position.z -= c.z; }
+        const cs = Math.cos(it.rotY), sn = Math.sin(it.rotY);
+        px = it.x + (cs * c.x + sn * c.z) * it.scale;
+        pz = it.z + (-sn * c.x + cs * c.z) * it.scale;
+      }
+    }
     // v33 項目3: 個別配置 (建物等) も地面タイルの上面に揃える
-    const ey = it.y + groundYAt(it.x, it.z);
-    o.position.set(it.x, ey, it.z);
+    const ey = it.y + groundYAt(px, pz);
+    o.position.set(px, ey, pz);
     o.rotation.y = it.rotY;
     // sy: 縦方向のバリエーション（高層の階層積み増し相当。スカイライン用）
     o.scale.set(it.scale, it.scale * (it.sy || 1), it.scale);
@@ -290,8 +355,8 @@ export function buildIndiv() {
     scene.add(o);
     o.updateMatrixWorld(true);
     const obox = new THREE.Box3().setFromObject(o);
-    regEdible(modelKeyOf(it.model), it.def.size * it.scale, it.def.kind, {
-      type: 'obj', obj: o, pos: new THREE.Vector3(it.x, ey, it.z),
+    regEdible(key, it.def.size * it.scale, it.def.kind, {
+      type: 'obj', obj: o, pos: new THREE.Vector3(px, ey, pz),
       baseScale: it.scale,
       len: (it.def.len || it.def.size) * it.scale,
       height: Math.max(0.1, obox.max.y - obox.min.y),

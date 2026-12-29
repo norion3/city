@@ -1,9 +1,9 @@
-// fall-pose.js — 姿勢の適用 (ピット壁クランプ・実姿勢の書き込み・深さフェード)
+// fall-pose.js — 姿勢の適用 (ピット壁クランプ・実姿勢の書き込み・明るさリセット)
 // v31: fall.js から責務単位で分割したモジュール。分割に伴う移動と import/export の付け替えのみで、ロジックは変更していない。
 import * as THREE from 'three';
-import { holeState, pitDepthFor } from './hole.js?v=34';
-import { _swM4, edibleTransform } from './fall-shared.js?v=34';
-import { collectHullPts, hullLiftGround } from './fall-geom.js?v=34';
+import { holeState, pitDepthFor } from './hole.js?v=35';
+import { _swM4, edibleTransform } from './fall-shared.js?v=35';
+import { collectHullPts, hullLiftGround } from './fall-geom.js?v=35';
 
 // 姿勢の一括適用（落下・揺れ共通）。inst はダミー行列を全 part へ伝播する。
 /* ---------- v15.1 (項目5): ピット内壁の貫通防止 ----------
@@ -14,7 +14,8 @@ import { collectHullPts, hullLiftGround } from './fall-geom.js?v=34';
  * なる)。壁に触れていない落下の軌道は一切変えない (v15 の「中心に
  * 置かれたような落下」の再発防止)。拘束の対象は、実際に見える
  * 浅い層 (深さ 3m まで) かつ rim の内側 (rho <= R) の点だけ:
- * 深い点は深度フェードで不可視、rim の外の点は地面の下で不可視 */
+ * 深い点はピットの壁自体に遮蔽され、rim の外の点は地面の下で不可視
+ * (v35: 深度フェード全廃後もこの切り分けは壁の遮蔽でそのまま成り立つ) */
 export const _cwV = new THREE.Vector3();
 export const _clampDbg = { calls: 0, shifts: 0, maxShift: 0, maxExcess: 0 };
 export function clampPitWall(e, pos, quat) {
@@ -35,10 +36,11 @@ export function clampPitWall(e, pos, quat) {
     for (let i = 0; i < pts.length; i++) {
       _cwV.copy(pts[i]).multiplyScalar(s).applyQuaternion(quat).add(pos);
       if (_cwV.y >= -0.01) continue; // 地上に出ている点は壁と無関係
-      // 拘束は浅い層 (深さ 3m まで) だけに効かせる。深い点は深度
-      // フェードで不可視であり、かつ穴径より幅広い物の断面は深部では
+      // 拘束は浅い層 (深さ 3m まで) だけに効かせる。深い点はピットの
+      // 壁自体に遮蔽され、かつ穴径より幅広い物の断面は深部では
       // 両側同時に壁へ収められない (物理的には詰まる領域。ゲームでは
-      // フェードで隠して沈める従来表現を維持する)
+      // 壁の遮蔽に隠して沈める表現を維持する。v35: 深度フェード全廃後
+      // も遮蔽側の前提は変わらない)
       if (_cwV.y < -3.0) continue;
       const dx = _cwV.x - hx, dz = _cwV.z - hz;
       const rho = Math.hypot(dx, dz);
@@ -110,15 +112,15 @@ export function applyEdiblePose(e, pos, quat) {
     e.pos.copy(o.position);
   }
 }
-// v10: 深度フェード。沈んだ量に応じて物自体を徐々に暗くし、「地面面で
-// クリップされてパッと消える」のではなく「暗いピットの奥へ沈んで
-// 見えなくなる」知覚にする。マテリアルはモデル間で共有されるため、
-// 初回にその物のメッシュ分だけ複製してから色を掛ける (ベース色は保持)。
-// inst 型は全インスタンスでマテリアル共有のため対象外 (小物が大半で
-// 落下も速く、本家でも小物は素早く消える)
+// v10: 深度フェードの実装として生まれた明るさ適用。v35 で沈下連動の
+// 暗転は全廃され、現在は落下の取りやめ・補充時に明るさを 1 へ戻す
+// リセット用途でのみ使う (呼び出しは全て bright=1)。マテリアルは
+// モデル間で共有されるため、初回にその物のメッシュ分だけ複製して
+// から色を掛ける (ベース色は保持)。inst 型は InstancedMesh の
+// instanceColor で個体ごとに掛ける
 export const _fadeCol = new THREE.Color();
-// v18: 深度フェードとゴースト半透明化で共有する複製マテリアル集合を
-// 返す (初回だけ元マテリアルを複製し、ベース色・発光色を保持する)
+// v18: 複製マテリアル集合を返す (初回だけ元マテリアルを複製し、
+// ベース色・発光色を保持する)
 export function ensureFadeMats(n) {
   let fm = n.userData.__fadeMats;
   if (!fm) {
@@ -164,46 +166,18 @@ export function applyDepthFade(e, bright) {
  * (2026-12-24) で「飲み込み際に建物は半透明にしない」と明示され
  * 不採用になった。applyGhost は定義ごと削除し、全経路で opacity
  * を一切変更しない。沈む部分は黒い開口で隠れる見せ方のみにする */
-// 沈下量 sink (m) からフェード率を求める。
-// v12: 高さ比ベースをやめ、「上端が地面から何 m 下か」という絶対深さで
-// 暗くする。本家の録画でも、物は穴の中に入っても しばらく元の明るさを
-// 保ち、深くなるにつれて暗くなる。上端が 0.3m 沈むまでは明るさ 1、
-// fadeDepth (ピット深さ連動) でほぼ真っ暗 (0.04) になる
-export function fadeBySink(e, sink) {
-  const topDepth = sink - (e.vertH ?? e.height);
-  // v17 (FB項目12・器化): 暗転の開始を深くへ後ろ倒しする。旧式は
-  // 上端が 0.3m 沈んだ時点から暗くなり始め、黒いピットの中で姿が
-  // 見える時間が短く「地面で溶けて消える」絵になっていた。上端が
-  // fadeDepth の約3割まで沈む間は明るさを保ち (黒の中で見え続け)、
-  // 底近くで暗転が完了する
-  // v18: 暗転をさらに弱める。本家は物が明るいまま黒い開口に遮蔽
-  // されて消えるため、暗転の開始を fadeDepth の 55% まで遅らせ、
-  // 最下点でも明るさ 0.35 を残す。消去の主役は開口の遮蔽とピットの
-  // 黒に移し、暗転は補助に留める
-  const fd = e.fadeDepth ?? 2;
-  const start = fd * 0.55;
-  const f = THREE.MathUtils.clamp(
-    (topDepth - start) / Math.max(0.6, fd - start), 0, 1);
-  applyDepthFade(e, 1 - 0.65 * f);
-}
-/* ---------- v34 項目5: 建物専用の深度フェード ----------
- * 実機FB (2026-12-29 夜): 沈んだ建物がピットの中で明るいまま
- * 数秒見え続け、黒い円盤の上に立っているように見える。
- * fadeBySink は「上端が沈んだ深さ」基準だが、建物の完落必要量は
- * 高さ + 約2.5m (v32) しかなく、上端の深さは最大でも約2.5m。
- * 大径の穴では fadeDepth が上限 12m で開始点が 6.6m になるため、
- * 建物にはフェードが事実上まったく効いていなかった。
- * 建物については「沈んだ割合 (sink / 垂直寸法)」×「ピット深さに
- * 対する沈みの深さ」で進める。沈み始めは明るさを保ち (v17/v18
- * の「すぐ暗くなって消える」への対策は維持)、沈むにつれて全体が
- * 段階的に暗くなり、完落時には従来と同じ下限 (0.35) へ届く。
- * 不透明のまま暗くする方式は fadeBySink と同一で、半透明化
- * (ゴースト) は一切入れない (v19 の全廃を維持) */
-export function fadeBldBySink(e, sink) {
-  const fd = e.fadeDepth ?? 2;
-  const vh = Math.max(1, e.vertH ?? e.height ?? 1);
-  const sub = THREE.MathUtils.clamp(sink / vh, 0, 1);
-  const depthF = THREE.MathUtils.clamp(
-    (Math.min(sink, fd) - fd * 0.35) / Math.max(0.6, fd * 0.65), 0, 1);
-  applyDepthFade(e, 1 - 0.65 * sub * depthF);
-}
+/* ---------- v35 項目2: 沈下連動の暗転 (深度フェード) を全廃 ----------
+ * ユーザー決定 (2026-12-30): 「沈みながら暗くしないこと」。落ちて
+ * いく様子が見えることがこのゲームの核であり、沈下に連動して物を
+ * 暗くする処理は全経路で外す。対象だったのは:
+ *   - fadeBySink (v10〜v34): 小物・車・人・ポール等の縦落ち/倒れ込み/
+ *     車の縦倒し経路の per-instance 深度フェード (下限 0.35)
+ *   - fadeBldBySink (v34 項目5): 建物専用の段階暗化 (下限 0.35)
+ * どちらも関数ごと削除し、全ての呼び出しも取り除いた。物は落下の
+ * 開始から完落まで明るさ 1.0 のまま落ち、消去は黒い開口の遮蔽だけ
+ * で行う (半透明化も入れない。v19 の全廃を維持)。
+ * applyDepthFade 自体は、落下の取りやめ・補充時に明るさを 1 へ戻す
+ * リセット用途としてのみ残す (bright=1 の呼び出しだけが残る)。
+ * ピット自体の黒さ (ディスク・壁の色) は本項目の対象外で変更しない。
+ * fadeDepth は沈下距離 (sinkTotal) の算定に今も使うため、値の保持は
+ * 従来どおり (暗転には使わない) */

@@ -1,13 +1,13 @@
 // fall-vertical.js — 帯1の縦落ち (vertical) とポールのまっすぐ沈下 (poleVert)
 // v31: fall.js から責務単位で分割したモジュール。分割に伴う移動と import/export の付け替えのみで、ロジックは変更していない。
 import * as THREE from 'three';
-import { holeState } from './hole.js?v=34';
-import { FALL_PROFILE, REST_LIFT_RATE, _pv, _q2, _tiltQ, edibleTransform, fallClassOf, fallSplitOf, fallTotalOf, logSwallow } from './fall-shared.js?v=34';
-import { exitVertDrop, finishSwallow, settleCancel, startSwallow } from './fall.js?v=34';
-import { applyEdiblePose, fadeBySink } from './fall-pose.js?v=34';
-import { RIM_IN, hullLiftGround } from './fall-geom.js?v=34';
-import { commitCovered, holeSupports, judgePos, sinkSoundTry, smallPropCovered } from './fall-gates.js?v=34';
-import { applyRestLift } from './fall-lean.js?v=34';
+import { holeState } from './hole.js?v=35';
+import { FALL_PROFILE, REST_LIFT_RATE, _pv, _q2, _tiltQ, edibleTransform, fallClassOf, fallSplitOf, fallTotalOf, logSwallow } from './fall-shared.js?v=35';
+import { exitVertDrop, finishSwallow, settleCancel, startSwallow } from './fall.js?v=35';
+import { applyEdiblePose } from './fall-pose.js?v=35';
+import { RIM_IN, hullLiftGround } from './fall-geom.js?v=35';
+import { commitCovered, holeSupports, judgePos, sinkSoundTry, smallPropCovered } from './fall-gates.js?v=35';
+import { applyRestLift } from './fall-lean.js?v=35';
 
 export function startPoleVert(e) {
   startSwallow(e, false, true); // 縦落ちパスの初期化
@@ -154,7 +154,6 @@ export function updateSwallowVertical(e, dt) {
       e.__groundLiftDone = true;
       applyEdiblePose(e, _pv, _q2);
       e.__groundLiftDone = false;
-      fadeBySink(e, Math.max(0, e.vertSink - e.vertSettle));
     }
     return;
   }
@@ -166,7 +165,6 @@ export function updateSwallowVertical(e, dt) {
     const u = Math.min(1, e.t / Math.max(0.05, e.hangDur));
     const sm = u * u * (3 - 2 * u); // smoothstep
     poseVertical(e, 0, e.smallProp ? 0 : e.vertLean * sm); // smoothstep で傾き切る (v16.1: 小物は予備傾きを見せない)
-    fadeBySink(e, 0);
     if (u >= 1) {
       e.phaseT = 0;
       if (e.contactDur > 0 && !e.smallProp) {
@@ -201,7 +199,6 @@ export function updateSwallowVertical(e, dt) {
     e.waitT = (e.waitT || 0) + dt;
     if (e.waitT > 3) { settleCancel(e); return; }
     poseVertical(e, 0, e.smallProp ? 0 : e.vertLean); // v16.1: 小物の wait は無姿勢 (傾いて戻る姿を作らない)
-    fadeBySink(e, 0);
     if (e.smallProp ? smallPropCovered(e) : commitCovered(e)) {
       e.sinkCommit = true;
       e.vertPhase = 'drop';
@@ -235,7 +232,6 @@ export function updateSwallowVertical(e, dt) {
     // 接触の濃さに応じて最大 0.16×vertH まで沈ませており、確定しな
     // かった落下でも「沈んで戻る」動きが見えていた
     poseVerticalContact(e, tilt, 0);
-    fadeBySink(e, 0);
     // v29: 車の縁ケースは、確定条件 (commitCovered) を満たした時点で
     // contact の残り時間を待たず即 drop へ移る (間の圧縮。従来は
     // contact が終わるまで沈下ゼロのまま傾きだけが続く時間があった)
@@ -419,12 +415,11 @@ export function updateSwallowVertical(e, dt) {
     applyEdiblePose(e, _pv, _q2);
     e.__groundLiftDone = false;
     applyRestLift(e, dt, true);
-    // v22: 可視沈下 (= 進行量 − 地面拘束リフト − 静置リフト) で
-    // フェードを進める。縁に乗ってリフトで阻止されている間に
+    // v22: 可視沈下 (= 進行量 − 地面拘束リフト − 静置リフト) を
+    // 停滞判定の基準にする。縁に乗ってリフトで阻止されている間に
     // 時計だけが終わり、地面に乗った姿勢のまま消える事態を防ぐ
     const liftAll = liftEff + (e.restLift || 0);
     const visSink = Math.max(0, e.vertSink - liftAll);
-    fadeBySink(e, visSink);
     // v24 (保険) → v28: 停滞決着は「支持がない」場合だけに限定
     // する。支持があるのに逃がしでも沈めない場合は rest へ出さず
     // (真下に穴があるのに再開しない凍結の再発防止)、拘束リフトを
@@ -460,7 +455,6 @@ export function updateSwallowVertical(e, dt) {
   // 非小物だけで、従来どおり姿勢を保持する (出口は上の分岐)
   const liftAll = liftV + (e.restLift || 0);
   const visSink = Math.max(0, e.vertSink - liftAll);
-  fadeBySink(e, visSink);
   // v16: 再試行は沈降が実際に進むフレーム (支持あり) だけ。支持が無い
   // フレームで鳴らすと、精算で戻した発音フラグがその場で再消費され、
   // 「沈んでいないのに音だけ鳴る」症状が再発する
