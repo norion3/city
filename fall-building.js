@@ -1,14 +1,14 @@
 // fall-building.js — 建物の落下 (bldFall 軽量物理)
 // v31: fall.js から責務単位で分割したモジュール。分割に伴う移動と import/export の付け替えのみで、ロジックは変更していない。
 import * as THREE from 'three';
-import { holeState } from './hole.js?v=37';
-import { sfxTopple } from './audio.js?v=37';
-import { SINK_MARGIN, _pv, _q2, _tiltQ, edibleTransform } from './fall-shared.js?v=37';
-import { finishSwallow } from './fall.js?v=37';
-import { applyEdiblePose } from './fall-pose.js?v=37';
-import { RIM_IN, _bpV, hullLiftGround, hullMinClear } from './fall-geom.js?v=37';
-import { finishTopple } from './fall-lean.js?v=37';
-import { holeSupports, sinkSoundTry } from './fall-gates.js?v=37';
+import { holeState } from './hole.js?v=38';
+import { sfxTopple } from './audio.js?v=38';
+import { SINK_MARGIN, _pv, _q2, _tiltQ, edibleTransform } from './fall-shared.js?v=38';
+import { finishSwallow } from './fall.js?v=38';
+import { applyEdiblePose } from './fall-pose.js?v=38';
+import { RIM_IN, _bpV, hullLiftGround, hullMinClear } from './fall-geom.js?v=38';
+import { finishTopple } from './fall-lean.js?v=38';
+import { holeSupports, sinkSoundTry } from './fall-gates.js?v=38';
 
 /* ---------- v20: 建物専用落下 (bldFall) — 軽量物理モデル ----------
  * 実機FB (2026-12-24, v19): 全建物を横倒しに統一した決め打ちの
@@ -58,6 +58,17 @@ export const BLD_BRAKE_LEAD = 0.1; // v32: ブレーキが許す内部進行の�
 // 建物に許可しなくなったため、その前提が消えた。隠れた進行は
 // 最小限 (0.1m) に抑え、支えが外れたらほぼその場から沈み始める
 export const BLD_SINK_EXTRA = 2.5; // v32: 完落必要量の「高さ+α」の α 上限 (m)。旧式は fadeDepth 連動で家でも +10m 級に膨らんでいた
+/* v38: 立位建物の「収まり傾き」の上限 (rad)。開口が土台中心を覆うと
+ * 真の支持端まわりで傾きが始まるが、自由に倒れ切らせると (実測:
+ * skyD@D20 が 90°まで倒れて横たわり、横倒し姿勢では穴に収まらず
+ * 永久に完落しない。家も真下寄りで横倒しになる) 本末転倒になる。
+ * 倒し込みは「穴側の土台が開口へ沈み始める」小さい傾きまでに
+ * 止め、そこから先は穴が中心へ来たときの真っ直ぐな沈下で完落
+ * させる。傾き自体は結果として出る分にはユーザーが許容している
+ * (「傾きは必須ではないが、傾いてもよい」)。0.08 rad ≒ 4.6°:
+ * megaTorre (土台半幅 ~13m) で穴側の土台端が約 1.0m 沈んで見え、
+ * 家 (半幅 ~5m) では約 0.4m — 「落ち始めた」ことが目で分かる量 */
+export const BLD_SETTLE_CAP = 0.08;
 export function bldExtentToward(e, ux, uz) {
   if (!e.basePts || !e.basePts.length) return Math.max(e.fpW || e.size, e.fpL || e.len);
   const o = edibleTransform(e);
@@ -156,7 +167,14 @@ export function setupBldFall(e) {
   const s0 = bldSupport(e);
   e.physDirX = s0.ux; e.physDirZ = s0.uz;
   e.tiltAxis.set(s0.uz, 0, -s0.ux);
-  e.physPivotS = THREE.MathUtils.clamp(s0.edgeU, 0.05, s0.halfU);
+  // v38: 支点の下限クランプ (0.05) を外し、真の支持端 (edgeU、負値
+  // = 重心が既に支持端を越えている) をそのまま支点にする。旧式は
+  // 開口が土台中心を覆っても支点を中心の穴側 0.05m に捏造して
+  // いたためトルクが永遠に立たず、土台の全点がカット円に収まる
+  // まで (中心合わせ窓 W = (0.97D − 対角)/2) 沈下も傾きも始まら
+  // なかった (実機FB 2026-12-30 の「浮いて見える・開始が遅い」
+  // 主因。W が小さい建物ほど長時間円盤の上に立っていた)
+  e.physPivotS = THREE.MathUtils.clamp(s0.edgeU, -s0.halfU, s0.halfU);
   e.physExtU = bldExtentToward(e, s0.ux, s0.uz); // 立位フットプリントの穴方向の広がり
   if (!e.physPivot) e.physPivot = new THREE.Vector3();
 }
@@ -285,7 +303,15 @@ export function poseBldPhys(e) {
    * 働かない。ヘッドレス再現では全シナリオで発動 0 件 (検証記録
    * 参照)。physGuardHits は発動回数の計測用に残す */
   // v37: physNoRise は setupBldFall で開始直後から true (上の注記参照)
-  if (e.physNoRise) {
+  // v38: 収まり傾き (BLD_SETTLE_CAP) で傾いている間はガードを止める。
+  // 傾き中の姿勢Yの増減は支点まわりの回転幾何そのものであり、超過分
+  // を physSink へ吸収し続けると、穴が周回する間に吸収量だけ内部
+  // 進行が水増しされ (実測: 小規模建物で吸収 145 回・約 11m)、穴が
+  // 中心へ来た瞬間に可視沈下が一気に跳ぶ「瞬間沈下」になった。
+  // ガードの本来の対象 (v33: 直立した塔が沈み始めにせり上がる) は
+  // 傾きゼロの場面であり、確定後は凍結リフトで単調性が別途保証
+  // されるため、対象を「未確定かつ直立」または「確定後」に限る
+  if (e.physNoRise && (e.sinkCommit || e.physAng <= 0.001)) {
     if (e.physPoseYMin == null || _pv.y < e.physPoseYMin) e.physPoseYMin = _pv.y;
     else if (_pv.y > e.physPoseYMin + 0.001) {
       // v37: 1mm の不感帯。穴の表示位置スムージング等でリフトが
@@ -350,7 +376,18 @@ export function updateBldFall(e, dt) {
    * (吸い込まれていく動き) としてスライドが働く。横倒しの建物
    * のズルズル (開口にかかる間ゆっくり穴へ入る、2026-12-24 に
    * ユーザー自身が定めた形) は従来どおり無条件で残す */
-  const slideEngaged = e.physToppled || e.sinkCommit || e.physVisSink > 0.05 || e.physAng > 0.02;
+  /* v38: 立位建物のスライドは全廃する。実機FB (2026-12-30、v37
+   * 反映後): 穴を動かし続けると、一度確定した建物が沈み切るまで
+   * 最大 6.5m/s で穴を追い続け (実測: skyD で 10.8m、megaTorre
+   * で 11.3m の横移動)、沈下が目に見えない間は円盤の上を滑って
+   * 浮いて見えた。v37 のゲートは「沈み始めた建物の寄せ」を自然と
+   * 判断したが、穴が動き続ける実機条件では追従そのものが浮きの
+   * 正体だった。ユーザーの最新指示は「大きい建物は横スライド
+   * しない。その場で落ちられるなら素早く沈み、落ちられないなら
+   * 完全無反応」。縁で完落が止まる問題は v38 の支点修正 (真の
+   * 支持端で倒れ込みが始まる) が担い、スライドに頼らない。横倒し
+   * 建物のズルズルだけはユーザーが定めた形として従来どおり残す */
+  const slideEngaged = e.physToppled;
   if (fits && cov > 0.03 && slideEngaged) {
     const ax = e.physBasePos.x + e.physSlideX, az = e.physBasePos.z + e.physSlideZ;
     /* v32 項目5: 寄せ先はモデル原点ではなく土台中心 (輪郭の外接
@@ -383,7 +420,9 @@ export function updateBldFall(e, dt) {
       // (支点の追従は姿勢が跳ばないよう速度制限付き)
       e.physDirX = s.ux; e.physDirZ = s.uz;
       e.tiltAxis.set(s.uz, 0, -s.ux);
-      const target = THREE.MathUtils.clamp(s.edgeU, 0.05, s.halfU);
+      // v38: 支点は真の支持端 (負値 = 重心が支持端を越えた位置) まで
+      // 許す (setupBldFall の v38 注記参照)
+      const target = THREE.MathUtils.clamp(s.edgeU, -s.halfU, s.halfU);
       const dS = target - e.physPivotS;
       // v22: 支点が倒れ方向へ近づく (トルクが立つ側への) 移動は即時に
       // 合わせる。傾きがほぼ 0 の間は支点を変えても姿勢は変わらず、
@@ -398,9 +437,17 @@ export function updateBldFall(e, dt) {
     if (!e.physPivot) e.physPivot = new THREE.Vector3();
     e.physPivot.set(ax + e.physDirX * e.physPivotS, e.fromY, az + e.physDirZ * e.physPivotS);
     const hHalf = Math.max(0.5, (e.height || 8) / 2);
-    const pS = Math.max(0.05, e.physPivotS);
+    // v38: 支点は符号付きで使う (負 = 支点が中心より奥側 = 重心が
+    // 既に支持端を越えている)。旧式の Math.max(0.05, ...) は負の
+    // 支点を潰し、開口が中心を覆ってもトルクが立たなかった。
+    // ただし支持が完全に消えた場合 (全グリッド点が開口内、
+    // edgeU は番兵値 −halfU) は倒す対象ではない: その場合は
+    // まっすぐ沈むだけであり、トルクは立てない (穴が真下で建物が
+    // 横に倒れる v19 の症状を防ぐ)
+    const pS = e.physPivotS;
+    const hasSupport = s.edgeU > -s.halfU + 1e-6;
     // 重心の支点からのはみ出し (回転で変化する)。負なら支えの内側
-    const comRel = -pS * Math.cos(e.physAng) + hHalf * Math.sin(e.physAng);
+    const comRel = hasSupport ? (-pS * Math.cos(e.physAng) + hHalf * Math.sin(e.physAng)) : -1;
     if (comRel > 0) {
       const d2 = pS * pS + hHalf * hHalf; // 支点→重心の距離^2 (回転で不変)
       // v21: 高い建物ほど倒れが遅くなる (α ∝ 1/d2) のを高さ補正で
@@ -412,8 +459,11 @@ export function updateBldFall(e, dt) {
       if (e.physOmega < 0.005) e.physOmega = 0;
     }
     if (e.physOmega > 0) {
-      e.physAng = Math.min(Math.PI / 2, e.physAng + e.physOmega * dt);
-      if (e.physAng >= Math.PI / 2) e.physOmega = 0;
+      // v38: 傾きは BLD_SETTLE_CAP で止める (上の定数コメント参照)。
+      // 上限に達したら角速度も捨てる (溜め込んで穴が中心へ来た瞬間に
+      // 一気に倒れる、という不自然な解放を防ぐ)
+      e.physAng = Math.min(BLD_SETTLE_CAP, e.physAng + e.physOmega * dt);
+      if (e.physAng >= BLD_SETTLE_CAP) e.physOmega = 0;
     }
     e.bldAngle = e.physAng;
   }

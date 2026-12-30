@@ -1,8 +1,8 @@
 // fall-geom.js — 形状計測と地面拘束 (接地輪郭・ハル・地面を透けない拘束・フットプリント実測)
 // v31: fall.js から責務単位で分割したモジュール。分割に伴う移動と import/export の付け替えのみで、ロジックは変更していない。
 import * as THREE from 'three';
-import { groundYAt, holeGroundY, holeState } from './hole.js?v=37';
-import { edibleTransform } from './fall-shared.js?v=37';
+import { groundYAt, holeGroundY, holeState } from './hole.js?v=38';
+import { edibleTransform } from './fall-shared.js?v=38';
 
 export const _bpV = new THREE.Vector3();
 // 接地輪郭点 (変換オブジェクトのローカル座標) と静止時の食い込み量を作る。
@@ -309,7 +309,14 @@ export function hullLiftGround(e, pos, quat, uncapped = false) {
       _hp.copy(pts[i]).multiplyScalar(s).applyQuaternion(quat).add(pos);
       const dx = _hp.x - hx, dz = _hp.z - hz;
       if (dx * dx + dz * dz < cutR * cutR) continue; // カット円内 = 穴の内側
-      const pen = (groundYAt(_hp.x, _hp.z) - (_hp.y + lift)) - (restArr ? restArr[i] : 0);
+      // v38: 静止時に地面より上にある点 (restPen<0) は、実際に地面より
+      // 下へ出た分だけをめり込みとして数える。従来は「静止位置からの
+      // 沈下量」そのものをめり込みとして数えていたため、土台輪郭に
+      // 接地点が少なく全輪郭点へフォールバックするモデル (skyD 等) で、
+      // 地上 3.65m の輪郭点がカット円外にあるだけで沈下が全量相殺され、
+      // 穴を真下に停めても建物が永久に沈まなかった (v38 実測で特定)。
+      // 埋まっている点 (restPen>=0) は従来通り沈下量で数える
+      const pen = (groundYAt(_hp.x, _hp.z) - (_hp.y + lift)) - Math.max(0, restArr ? restArr[i] : 0);
       if (pen > 0 && (uncapped || pen <= GROUND_LAYER) && pen > add) add = pen;
     }
     if (add <= 0.0005) break;
