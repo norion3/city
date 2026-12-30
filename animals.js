@@ -2,13 +2,13 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { hash2 } from './config.js?v=39';
-import { scene } from './engine.js?v=39';
-import { loadGltf, setLoadProgress } from './loader.js?v=39';
-import { regEdible } from './edibles.js?v=39';
-import { groundYAt } from './hole.js?v=39';
-import { avoidPush, cloneSkinned, moverInterval, separationPush, smoothGltfTextures } from './walkers.js?v=39';
-import { clearFallFlags } from './ui.js?v=39';
+import { hash2 } from './config.js?v=41';
+import { scene } from './engine.js?v=41';
+import { loadGltf, setLoadProgress } from './loader.js?v=41';
+import { regEdible } from './edibles.js?v=41';
+import { groundYAt } from './hole.js?v=41';
+import { avoidPush, cloneSkinned, moverInterval, MOVER_SCALE, separationPush, smoothGltfTextures } from './walkers.js?v=41';
+import { clearFallFlags } from './ui.js?v=41';
 
 export const ANIMALS = [
   // v6: 賑わい追加で増員 (合計 19→30体)
@@ -16,20 +16,23 @@ export const ANIMALS = [
   // v16: 増員 (46→66体) + 新種4種 (Gobkit CC0: ディンゴ/リス/ノウサギ/
   // ガチョウ)。種ごとに1回パース+clone 化したため増員してもパース
   // 回数は増えない。数は「余裕を持った」範囲に留める (2026-12-24 方針)
-  { path: 'assets/animals/corgi.glb', h: 0.55, speed: 1.15, size: 0.8, count: 6 },
-  { path: 'assets/animals/chihuahua.glb', h: 0.35, speed: 1.3, size: 0.55, count: 5 },
-  { path: 'assets/animals/fox.glb', h: 0.6, speed: 1.5, size: 0.85, count: 5 },
-  { path: 'assets/animals/duck.glb', h: 0.4, speed: 0.55, size: 0.5, count: 8 },
-  { path: 'assets/animals/pigeon.glb', h: 0.3, speed: 0.7, size: 0.4, count: 12 },
-  { path: 'assets/animals/chick.glb', h: 0.25, speed: 0.6, size: 0.35, count: 9 },
+  // v41: 増員 (66→90体)。人の増員 (+60) と対で、配置は従来の住み分け
+  // (ANIMAL_HOME) のまま種ごとの数を増やすだけ (特別な場所は作らない)。
+  // 負荷は v40 検討で実測済み (歩行160+動物90 で最繁時 +13% 程度)
+  { path: 'assets/animals/corgi.glb', h: 0.55, speed: 1.15, size: 0.8, count: 8 },
+  { path: 'assets/animals/chihuahua.glb', h: 0.35, speed: 1.3, size: 0.55, count: 7 },
+  { path: 'assets/animals/fox.glb', h: 0.6, speed: 1.5, size: 0.85, count: 7 },
+  { path: 'assets/animals/duck.glb', h: 0.4, speed: 0.55, size: 0.5, count: 10 },
+  { path: 'assets/animals/pigeon.glb', h: 0.3, speed: 0.7, size: 0.4, count: 16 },
+  { path: 'assets/animals/chick.glb', h: 0.25, speed: 0.6, size: 0.35, count: 12 },
   // v6: Kenney Cube Pets (CC0、walk/idle アニメ付き)。猫は前回入れられなかった動物
-  { path: 'assets/animals/cat.glb', h: 0.5, speed: 0.95, size: 0.55, count: 6 },
-  { path: 'assets/animals/dog.glb', h: 0.62, speed: 1.1, size: 0.75, count: 5 },
+  { path: 'assets/animals/cat.glb', h: 0.5, speed: 0.95, size: 0.55, count: 8 },
+  { path: 'assets/animals/dog.glb', h: 0.62, speed: 1.1, size: 0.75, count: 7 },
   // v16 新種 (Gobkit、CC0、walk/idle アニメ付き)
-  { path: 'assets/animals/dingo.glb', h: 0.62, speed: 1.6, size: 0.8, count: 2 },
-  { path: 'assets/animals/squirrel.glb', h: 0.28, speed: 2.2, size: 0.3, count: 3 },
-  { path: 'assets/animals/hare.glb', h: 0.45, speed: 2.0, size: 0.5, count: 2 },
-  { path: 'assets/animals/goose.glb', h: 0.55, speed: 0.8, size: 0.55, count: 3 },
+  { path: 'assets/animals/dingo.glb', h: 0.62, speed: 1.6, size: 0.8, count: 3 },
+  { path: 'assets/animals/squirrel.glb', h: 0.28, speed: 2.2, size: 0.3, count: 5 },
+  { path: 'assets/animals/hare.glb', h: 0.45, speed: 2.0, size: 0.5, count: 3 },
+  { path: 'assets/animals/goose.glb', h: 0.55, speed: 0.8, size: 0.55, count: 4 },
 ];
 export const ANIMAL_PHI = 0; // Gobkit 動物の前方オフセット (検証で必要なら調整)
 export const animals = [];
@@ -93,7 +96,7 @@ export async function buildAnimals() {
       o.updateMatrixWorld(true);
       const box = new THREE.Box3().setFromObject(o);
       const mh = Math.max(0.05, box.max.y - box.min.y);
-      const scale = spec.h / mh;
+      const scale = spec.h / mh * MOVER_SCALE; // v41: 見た目 +10% (目標体高も連動)
       o.scale.setScalar(scale);
       o.traverse(m => { if (m.isMesh) m.castShadow = true; });
       scene.add(o);

@@ -1,7 +1,7 @@
 // fall-shared.js — 落下の基盤 (定数表・クラス分類・一時オブジェクト・基本変換・落下ログ)
 // v31: fall.js から責務単位で分割したモジュール。分割に伴う移動と import/export の付け替えのみで、ロジックは変更していない。
 import * as THREE from 'three';
-import { simTime } from './traffic.js?v=39';
+import { simTime } from './traffic.js?v=41';
 
 export const HANG_DUR = { prop: 0.11, mid: 0.22, car: 0.28, house: 0.44, building: 0.55 };
 export const TIP_DUR = { prop: 0.26, mid: 0.36, car: 0.44, house: 0.68, building: 0.95 };
