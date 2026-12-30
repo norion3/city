@@ -2,12 +2,12 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { TILE, hash2 } from './config.js?v=39';
-import { patchGroundMaterial, renderer, scene } from './engine.js?v=39';
-import { M, loadModel, place, setLoadProgress } from './loader.js?v=39';
-import { defEdibles, flushInstanced, placeI } from './edibles.js?v=39';
-import { BLOCKS, DT_CENTER, ROAD_XS, ROAD_ZS, TILE_MAX, TILE_MIN, ZONES, blockOf, isRoadT, prepareRoofVariants, roadDir } from './town-data.js?v=39';
-import { initTraffic } from './traffic.js?v=39';
+import { TILE, hash2 } from './config.js?v=40';
+import { patchGroundMaterial, renderer, scene } from './engine.js?v=40';
+import { M, loadModel, place, setLoadProgress } from './loader.js?v=40';
+import { defEdibles, flushInstanced, placeI } from './edibles.js?v=40';
+import { BLOCKS, DT_CENTER, ROAD_XS, ROAD_ZS, TILE_MAX, TILE_MIN, ZONES, blockOf, isRoadT, prepareRoofVariants, roadDir } from './town-data.js?v=40';
+import { initTraffic } from './traffic.js?v=40';
 
 export async function buildCity() {
   const paths = {
@@ -148,6 +148,8 @@ export async function buildCity() {
     kkSedan: 'assets/cars/kk-car-sedan.glb', kkTaxi: 'assets/cars/kk-car-taxi.glb',
     kkPolice: 'assets/cars/kk-car-police.glb', kkWagon: 'assets/cars/kk-car-stationwagon.glb',
     kkHatch: 'assets/cars/kk-car-hatchback.glb',
+    // v40: 緊急車両 (kit-cidade 車両モデル、CC0)。救急車・消防車を交通へ追加
+    kcAmbulance: 'assets/cars/kc-ambulance.glb', kcFireTruck: 'assets/cars/kc-firetruck.glb',
     kkLight: 'assets/props/kk-streetlight.glb', kkHydrant: 'assets/props/kk-firehydrant.glb',
     kkDumpster: 'assets/props/kk-dumpster.glb', kkBench: 'assets/props/kk-bench.glb',
     kkBush: 'assets/props/kk-bush.glb', kkBoxA: 'assets/props/kk-box-a.glb',
@@ -214,6 +216,24 @@ export async function buildCity() {
   // schoolBus/garbage/iceCream の trafficScale 設定) は、シリーズ
   // 全削除に伴いブロックごと廃止した
 
+  // v40: 交通まわりの車種別設定 (traffic.js が userData を参照する)。
+  // - delivery は従来 traffic.js 内の位置依存 (carModels[6]) で 1.3 に
+  //   していたものを、ここへ移して位置依存を解消した
+  // - kit-cidade の救急車・消防車はキットスケールのため trafficScale
+  //   4.0 で Kenney 車と実寸を揃える (救急車 4.52m / 消防車 6.32m)
+  // - 緊急車両 (パトカー・救急車・消防車) には emergency を立て、
+  //   traffic.js 側で巡航速度を 1.5 倍にする (ユーザー指示)
+  if (M.delivery) M.delivery.userData.trafficScale = 1.3;
+  if (M.police) M.police.userData.emergency = true;
+  if (M.kcAmbulance) { M.kcAmbulance.userData.trafficScale = 4.0; M.kcAmbulance.userData.emergency = true; }
+  if (M.kcFireTruck) { M.kcFireTruck.userData.trafficScale = 4.0; M.kcFireTruck.userData.emergency = true; }
+  // v40: kit-cidade 車両は前方 -Z (Kenney 車は +Z) で、そのままでは
+  // 後ろ向きに走るため、子要素を 180° 回して前方を +Z に揃える
+  // (単一メッシュ・原点接地済みのため回転以外の補正は不要。目視確認済み)
+  for (const k of ['kcAmbulance', 'kcFireTruck']) {
+    if (M[k]) for (const ch of M[k].children) ch.rotation.y = Math.PI;
+  }
+
   // v18: 新規素材 (KayKit/Seahill/haruka) は原点の高さがモデルごとに
   // ずれている (withoutBase 建物は +0.1 浮き、kk 車は -0.061 沈み、
   // Seahill の家/塔は -0.23/-0.24 沈み)。子要素をずらして接地させる
@@ -268,7 +288,12 @@ export async function buildCity() {
   // v33 項目4: 交通は Kenney 車両 7 種のみ (台数は initTraffic 側で
   // 30 台を維持)。AgentOnAir の働く車 (救急車・消防車・スクールバス・
   // アイスクリーム車) はシリーズ全削除に伴い除外した
-  initTraffic([M.sedan, M.taxi, M.suv, M.van, M.hatch, M.police, M.delivery]);
+  // v40: 緊急車両として kit-cidade の救急車・消防車を追加し、パトカーと
+  // 合わせて 15 スロット中 3 スロット (30 台中 各2台・計6台) に抑える。
+  // 通常車は各種 4 台 (従来: sedan/taxi 5 台・他 4 台) で総数 30 台は不変
+  initTraffic([M.sedan, M.taxi, M.suv, M.van, M.hatch, M.delivery,
+    M.sedan, M.taxi, M.suv, M.van, M.hatch, M.delivery,
+    M.police, M.kcAmbulance, M.kcFireTruck]);
 }
 
 /* ----- road + pavement tiles ----- */

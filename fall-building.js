@@ -1,14 +1,14 @@
 // fall-building.js — 建物の落下 (bldFall 軽量物理)
 // v31: fall.js から責務単位で分割したモジュール。分割に伴う移動と import/export の付け替えのみで、ロジックは変更していない。
 import * as THREE from 'three';
-import { holeState } from './hole.js?v=39';
-import { sfxTopple } from './audio.js?v=39';
-import { SINK_MARGIN, _pv, _q2, _tiltQ, edibleTransform } from './fall-shared.js?v=39';
-import { finishSwallow } from './fall.js?v=39';
-import { applyEdiblePose } from './fall-pose.js?v=39';
-import { RIM_IN, _bpV, hullLiftGround, hullMinClear } from './fall-geom.js?v=39';
-import { finishTopple } from './fall-lean.js?v=39';
-import { holeSupports, sinkSoundTry } from './fall-gates.js?v=39';
+import { holeState } from './hole.js?v=40';
+import { sfxTopple } from './audio.js?v=40';
+import { SINK_MARGIN, _pv, _q2, _tiltQ, edibleTransform } from './fall-shared.js?v=40';
+import { finishSwallow } from './fall.js?v=40';
+import { applyEdiblePose } from './fall-pose.js?v=40';
+import { RIM_IN, _bpV, hullLiftGround, hullMinClear } from './fall-geom.js?v=40';
+import { finishTopple } from './fall-lean.js?v=40';
+import { holeSupports, sinkSoundTry } from './fall-gates.js?v=40';
 
 /* ---------- v20: 建物専用落下 (bldFall) — 軽量物理モデル ----------
  * 実機FB (2026-12-24, v19): 全建物を横倒しに統一した決め打ちの

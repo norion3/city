@@ -2,11 +2,11 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { hash2 } from './config.js?v=39';
-import { scene } from './engine.js?v=39';
-import { EDIBLE_DEFS, clearFallFlags, regEdible } from './edibles.js?v=39'; // v27 (B-5): clearFallFlags は edibles.js 定義 (ui.js 経由だと循環 import の評価順が壊れる)
-import { ROAD_XS, ROAD_ZS } from './town-data.js?v=39';
-import { groundYAt } from './hole.js?v=39'; // v33 項目3: 走行車の接地 (hole.js とは元々 simTime で循環)
+import { hash2 } from './config.js?v=40';
+import { scene } from './engine.js?v=40';
+import { EDIBLE_DEFS, clearFallFlags, regEdible } from './edibles.js?v=40'; // v27 (B-5): clearFallFlags は edibles.js 定義 (ui.js 経由だと循環 import の評価順が壊れる)
+import { ROAD_XS, ROAD_ZS } from './town-data.js?v=40';
+import { groundYAt } from './hole.js?v=40'; // v33 項目3: 走行車の接地 (hole.js とは元々 simTime で循環)
 
 export const LANE = 1.2;
 export const STOP_D = 5.4;
@@ -111,10 +111,15 @@ export function initTraffic(carModels) {
     const [from, dir] = edges[ei % edges.length];
     const model = carModels[k % carModels.length];
     const o = model.clone(true);
-    o.scale.setScalar(model.userData.trafficScale || (model === carModels[6] ? 1.3 : 1.45));
+    // v40: 車種別スケールは town-build 側の userData.trafficScale に集約
+    // (旧: carModels[6] = delivery の位置依存で 1.3 にしていた)
+    o.scale.setScalar(model.userData.trafficScale || 1.45);
     o.traverse(n => { if (n.isMesh) { n.castShadow = true; n.receiveShadow = true; } });
     scene.add(o);
-    const car = { obj: o, speed: 0, cruise: 6.4 + (k % 4) * 0.5, seg: null, s: 0, state: 'toStop', dir, endNode: null, dead: false, respawnT: 0, baseScale: o.scale.x };
+    // v40: 緊急車両 (userData.emergency) の巡航速度は通常車の 1.5 倍
+    // (ユーザー指示)。旋回時の制限速度 (3.4) と加減速は全車共通のまま
+    const emergency = !!model.userData.emergency;
+    const car = { obj: o, speed: 0, cruise: (6.4 + (k % 4) * 0.5) * (emergency ? 1.5 : 1), emergency, seg: null, s: 0, state: 'toStop', dir, endNode: null, dead: false, respawnT: 0, baseScale: o.scale.x };
     makeCarSegToStop(car, from, dir);
     car.s = car.seg.len * (0.15 + 0.6 * hash2(k, 7));
     cars.push(car);
@@ -228,6 +233,7 @@ window.__carDebug = () => cars.map(c => ({
   x: +c.obj.position.x.toFixed(1), z: +c.obj.position.z.toFixed(1),
   rotX: +c.obj.rotation.x.toFixed(3), rotZ: +c.obj.rotation.z.toFixed(3), // v27: リセット復帰 (B-2) の機械確認用
   dir: c.dir, state: c.state, speed: +c.speed.toFixed(1),
+  cruise: +c.cruise.toFixed(2), emg: !!c.emergency, // v40: 緊急車両の速度確認用
   dead: c.dead, edible: c.edible ? c.edible.state : null,
 }));
 window.__signalDebug = () => ({ t: +simTime.toFixed(1), NS: signalFor('N'), EW: signalFor('E') });
