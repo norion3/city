@@ -66,6 +66,11 @@
 // 廃止。その場で落ち切れる建物は縁位置でも滑らずに沈んで完落し、
 // 落ち切れない建物だけが完全無反応のまま立つ。未確定で離脱した
 // 建物は、傾きが残ってもよい代わりに離脱後の沈下進行を禁止)。
+// v43 追加: S81 (ブレーキ先行量の覆われ率連動で先行した内部進行が、
+// 確定しなかった落下に残らないことの回帰固定)。
+// v43 追加工事: S82 (可視沈下の解放 = 引き込み傾きの回帰固定。
+// 描画沈下が標準の可視沈下より先に進むこと、確定前の地面めり
+// 込みが 0 であること、完落が従来どおりであること)。
 // 新規 S76〜S79: 完落時間の目標 (真下保持 / 縁寄せ停止) と
 // 沈み始めてからの穴離脱で落ち切ることの回帰固定。
 // 各シナリオは数値計測 + 機械判定。
@@ -1840,7 +1845,13 @@ function findIsolatedCrate() {
     const played = G().__sfxDebug().suck.played - played0;
     // 音は町全体 (D=34 では近傍も同時に落ちる) ではなく megaTorre
     // 自身の発音済みフラグで判定する
-    ok = hd.displayDiameter >= 33.9 && dur !== null && dur >= 2.2 && dur <= 3.5 && sounded;
+    // v43: 下限を 2.2 → 1.8 へ更新。穴サイズ連動係数 k(r) で、この
+    // 個体 (対角 26.4m、D34 で r=0.80 → k≈1.15) の完落は v42 の
+    // 2.23s から 2.03s へ短縮されるのが v43 の仕様 (ユーザー指示:
+    // 穴のサイズで落下時間を調整)。下限 1.8 は仕様値 (約1.9〜2.0s)
+    // の下に余裕を持たせた回帰 bound で、「速すぎて見えない」側の
+    // 歯止めとして残す
+    ok = hd.displayDiameter >= 33.9 && dur !== null && dur >= 1.8 && dur <= 3.5 && sounded;
     detail = `megaTorre (fp ${f ? f.fpL.toFixed(1) + 'x' + f.fpW.toFixed(1) : '?'}m / 高さ ${mega.height.toFixed(0)}m) 径=${hd.displayDiameter.toFixed(1)} 落下所要=${dur !== null ? dur.toFixed(2) + 's' : '未完'} 本体の発音=${sounded} (町全体=${played})`;
   } catch (err) { detail = '例外: ' + err.message; }
   record('S43', '最大の建物 (megaTorre) が最大穴で上限時間内に倒れ切る', ok ? 'PASS' : 'FAIL', detail);
@@ -3352,6 +3363,138 @@ function findIsolatedCrate() {
       detail = `隅原点[${tg.key} 対角=${tg.diag.toFixed(1)}m 重心ずれ=${off.toFixed(2)}m D=${D}] 真下(重心)=${durA !== null ? durA + 's' : '完落せず'} / 縁寄せ=${durB !== null ? durB + 's' : '完落せず'} / 真下(原点)=${durC !== null ? durC + 's' : '完落せず'} (目標: 真下≤3.0s・縁寄せ≤2.0s・原点≤3.0s、stall なし)`;
     } catch (err) { detail = '例外: ' + err.message; }
     record('S80', 'v32 項目5 + v35 項目3: indO (旧隅原点・再センタリング済み) はゲート付近の穴径で3形状とも完落する', ok ? 'PASS' : 'FAIL', detail);
+  }
+}
+
+// ============================================================
+// v43 追加シナリオ (S81): ブレーキ先行量の覆われ率連動の先祖返り
+// 防止 (実機FB 2026-12-31: 移動する穴で最大級ビルが落ち切らない。
+// 対策として内部進行の先行量を覆われ率で広げたが、先行した進行が
+// 「確定しなかった落下」に残ると v15.3 型の隠れ進行になる)。
+// megaTorre (接地点が土台四隅のハードピン型) へ D34 の穴を 5m/s
+// で中心手前 8m まで寄せて反転させ、(a) 先行量が旧上限 0.1m を
+// 超えて実際に効いたこと (b) 確定せず・可視沈下も進まず、穴が
+// 離れた後は位置と姿勢が完全に復元されること (c) その後の再落下
+// が通常時間で完落すること (隠れ進行の持ち越しがないこと) を見る
+{
+  {
+    let ok = false, detail = '';
+    try {
+      reset();
+      const tg = findEdible(e => e.key === 'megaTorre' && e.x === 160 && e.z === 0, 'S81 megaTorre');
+      const D = 34, DT = 1 / 30;
+      const halfDiag = 0.5 * Math.hypot(tg.fpL, tg.fpW);
+      const startX = tg.x - (D / 2 + halfDiag + 5 + 2);
+      const turnX = tg.x - 8;
+      const tTurn = (turnX - startX) / 5;
+      G().__setHoleDiameter(D);
+      let t = 0, maxLead = 0, maxVis = 0, committed = false;
+      const fallNear = () => {
+        const list = (G().__fallProbe() || []).filter(s => s.key === tg.key);
+        let best = null, bd = 1e18;
+        for (const s of list) { const d = (s.x - tg.x) ** 2 + (s.z - tg.z) ** 2; if (d < bd) { bd = d; best = s; } }
+        return best;
+      };
+      while (t < tTurn * 2 + 1 + 2) {
+        const tt = t;
+        const x = tt <= tTurn ? startX + 5 * tt : (tt <= tTurn * 2 + 1 ? turnX - 5 * (tt - tTurn) : 150);
+        G().__setHolePos(x, tt <= tTurn * 2 + 1 ? tg.z : 150);
+        G().__stepSim(DT); t += DT;
+        const fi = fallNear();
+        if (fi) {
+          if (fi.physSink - fi.physVisSink > maxLead) maxLead = fi.physSink - fi.physVisSink;
+          if (fi.physVisSink > maxVis) maxVis = fi.physVisSink;
+          if (fi.sinkCommit) committed = true;
+        }
+      }
+      const st = stateNear(tg.key, tg.x, tg.z);
+      const drift = st ? Math.hypot(st.x - tg.x, st.z - tg.z) : 99;
+      const tilt = st ? st.tilt : 99;
+      // (c) 再落下: 真下に保持して完落時間を測る
+      let reDur = null;
+      {
+        G().__setHoleDiameter(D);
+        G().__setHolePos(tg.x, tg.z);
+        let t2 = 0;
+        while (t2 < 6) {
+          G().__stepSim(DT); t2 += DT;
+          const s2 = stateNear(tg.key, tg.x, tg.z);
+          if (s2 && s2.state === 'gone') { reDur = +t2.toFixed(2); break; }
+        }
+      }
+      const okLead = maxLead > 0.3;
+      const okNoFall = !committed && maxVis <= 0.05;
+      const okRestore = !!st && st.state === 'idle' && drift <= 0.05 && tilt <= 0.001;
+      const okRe = reDur !== null && reDur <= 3.0;
+      ok = okLead && okNoFall && okRestore && okRe;
+      detail = `先行量最大=${maxLead.toFixed(2)}m (旧上限 0.1m 超えが条件) / 確定=${committed}・可視沈下最大=${maxVis.toFixed(2)}m / 復元: 状態=${st ? st.state : '?'} 位置ずれ=${drift.toFixed(2)}m 傾き=${tilt.toFixed(4)}rad / 再落下=${reDur !== null ? reDur + 's' : '完落せず'} (目標 ≤3.0s)`;
+    } catch (err) { detail = '例外: ' + err.message; }
+    record('S81', 'v43: 先行した内部進行は確定しなかった落下に残らず、位置・姿勢が完全復元される (v15.3 型の隠れ進行の再発防止)', ok ? 'PASS' : 'FAIL', detail);
+  }
+}
+
+// ============================================================
+// v43 追加工事シナリオ (S82): 可視沈下の解放 (引き込み傾き) の
+// 回帰固定。地表接地点を持つ建物は、全接地点がカット円に入る
+// まで描画沈下が 0 に張り付き、穴を動かすと沈み始めが数秒遅れ
+// た (実機FB 2026-12-31)。解放後は、覆われが進んだ段階から
+// 描画ベースの沈下 (physDrawSink) が標準の可視沈下
+// (physVisSink) より先に進み始めること、その間も確定前の
+// 地面めり込みが 0 であること、確定・完落が従来どおりである
+// ことを、megaTorre (四隅4点のハードピン型) の D34・2m/s
+// 中心通過で固定する
+{
+  {
+    let ok = false, detail = '';
+    try {
+      reset();
+      const tg = findEdible(e => e.key === 'megaTorre' && e.x === 160 && e.z === 0, 'S82 megaTorre');
+      const D = 34, DT = 1 / 30;
+      const halfDiag = 0.5 * Math.hypot(tg.fpL, tg.fpW);
+      const startX = tg.x - (D / 2 + halfDiag + 2 + 2);
+      G().__setHoleDiameter(D);
+      const fallNear = () => {
+        const list = (G().__fallProbe() || []).filter(s => s.key === tg.key);
+        let best = null, bd = 1e18;
+        for (const s of list) { const d = (s.x - tg.x) ** 2 + (s.z - tg.z) ** 2; if (d < bd) { bd = d; best = s; } }
+        return bd <= 9 ? best : null;
+      };
+      const penNear = () => {
+        const list = (G().__groundPen() || []).filter(p => p.key === tg.key);
+        let best = null, bd = 1e18;
+        for (const p of list) { const d = (p.x - tg.x) ** 2 + (p.z - tg.z) ** 2; if (d < bd) { bd = d; best = p; } }
+        return bd <= 9 ? best : null;
+      };
+      let t = 0, tStart = null, tDraw = null, tVis = null, tGone = null, maxPenPre = 0, maxRel = 0, committed = false;
+      const tCentre = (tg.x - startX) / 2; // 穴が中心へ着く時刻 (接近 17.6s + 完落)
+      while (t < 30) {
+        const x = Math.min(tg.x, startX + 2 * t);
+        G().__setHolePos(x, tg.z);
+        G().__stepSim(DT); t += DT;
+        const fi = fallNear();
+        const st = stateNear(tg.key, tg.x, tg.z);
+        if (st && st.state !== 'idle' && tStart === null) tStart = t;
+        if (st && st.state === 'gone') { tGone = t; break; }
+        if (fi) {
+          if (tDraw === null && fi.physDrawSink > 0.3) tDraw = t;
+          if (tVis === null && fi.physVisSink > 0.02) tVis = t;
+          if (fi.sinkCommit) committed = true;
+          if ((fi.physRelAng || 0) > maxRel) maxRel = fi.physRelAng;
+          if (!fi.sinkCommit) {
+            const pn = penNear();
+            if (pn && pn.penGround > maxPenPre) maxPenPre = pn.penGround;
+          }
+        }
+      }
+      const relDraw = tDraw !== null && tStart !== null ? +(tDraw - tStart).toFixed(2) : null;
+      const relVis = tVis !== null && tStart !== null ? +(tVis - tStart).toFixed(2) : null;
+      const okDraw = tDraw !== null && (tVis === null || tDraw < tVis);
+      const okPen = maxPenPre <= 0.01;
+      const okFall = committed && tGone !== null && (tGone - tCentre) <= 4.0;
+      ok = okDraw && okPen && okFall;
+      detail = `描画沈下>0.3m=${relDraw !== null ? relDraw + 's' : '進まず'} / 標準可視沈下>0.02m=${relVis !== null ? relVis + 's' : 'なし'} (描画が先行することが条件) / 解放傾き最大=${maxRel.toFixed(3)}rad / 確定前めり込み最大=${maxPenPre.toFixed(3)}m (目標 ≤0.01m) / 確定=${committed}・中心到着後の完落=${tGone !== null ? +(tGone - tCentre).toFixed(2) + 's' : '完落せず'} (目標 ≤4.0s)`;
+    } catch (err) { detail = '例外: ' + err.message; }
+    record('S82', 'v43 追加工事: 地表接地点を持つ建物は覆われが進んだ段階から描画沈下が先行して進み、確定前の地面めり込みは 0 のまま完落する', ok ? 'PASS' : 'FAIL', detail);
   }
 }
 

@@ -2,10 +2,10 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { scene } from './engine.js?v=42';
-import { M } from './loader.js?v=42';
-import { groundYAt } from './hole.js?v=42'; // v33 項目3: 配置時の地面上面 (循環 import だが呼び出しは配置時=評価完了後)
-import { pickRoofSlot, roofMatsByMaterial } from './town-data.js?v=42';
+import { scene } from './engine.js?v=43';
+import { M } from './loader.js?v=43';
+import { groundYAt } from './hole.js?v=43'; // v33 項目3: 配置時の地面上面 (循環 import だが呼び出しは配置時=評価完了後)
+import { pickRoofSlot, roofMatsByMaterial } from './town-data.js?v=43';
 
 export const EDIBLE_DEFS = new Map(); // modelKey -> { size, kind, indiv? }
 export function defEdibles(M) {
@@ -166,6 +166,7 @@ export function clearFallFlags(e) {
   e.phaseT = 0; e.unsupT = 0; e.rebasedAway = false; e.supPrev = true; e.restLift = 0;
   e.committed = false; e.held = false; e.holdT = 0;
   e.bldFall = false; e.bldPhase = null; e.bldSink = 0; e.bldSinkT = 0; e.bldT = 0; e.bldAngle = 0; // v19
+  e.bldK = 1; // v43: 穴サイズ連動の速度係数も初期値へ戻す (fallTotalOf の音長補正が前回の落下の係数を引かないため)
   e.carTip = false; e.carTipPhase = null; e.vertStallT = 0; // v24: 車の縦倒し経路と drop 停滞決着
   e.poleVert = false; // v26: ポール類のまっすぐ沈下
   e.physAng = 0; e.physOmega = 0; e.physSink = 0; e.physSinkVel = 0; e.physVisSink = 0; e.physBrake = false; // v20: 物理状態 / v30: ブレーキラッチも戻す

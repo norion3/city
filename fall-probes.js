@@ -1,17 +1,17 @@
 // fall-probes.js — 検証フック (window.__*) — ハーネス・監査用。本番の挙動には関与しない
 // v31: fall.js から責務単位で分割したモジュール。分割に伴う移動と import/export の付け替えのみで、ロジックは変更していない。
 import * as THREE from 'three';
-import { scene } from './engine.js?v=42';
-import { M } from './loader.js?v=42';
-import { EDIBLE_DEFS, edibles } from './edibles.js?v=42';
-import { cars } from './traffic.js?v=42';
-import { walkers } from './walkers.js?v=42';
-import { animals } from './animals.js?v=42';
-import { groundYAt, holeGroundY, holeState, pitDepthFor } from './hole.js?v=42';
-import { FALL_PROFILE, _IDENT_Q, _probeQ, _qInv, edibleTransform } from './fall-shared.js?v=42';
-import { _cwV, clampPitWall } from './fall-pose.js?v=42';
-import { CUT_R, GROUND_LAYER, RIM_IN, RIM_LIFT, RIM_OUT, _bpV, _hp, _obbDepth, _staticOBB, anyTransparentOf, collectHullPts, computeBasePts, groundPtsOf, measureFall, measureFootprint, minOpacityOf } from './fall-geom.js?v=42';
-import { holeSupports, judgePos } from './fall-gates.js?v=42';
+import { scene } from './engine.js?v=43';
+import { M } from './loader.js?v=43';
+import { EDIBLE_DEFS, edibles } from './edibles.js?v=43';
+import { cars } from './traffic.js?v=43';
+import { walkers } from './walkers.js?v=43';
+import { animals } from './animals.js?v=43';
+import { groundYAt, holeGroundY, holeState, pitDepthFor } from './hole.js?v=43';
+import { FALL_PROFILE, _IDENT_Q, _probeQ, _qInv, edibleTransform } from './fall-shared.js?v=43';
+import { _cwV, clampPitWall } from './fall-pose.js?v=43';
+import { CUT_R, GROUND_LAYER, RIM_IN, RIM_LIFT, RIM_OUT, _bpV, _hp, _obbDepth, _staticOBB, anyTransparentOf, collectHullPts, computeBasePts, groundPtsOf, measureFall, measureFootprint, minOpacityOf } from './fall-geom.js?v=43';
+import { holeSupports, judgePos } from './fall-gates.js?v=43';
 
 window.__clampDebug = () => ({ ..._clampDbg });
 // 項目4 切り分け用: ハル点を高さで切り、帯ごとの水平方向の広がりを返す
@@ -142,6 +142,8 @@ window.__fallProbe = () => edibles
     poleVert: !!e.poleVert, // v26: ポール類のまっすぐ沈下の確認用
     // v29: 建物物理 (bldFall) の内部進行と可視沈下・スライドの実測用
     physSink: +(e.physSink || 0).toFixed(2), physVisSink: +(e.physVisSink || 0).toFixed(2),
+    physRelAng: +(e.physRelAng || 0).toFixed(3), physDrawSink: +(e.physDrawSink || 0).toFixed(2), // v43 追加工事: 解放傾きと描画ベース沈下
+    relDbg: e.relDbg ?? null, relDbgVals: e.relDbgVals || null, // v43 追加工事: 解放ゲートの不発理由 (切り分け用)
     physGuardHits: e.physGuardHits || 0, // v33 項目1: 姿勢Y単調ガードの発動回数
     dbgSlideX: +(e.physSlideX || 0).toFixed(2), dbgSlideZ: +(e.physSlideZ || 0).toFixed(2), dbgCov: +(e.physCov || 0).toFixed(2),
     physAng: +(e.physAng || 0).toFixed(3),
