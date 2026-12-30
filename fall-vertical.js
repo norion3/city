@@ -1,13 +1,13 @@
 // fall-vertical.js — 帯1の縦落ち (vertical) とポールのまっすぐ沈下 (poleVert)
 // v31: fall.js から責務単位で分割したモジュール。分割に伴う移動と import/export の付け替えのみで、ロジックは変更していない。
 import * as THREE from 'three';
-import { holeState } from './hole.js?v=40';
-import { FALL_PROFILE, REST_LIFT_RATE, _pv, _q2, _tiltQ, edibleTransform, fallClassOf, fallSplitOf, fallTotalOf, logSwallow } from './fall-shared.js?v=40';
-import { exitVertDrop, finishSwallow, settleCancel, startSwallow } from './fall.js?v=40';
-import { applyEdiblePose } from './fall-pose.js?v=40';
-import { RIM_IN, hullLiftGround } from './fall-geom.js?v=40';
-import { commitCovered, holeSupports, judgePos, sinkSoundTry, smallPropCovered } from './fall-gates.js?v=40';
-import { applyRestLift } from './fall-lean.js?v=40';
+import { holeState } from './hole.js?v=42';
+import { FALL_PROFILE, REST_LIFT_RATE, _pv, _q2, _tiltQ, edibleTransform, fallClassOf, fallSplitOf, fallTotalOf, logSwallow } from './fall-shared.js?v=42';
+import { exitVertDrop, finishSwallow, settleCancel, startSwallow } from './fall.js?v=42';
+import { applyEdiblePose } from './fall-pose.js?v=42';
+import { RIM_IN, hullLiftGround } from './fall-geom.js?v=42';
+import { commitCovered, holeSupports, judgePos, sinkSoundTry, smallPropCovered } from './fall-gates.js?v=42';
+import { applyRestLift } from './fall-lean.js?v=42';
 
 export function startPoleVert(e) {
   startSwallow(e, false, true); // 縦落ちパスの初期化

@@ -2,12 +2,12 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { TILE, hash2 } from './config.js?v=40';
-import { patchGroundMaterial, renderer, scene } from './engine.js?v=40';
-import { M, loadModel, place, setLoadProgress } from './loader.js?v=40';
-import { defEdibles, flushInstanced, placeI } from './edibles.js?v=40';
-import { BLOCKS, DT_CENTER, ROAD_XS, ROAD_ZS, TILE_MAX, TILE_MIN, ZONES, blockOf, isRoadT, prepareRoofVariants, roadDir } from './town-data.js?v=40';
-import { initTraffic } from './traffic.js?v=40';
+import { TILE, hash2 } from './config.js?v=42';
+import { patchGroundMaterial, renderer, scene } from './engine.js?v=42';
+import { M, loadModel, place, setLoadProgress } from './loader.js?v=42';
+import { defEdibles, flushInstanced, placeI } from './edibles.js?v=42';
+import { BLOCKS, DT_CENTER, ROAD_XS, ROAD_ZS, TILE_MAX, TILE_MIN, ZONES, blockOf, isRoadT, prepareRoofVariants, roadDir } from './town-data.js?v=42';
+import { initTraffic } from './traffic.js?v=42';
 
 export async function buildCity() {
   const paths = {
