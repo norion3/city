@@ -2,10 +2,10 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { scene } from './engine.js?v=38';
-import { M } from './loader.js?v=38';
-import { groundYAt } from './hole.js?v=38'; // v33 項目3: 配置時の地面上面 (循環 import だが呼び出しは配置時=評価完了後)
-import { pickRoofSlot, roofMatsByMaterial } from './town-data.js?v=38';
+import { scene } from './engine.js?v=39';
+import { M } from './loader.js?v=39';
+import { groundYAt } from './hole.js?v=39'; // v33 項目3: 配置時の地面上面 (循環 import だが呼び出しは配置時=評価完了後)
+import { pickRoofSlot, roofMatsByMaterial } from './town-data.js?v=39';
 
 export const EDIBLE_DEFS = new Map(); // modelKey -> { size, kind, indiv? }
 export function defEdibles(M) {
@@ -137,6 +137,16 @@ export function defEdibles(M) {
 export const edibles = [];
 export function regEdible(modelKey, size, kind, extra) {
   const e = Object.assign({ key: modelKey, size, kind, len: size, height: 1, state: 'idle', t: 0, dur: 0.6 }, extra);
+  // v39 (性能監査 項目7): 配置位置・姿勢の恒久記録。落下開始時の
+  // fromPos や倒壊時の standPos は「直近の落下開始位置」でしかなく、
+  // 落下中断→静止 (freezeAsRest) を経るとずれた位置で上書きされる
+  // ため、リセットの復帰先には使えない。復帰先の正はこの home とし、
+  // resetTown の obj/inst 全分岐がここへ戻す (監査で実測: 建物
+  // 780 棟中 5 棟が 6.7〜11.7m ずれたまま戻らなかった)
+  if (e.pos) {
+    e.homePos = e.pos.clone();
+    e.homeQuat = e.baseQuat ? e.baseQuat.clone() : null;
+  }
   edibles.push(e);
   return e;
 }
