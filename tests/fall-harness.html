@@ -1008,9 +1008,12 @@ let s7target = null;
     // フェンス・前面樹木ごと撤去して −63 件 (内訳: 家 −17 /
     // driveway −17 / fence −25 / treeS −3 / sapling −1)。他の区画の
     // 構成は不変。その他の判定 (すり抜け各値・敷石/マット落下) は不変
-    ok = audit.totalEdibles === 5058 && rt.gone && rm.gone
+    // v39 項目3: 総数の期待値を 5058 → 5064 へ更新。歩行以外の
+    // アクション (待機クリップ) を持つ「立ち止まる人」6 体を
+    // マーケット広場と公園に配置して +6 件。その他の判定は不変
+    ok = audit.totalEdibles === 5064 && rt.gone && rm.gone
       && wMax <= 3.1 && aMax <= 0.5 && aaMax <= 0.45 && ccN <= 2800 && ccMax <= 1.7;
-    detail = `総数=${audit.totalEdibles} (v15.1: 3165 → v16: 5216 → v18: 5186 → v33: 5121 → v35: 5058。v33 は AgentOnAir 全削除 −75・街角一本化 +5・shopPool 再抽選 +5。v35 は kcCasaMadeira 全17区画の撤去 −63) 敷石落下=${rt.gone} マット落下=${rm.gone} / 歩行者vs静止 最大=${wMax.toFixed(2)}m (残量はkc建物の重なり内部のみ) 動物vs静止 最大=${aMax.toFixed(2)}m 動物同士 最大=${aaMax.toFixed(2)}m 車同士=${ccN}件 最大=${ccMax.toFixed(2)}m ※車同士は全シナリオ後の交通が荒れた状態での値 (初期状態では 630件/900サンプル。修正前の初期状態は 5,042件/1,200サンプル・最大1.66m)`;
+    detail = `総数=${audit.totalEdibles} (v15.1: 3165 → v16: 5216 → v18: 5186 → v33: 5121 → v35: 5058 → v39: 5064。v33 は AgentOnAir 全削除 −75・街角一本化 +5・shopPool 再抽選 +5。v35 は kcCasaMadeira 全17区画の撤去 −63。v39 は立ち止まる人 +6) 敷石落下=${rt.gone} マット落下=${rm.gone} / 歩行者vs静止 最大=${wMax.toFixed(2)}m (残量はkc建物の重なり内部のみ) 動物vs静止 最大=${aMax.toFixed(2)}m 動物同士 最大=${aaMax.toFixed(2)}m 車同士=${ccN}件 最大=${ccMax.toFixed(2)}m ※車同士は全シナリオ後の交通が荒れた状態での値 (初期状態では 630件/900サンプル。修正前の初期状態は 5,042件/1,200サンプル・最大1.66m)`;
   } catch (err) { detail = '例外: ' + err.message; }
   record('S27', '移動体のすり抜け解消 (斥力+分離+車間保持) と細かな部品の可食化', ok ? 'PASS' : 'FAIL', detail);
 }

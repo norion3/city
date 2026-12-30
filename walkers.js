@@ -2,14 +2,15 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { TILE } from './config.js?v=38';
-import { renderer, scene } from './engine.js?v=38';
-import { loadGltf, setLoadProgress } from './loader.js?v=38';
-import { edibles, regEdible } from './edibles.js?v=38';
-import { BLOCKS } from './town-data.js?v=38';
-import { animals } from './animals.js?v=38';
-import { _obbDepth, _staticOBB } from './fall.js?v=38';
-import { clearFallFlags } from './ui.js?v=38';
+import { TILE } from './config.js?v=39';
+import { renderer, scene } from './engine.js?v=39';
+import { loadGltf, setLoadProgress } from './loader.js?v=39';
+import { edibles, regEdible } from './edibles.js?v=39';
+import { holeState } from './hole.js?v=39'; // v39 項目2: 間引きの距離判定 (循環 import だが使用は実行時のみ)
+import { BLOCKS } from './town-data.js?v=39';
+import { animals } from './animals.js?v=39';
+import { _obbDepth, _staticOBB } from './fall.js?v=39';
+import { clearFallFlags } from './ui.js?v=39';
 
 export const PEOPLE = [
   { path: 'assets/people/man-blue.glb', clip: 'andar', phi: 0, scale: 0.96 },
@@ -34,6 +35,22 @@ export const PEOPLE = [
   { path: 'assets/people/kq-marshal.glb', clip: 'andar', phi: 0, scale: 1.0 },
 ];
 export const walkers = [];
+/* ---------- v39 (性能監査 項目1): 回避・ミキサーの距離帯間引き ----------
+ * 監査で歩行者・動物の回避計算 (avoidPush) が JS self-time の約4割で
+ * 単一最大だった。全個体が画面内・穴の近くか無関係に毎ステップ計算
+ * していたため、穴 (≒カメラ) から遠い個体は計算間隔を空ける。移動
+ * そのもの (経路の進行・描画位置・向き) は毎ステップ続けるので、
+ * 遠方の個体が止まって見えることはない。再計算のときは溜めた経過
+ * 時間ぶんの dt で減衰・再生するため、追従速度も再生速度も変わら
+ * ない。穴の縁＋15m 以内は落下開始直前の可能性があるため常に対象外
+ * (毎ステップ) とし、落下中の個体も呼び出し側で対象外にする */
+export function moverInterval(x, z) {
+  const hd = Math.hypot(x - holeState.pos.x, z - holeState.pos.z);
+  if (hd <= holeState.displayD / 2 + 15) return 1;
+  if (hd <= 75) return 2;
+  return 4;
+}
+let moverStep = 0;
 export function blockRing(bc, br) {
   const [tx0, tx1] = BLOCKS[bc], [tz0, tz1] = BLOCKS[br];
   const x0 = Math.max(tx0 * TILE - 4.7, -173), x1 = Math.min(tx1 * TILE + 4.7, 173);
@@ -234,9 +251,36 @@ export async function buildWalkers() {
       height: Math.max(0.1, wbox.max.y - wbox.min.y),
     });
   }
+  // v39 項目3: 立ち止まる人。歩行者と同じ種・同じパース結果を使い、
+  // 歩行でなく parado (立ち止まり。kid は Idle) を再生する個体を
+  // 広場・公園の自然な場所へ置く
+  for (const [pi, x, z, angle] of STAND_SPOTS) {
+    const spec = PEOPLE[pi];
+    const gltf = parsedPeople.get(spec.path);
+    const o = cloneSkinned(gltf.scene);
+    o.scale.setScalar(spec.scale);
+    o.traverse(n => { if (n.isMesh) { n.castShadow = true; } });
+    o.position.set(x, 0, z);
+    o.rotation.y = angle;
+    scene.add(o);
+    const mixer = new THREE.AnimationMixer(o);
+    const idleClip = gltf.animations.find(a => a.name === 'parado' || a.name === 'Idle') || gltf.animations[0];
+    const action = mixer.clipAction(idleClip);
+    action.play();
+    mixer.update(Math.random() * 2); // 位相をずらし、全員が同じ動きに見えないようにする
+    const w = { obj: o, mixer, action, spec, angle, dead: false, swallowing: false, respawnT: 0, baseScale: spec.scale, stander: true, sx: x, sz: z, animDebt: 0 };
+    standers.push(w);
+    o.updateMatrixWorld(true);
+    const sbox = new THREE.Box3().setFromObject(o);
+    w.edible = regEdible('walker', 0.7, 'prop', {
+      type: 'walker', walker: w, pos: o.position,
+      height: Math.max(0.1, sbox.max.y - sbox.min.y),
+    });
+  }
 }
 // 吸われた歩行者の補充: 同じ歩道ループのランダム位置に再登場させる
 export function respawnWalker(w) {
+  if (w.stander) { respawnStander(w); return; } // v39 項目3: 立ち止まる人は定位置へ戻す
   let dist = Math.random() * w.total, si = 0;
   while (dist > w.segs[si].len) { dist -= w.segs[si].len; si++; }
   w.si = si; w.s = dist;
@@ -244,9 +288,60 @@ export function respawnWalker(w) {
   w.obj.quaternion.identity();
   w.obj.scale.setScalar(w.baseScale);
   w.dead = false; w.swallowing = false;
+  // v39 (性能監査 項目6): 回避オフセットと間引きの溜め分も戻す
+  // (従来は戻しておらず、補充直後に最大で従前のオフセット分だけ
+  // ずれて表示され、約0.3秒で減衰して消えていた)
+  w.avoidX = 0; w.avoidZ = 0; w.avoidDebt = 0;
   if (w.action) w.action.paused = false; // 落下中に止めた歩行アニメを再開
   // v4.2: 補充時に edible の state を idle へ戻す（監査 H1、車と同じバグ）
   if (w.edible) { w.edible.state = 'idle'; w.edible.t = 0; clearFallFlags(w.edible); } // v16 (F-中8)
+}
+/* ---------- v39 項目3: 立ち止まる人 ----------
+ * 現行の歩行者モデル (Kayque 系) は歩行 (andar) 以外のクリップを
+ * 全種が持ち、特に parado (立ち止まり) は全モデル共通。在庫の範囲
+ * で、歩行者の一部を「その場に立って parado を再生する人」として
+ * 広場・公園に置く。歩行が主体のまま一部だけ (100 体中 6 体相当を
+ * 追加)。落下・補充・リセットの扱いは歩行者と同一 (type 'walker'
+ * のため fall 側の分岐はそのまま効く)。補充先だけ定位置になる */
+export const standers = [];
+export const STAND_SPOTS = [
+  // [PEOPLE の添字, x, z, 向き (rad)]
+  // 配置は全点で静止物へのめり込み (avoidPush) が 0 であることを
+  // 実測で確認した位置 (公園中央のバンドスタンドや遊具タワーの
+  // フットプリント内は避けた)
+  [7, 94, 2, -0.8],      // マーケット広場 (スタート東の広場)
+  [8, 100, 5, 2.2],      // マーケット広場 (北東)
+  [0, -104, 3, 0.9],     // 公園1 (西側)
+  [10, -89, 1, -1.8],    // 公園1 (東側)
+  [13, -90, -6, 2.6],    // 公園1 (池の近く)
+  [6, -25, 64, 0.4],     // 公園2 (東側、子供)
+];
+export function respawnStander(w) {
+  w.obj.visible = true;
+  w.obj.position.set(w.sx, 0, w.sz);
+  w.obj.rotation.set(0, w.angle, 0);
+  w.obj.scale.setScalar(w.baseScale);
+  w.dead = false; w.swallowing = false; w.animDebt = 0;
+  if (w.action) w.action.paused = false;
+  if (w.edible) { w.edible.state = 'idle'; w.edible.t = 0; clearFallFlags(w.edible); }
+}
+let standerStep = 0;
+export function updateStanders(dt) {
+  standerStep++;
+  for (let i = 0; i < standers.length; i++) {
+    const w = standers[i];
+    if (w.dead) { // 補充待ち (歩行者と同じ 5 秒)
+      if (w.respawnT > 0) { w.respawnT -= dt; if (w.respawnT <= 0) respawnStander(w); }
+      continue;
+    }
+    if (w.swallowing) { w.mixer.update(dt); continue; } // 姿勢は吸い込み側が制御
+    w.obj.position.set(w.sx, 0, w.sz);
+    w.obj.rotation.y = w.angle;
+    // v39 項目2: ミキサー更新は歩行者・動物と同じ距離帯で間引く
+    w.animDebt += dt;
+    const iv = moverInterval(w.sx, w.sz);
+    if (iv === 1 || ((standerStep + i) % iv) === 0) { w.mixer.update(w.animDebt); w.animDebt = 0; }
+  }
 }
 /* ---------- v15.1 (項目4): 移動体の軽量回避 ----------
  * 監査 (修正前 120 秒サンプリング) で、歩行者・動物・車が静止物の
@@ -377,7 +472,9 @@ export function separationPush(self, x, z, r) {
 }
 export function updateWalkers(dt) {
   rebuildMoverGrid(); // 移動体分離用 (動物の更新より先に 1 回だけ)
-  for (const w of walkers) {
+  moverStep++;
+  for (let wi = 0; wi < walkers.length; wi++) {
+    const w = walkers[wi];
     if (w.dead) { // 補充待ち
       if (w.respawnT > 0) { w.respawnT -= dt; if (w.respawnT <= 0) respawnWalker(w); }
       continue;
@@ -393,16 +490,28 @@ export function updateWalkers(dt) {
     // v15.1 (項目4): 経路そのものは変えず、描画位置へ回避オフセットを
     // 重ねる (静止物の押し戻し + 人同士の分離)。経路の状態は w.s/w.si
     // 側にあるため、オフセットが経路追従へ混入することはない
-    const push = avoidPush(x, z, 0.34);
-    const sep = separationPush(w, x, z, 0.34);
-    // 大きな押し出し (建物を横切る経路) では減衰を速くし、オフセット
-    // が対角に切り替わる際の「建物の中を斜めに突っ切る」時間を
-    // 短くする。小さな分離の微調整は従来の滑らかさのまま
-    const pushMag = Math.hypot(push.x, push.z);
-    const rate = 8 + Math.min(24, pushMag * 6);
-    w.avoidX = THREE.MathUtils.damp(w.avoidX || 0, push.x + sep.x, rate, dt);
-    w.avoidZ = THREE.MathUtils.damp(w.avoidZ || 0, push.z + sep.z, rate, dt);
-    w.obj.position.set(x + w.avoidX, 0, z + w.avoidZ);
+    // v39 (性能監査 項目1): 回避+分離とミキサー更新は距離帯で間引く
+    // (moverInterval)。移動 (w.s の進行) と描画位置・向きの更新は
+    // 毎ステップ行うため歩行自体は止まらない。オフセットは前回値を
+    // 保持し、再計算時は溜めた経過時間 (avoidDebt) ぶんの dt で減衰
+    // させるので追従の速さは変わらない。ミキサーも同じ溜め分で
+    // 進めるため再生速度は不変 (遠方では時間解像度だけが落ちる)
+    w.avoidDebt = (w.avoidDebt || 0) + dt;
+    const iv = moverInterval(x, z);
+    if (iv === 1 || ((moverStep + wi) % iv) === 0) {
+      const push = avoidPush(x, z, 0.34);
+      const sep = separationPush(w, x, z, 0.34);
+      // 大きな押し出し (建物を横切る経路) では減衰を速くし、オフセット
+      // が対角に切り替わる際の「建物の中を斜めに突っ切る」時間を
+      // 短くする。小さな分離の微調整は従来の滑らかさのまま
+      const pushMag = Math.hypot(push.x, push.z);
+      const rate = 8 + Math.min(24, pushMag * 6);
+      w.avoidX = THREE.MathUtils.damp(w.avoidX || 0, push.x + sep.x, rate, w.avoidDebt);
+      w.avoidZ = THREE.MathUtils.damp(w.avoidZ || 0, push.z + sep.z, rate, w.avoidDebt);
+      w.mixer.update(w.avoidDebt);
+      w.avoidDebt = 0;
+    }
+    w.obj.position.set(x + (w.avoidX || 0), 0, z + (w.avoidZ || 0));
     const target = Math.atan2(dx, dz) - w.spec.phi;
     let diff = target - w.angle;
     while (diff > Math.PI) diff -= Math.PI * 2;
@@ -410,12 +519,17 @@ export function updateWalkers(dt) {
     w.angle += diff * Math.min(1, dt * 8);
     w.obj.rotation.y = w.angle;
     w.action.timeScale = w.speed / 1.35;
-    w.mixer.update(dt);
   }
+  updateStanders(dt); // v39 項目3: 立ち止まる人
 }
 window.__walkerDebug = () => walkers.map(w => ({
   x: +w.obj.position.x.toFixed(1), z: +w.obj.position.z.toFixed(1), rotY: +w.obj.rotation.y.toFixed(2),
   avx: +(w.avoidX || 0).toFixed(2), avz: +(w.avoidZ || 0).toFixed(2),
+}));
+// v39 項目3: 立ち止まる人の検証用
+window.__standerDebug = () => standers.map(w => ({
+  x: +w.obj.position.x.toFixed(1), z: +w.obj.position.z.toFixed(1), rotY: +w.obj.rotation.y.toFixed(2),
+  clip: w.action && w.action.getClip ? w.action.getClip().name : '?', dead: w.dead, swallowing: w.swallowing,
 }));
 // 項目4 デバッグ: 指定座標での回避押し戻し量
 window.__avoidAt = (x, z) => { const p = avoidPush(x, z, 0.34); return { x: +p.x.toFixed(2), z: +p.z.toFixed(2) }; };

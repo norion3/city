@@ -2,13 +2,13 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { hash2 } from './config.js?v=38';
-import { scene } from './engine.js?v=38';
-import { loadGltf, setLoadProgress } from './loader.js?v=38';
-import { regEdible } from './edibles.js?v=38';
-import { groundYAt } from './hole.js?v=38';
-import { avoidPush, cloneSkinned, separationPush, smoothGltfTextures } from './walkers.js?v=38';
-import { clearFallFlags } from './ui.js?v=38';
+import { hash2 } from './config.js?v=39';
+import { scene } from './engine.js?v=39';
+import { loadGltf, setLoadProgress } from './loader.js?v=39';
+import { regEdible } from './edibles.js?v=39';
+import { groundYAt } from './hole.js?v=39';
+import { avoidPush, cloneSkinned, moverInterval, separationPush, smoothGltfTextures } from './walkers.js?v=39';
+import { clearFallFlags } from './ui.js?v=39';
 
 export const ANIMALS = [
   // v6: 賑わい追加で増員 (合計 19→30体)
@@ -141,22 +141,36 @@ export function respawnAnimal(a) {
   a.obj.visible = true;
   a.obj.quaternion.identity();
   a.obj.scale.setScalar(a.baseScale);
-  a.dead = false; a.swallowing = false; a.pauseT = 0; a.mode = 'walk';
+  a.dead = false; a.swallowing = false; a.pauseT = 0; a.mode = 'walk'; a.animDebt = 0; // v39: 間引きの溜め分も戻す
   if (a.walkAct) a.walkAct.paused = false;
   if (a.idleAct) a.idleAct.paused = false;
   if (a.edible) { a.edible.state = 'idle'; a.edible.t = 0; clearFallFlags(a.edible); } // v16 (F-中8)
 }
+let animalStep = 0;
 export function updateAnimals(dt) {
-  for (const a of animals) {
+  animalStep++;
+  for (let ai = 0; ai < animals.length; ai++) {
+    const a = animals[ai];
     if (a.dead) {
       if (a.respawnT > 0) { a.respawnT -= dt; if (a.respawnT <= 0) respawnAnimal(a); }
       continue;
     }
     if (a.swallowing) { a.mixer.update(dt); continue; } // 姿勢は吸い込み側が制御
+    // v39 (性能監査 項目1): ミキサー更新だけを歩行者と同じ距離帯
+    // (moverInterval) で間引く (溜めた経過時間ぶんで進めるので
+    // 再生速度は不変)。回避+分離は間引かない: 動物の回避は歩行者
+    // のような減衰オフセット方式ではなく位置への即時補正のため、
+    // 間引くと補正までの間に静止物へめり込みが残る (実測: 動物 vs
+    // 静止物の最大めり込みが v38 の 0.24〜0.40m から 0.85〜0.97m
+    // へ悪化した。速い個体ほど深くなる)。公園は静止物が少なく
+    // 回避 1 回の単価が低いので、毎ステップでも節約効果は保てる
+    a.animDebt = (a.animDebt || 0) + dt;
+    const iv = moverInterval(a.obj.position.x, a.obj.position.z);
+    const myTurn = iv === 1 || ((animalStep + ai) % iv) === 0;
     if (a.pauseT > 0) {
       a.pauseT -= dt;
       setAnimalMode(a, 'idle');
-      a.mixer.update(dt);
+      if (myTurn) { a.mixer.update(a.animDebt); a.animDebt = 0; }
       continue;
     }
     setAnimalMode(a, 'walk');
@@ -175,16 +189,20 @@ export function updateAnimals(dt) {
     // v15.1 (項目4): 静止物へのめり込みを位置補正で解消し、障害物の
     // 芯に近いときは目標を選び直す (公園の遊具・バンドスタンド・
     // 花壇などを突き抜けて歩いていた)。動物同士も分離する
-    const ar = (a.spec.size || 0.6) / 2;
-    const push = avoidPush(a.obj.position.x, a.obj.position.z, ar + 0.04);
-    const sep = separationPush(a, a.obj.position.x, a.obj.position.z, ar);
-    a.obj.position.x += push.x + sep.x;
-    a.obj.position.z += push.z + sep.z;
+    // v39: この補正は従来どおり毎ステップ (上記のとおり間引くと
+    // めり込みが残るため)。間引くのはミキサー更新のみ
+    {
+      const ar = (a.spec.size || 0.6) / 2;
+      const push = avoidPush(a.obj.position.x, a.obj.position.z, ar + 0.04);
+      const sep = separationPush(a, a.obj.position.x, a.obj.position.z, ar);
+      a.obj.position.x += push.x + sep.x;
+      a.obj.position.z += push.z + sep.z;
+      if (Math.hypot(push.x, push.z) > 0.3) pickAnimalTarget(a);
+    }
+    if (myTurn) { a.mixer.update(a.animDebt); a.animDebt = 0; }
     // v26: 高さは地形に追従させる (台地や公園の段差で浮いたり
     // 埋まったりしないため)。道路への進出は妨げない
     a.obj.position.y = groundYAt(a.obj.position.x, a.obj.position.z);
-    if (Math.hypot(push.x, push.z) > 0.3) pickAnimalTarget(a);
-    a.mixer.update(dt);
   }
 }
 window.__animalDebug = () => animals.map(a => ({

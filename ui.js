@@ -3,16 +3,16 @@
 // v18: ユーザーズーム廃止 (ボタン・状態・フックを削除)
 
 import * as THREE from 'three';
-import { setCamSnapPending } from './config.js?v=38';
-import { camDistFor, setCamDistSmooth } from './engine.js?v=38';
-import { clearFallFlags, edibles } from './edibles.js?v=38';
+import { setCamSnapPending } from './config.js?v=39';
+import { camDistFor, setCamDistSmooth } from './engine.js?v=39';
+import { clearFallFlags, edibles } from './edibles.js?v=39';
 export { clearFallFlags }; // v27: 定義は edibles.js へ移設 (循環 import の評価順対策)。walkers/animals の既存 import 互換のため再 export する
-import { respawnCar } from './traffic.js?v=38';
-import { respawnWalker } from './walkers.js?v=38';
-import { respawnAnimal } from './animals.js?v=38'; // v27: setAnimalMode は B-4 の respawnAnimal 一本化で未使用になったため外した
-import { HOLE_D0, applyHoleScale, holeState } from './hole.js?v=38';
-import { hardInitAudio, setSfxGrowthStage, setSfxMuted, sfxMaster, sfxMuted, sfxUnlock } from './audio.js?v=38';
-import { _probeQ, _pv, _qInv, applyDepthFade, applyEdiblePose, clearEdgeLean, edibleTransform, resetWobble } from './fall.js?v=38';
+import { respawnCar } from './traffic.js?v=39';
+import { respawnWalker } from './walkers.js?v=39';
+import { respawnAnimal } from './animals.js?v=39'; // v27: setAnimalMode は B-4 の respawnAnimal 一本化で未使用になったため外した
+import { HOLE_D0, applyHoleScale, holeState } from './hole.js?v=39';
+import { hardInitAudio, setSfxGrowthStage, setSfxMuted, sfxMaster, sfxMuted, sfxUnlock } from './audio.js?v=39';
+import { _probeQ, _pv, _qInv, applyDepthFade, applyEdiblePose, clearEdgeLean, edibleTransform, resetWobble } from './fall.js?v=39';
 
 export function resetTown() {
   for (const e of edibles) {
@@ -20,16 +20,21 @@ export function resetTown() {
     // v12: 倒れた物は立った姿勢へ戻す (倒れは対局内の出来事として扱い、
     // リセットでは町の初期状態に揃える)
     if (e.toppled || e.state === 'toppling') {
-      if (e.standPos && e.standQuat) {
+      // v39 (性能監査 項目7): 復帰先は standPos でなく配置時の恒久
+      // 記録 (homePos/homeQuat) を正とする。standPos は直近の倒壊
+      // 開始位置で、中断→静止を経た建物ではずれた位置になっている
+      // ことがある。home が無い物 (移動体等) は従来どおり standPos
+      const rp = e.homePos || e.standPos, rq = e.homeQuat || e.standQuat;
+      if (rp && rq) {
         if (e.type === 'obj') e.obj.visible = true;
         if (e.type === 'obj' || e.type === 'inst') { applyDepthFade(e, 1); }
-        applyEdiblePose(e, e.standPos, e.standQuat);
-        e.baseQuat.copy(e.standQuat);
+        applyEdiblePose(e, _pv.copy(rp), rq);
+        e.baseQuat.copy(rq);
         // v27 (B-1): applyEdiblePose は e.pos を inst のときだけ同期
         // するため、obj は見た目が立位へ戻っても判定中心 (e.pos) が
         // 倒れた先のまま残っていた (judgePos・覆われ率・回避押し出し
         // がずれた位置で働き続ける)。立位位置へ明示的に戻す
-        e.pos.copy(e.standPos);
+        e.pos.copy(rp);
       }
       e.toppled = false; e.toppleVert = 0; e.wobbleT = 0;
       e.t = 0; e.held = false; e.catchMode = false; e.dropStarted = false; e.extraTip = 0;
@@ -52,13 +57,46 @@ export function resetTown() {
           applyEdiblePose(e, _pv.set(e.pos.x, o.position.y, e.pos.z), e.baseQuat);
         }
       }
+      // v39 (性能監査 項目7): 落下中断→静止 (freezeAsRest) を経た物は
+      // e.pos と baseQuat 自体が静止位置へ書き換わっているため、上の
+      // baseQuat 基準のチェックでは配置へ戻らない。恒久記録 (home)
+      // とのずれが残っていれば、配置位置・配置姿勢へ復帰させ、
+      // baseQuat も配置姿勢へ戻す (対局中の freezeAsRest の仕様は不変。
+      // 直すのはリセットの復帰先だけ)
+      if ((e.type === 'obj' || e.type === 'inst') && e.homePos) {
+        const o = edibleTransform(e);
+        const dp = Math.hypot(o.position.x - e.homePos.x, o.position.z - e.homePos.z);
+        let dq = 0;
+        if (e.homeQuat) {
+          _probeQ.copy(o.quaternion).multiply(_qInv.copy(e.homeQuat).invert());
+          dq = 2 * Math.acos(Math.min(1, Math.abs(_probeQ.w)));
+        }
+        if (dp > 0.01 || dq > 0.001) {
+          if (e.type === 'obj') e.obj.visible = true;
+          applyDepthFade(e, 1);
+          applyEdiblePose(e, _pv.copy(e.homePos), e.homeQuat || e.baseQuat);
+          e.pos.copy(e.homePos);
+          if (e.homeQuat && e.baseQuat) e.baseQuat.copy(e.homeQuat);
+          e.edgeLean = 0; e.edgeSnap = null;
+        }
+      }
       continue;
     }
     if (e.state === 'leaning') {
       // v14: 傾いたまま残った物も、リセットでは静止姿勢へ戻す
       if (e.type === 'obj') e.obj.visible = true;
       if (e.type === 'obj' || e.type === 'inst') { applyDepthFade(e, 1); }
-      applyEdiblePose(e, _pv.set(e.pos.x, e.pos.y, e.pos.z), e.baseQuat);
+      // v39 (性能監査 項目7): 復帰先は現在位置でなく配置時の恒久記録
+      // (home) を正とする (leaning に入る前の落下で fromPos が上書き
+      // されていても、配置位置は home に残っている)。対象は静止物
+      // (obj/inst) のみ。移動体は従来経路のまま
+      if ((e.type === 'obj' || e.type === 'inst') && e.homePos) {
+        applyEdiblePose(e, _pv.copy(e.homePos), e.homeQuat || e.baseQuat);
+        e.pos.copy(e.homePos);
+        if (e.homeQuat && e.baseQuat) e.baseQuat.copy(e.homeQuat);
+      } else {
+        applyEdiblePose(e, _pv.set(e.pos.x, e.pos.y, e.pos.z), e.baseQuat);
+      }
       e.leanProg = 0; e.leanAngle = 0;
       e.state = 'idle';
       continue;
@@ -98,23 +136,32 @@ export function resetTown() {
       }
       continue;
     }
-    // obj / inst: 開始時に保存した静止姿勢 (fromPos/fromQuat) へ戻す
-    if (e.fromPos && e.fromQuat) {
+    // obj / inst: 配置時の恒久記録 (homePos/homeQuat) へ戻す
+    // v39 (性能監査 項目7): 従来の復帰先 fromPos は「直近の落下開始
+    // 位置」で、中断→静止 (freezeAsRest) を一度でも経た建物は次の
+    // 落下開始で fromPos がずれた位置に上書きされ、リセットしても
+    // 配置へ戻れなかった (監査で実測 5/780 棟、最大 11.7m)。home が
+    // 無い物は従来の fromPos 経路へフォールバックする
+    const rp = e.homePos || e.fromPos;
+    // v16: 縁接触の傾きを蓄積したまま落下が始まった物は fromQuat に
+    // その傾きが含まれている。リセットは町の初期状態へ揃えるため、
+    // 蓄積傾きがある物は baseQuat (配置時の姿勢) で戻し、蓄積も消す。
+    // homeQuat は配置姿勢そのものなので、あれば常にそちらが正
+    const bankedLean = (e.edgeLean || 0) > 0.0005 && e.baseQuat;
+    const rq = e.homeQuat || (bankedLean ? e.baseQuat : e.fromQuat);
+    if (rp && rq) {
       if (e.type === 'obj') e.obj.visible = true;
       applyDepthFade(e, 1); // v13: inst の instanceColor フェードも戻す
-      // v16: 縁接触の傾きを蓄積したまま落下が始まった物は fromQuat に
-      // その傾きが含まれている。リセットは町の初期状態へ揃えるため、
-      // 蓄積傾きがある物は baseQuat (配置時の姿勢) で戻し、蓄積も消す
-      const bankedLean = (e.edgeLean || 0) > 0.0005 && e.baseQuat;
-      applyEdiblePose(e, e.fromPos, bankedLean ? e.baseQuat : e.fromQuat);
+      applyEdiblePose(e, _pv.copy(rp), rq);
       if (bankedLean) { e.edgeLean = 0; e.edgeSnap = null; }
+      if (e.homeQuat && e.baseQuat) e.baseQuat.copy(e.homeQuat);
       // v32 項目5: applyEdiblePose は e.pos を inst のときだけ同期
       // するため、obj の建物は落下中のスライド書き戻し (v29) で
       // ずれた判定中心がリセット後も残っていた (実測: indO を縁
       // 寄せで飲んだ後に +2.50m。見た目は立位へ戻るのに判定中心
       // だけ滑った先にあり、次の落下のゲート・覆われ率がずれた
       // 位置で働く)。v27 (B-1) の倒壊分岐と同じ明示復帰を入れる
-      e.pos.copy(e.fromPos);
+      e.pos.copy(rp);
     }
     e.state = 'idle';
   }

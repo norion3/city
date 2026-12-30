@@ -2,9 +2,9 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { M } from './loader.js?v=38';
-import { holeState } from './hole.js?v=38';
-import { fallClassOf, fallTotalOf } from './fall.js?v=38';
+import { M } from './loader.js?v=39';
+import { holeState } from './hole.js?v=39';
+import { fallClassOf, fallTotalOf } from './fall.js?v=39';
 
 export let AC = null, sfxMaster = null, sfxNoiseBuf = null;
 export let sfxMuted = false; // v12: 音量ボタンで切り替えるミュート状態
@@ -72,6 +72,13 @@ export async function hardInitAudio(opts = {}) {
     // performance.now() に移したが、作り直しのたびに初期化しておく)
     sfxLastDropT = -1e9; sfxLastToppleT = -1e9; sfxLastBlipT = -1e9;
     sfxActiveRumbles = 0; // v18: 旧 Context のランブルは消滅しているため数え直す
+    // v39 (性能監査 項目6): リセット対象を揃える。声の同時発音
+    // カウンタと吸い込み音の減衰カウンタも旧 Context と共に消えて
+    // いるため数え直す (従来はどちらも戻しておらず、旧 Context 側で
+    // 予約された setTimeout の減算だけが後から届いて自己回復する
+    // 任せだった。声カウンタが上限に張り付いたままだと、再初期化
+    // 直後の声が「間引かれた扱い」で止まる経路があった)
+    sfxVoiceActive = 0; sfxVoiceLastT = -1e9; sfxActiveDrops = 0;
     sfxGraceUntil = performance.now() + 300; // 再初期化直後の不安定な窓では鳴らさない
     try {
       await AC.resume();
