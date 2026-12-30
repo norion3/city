@@ -2,13 +2,13 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { TILE } from './config.js?v=40';
-import { HOLE_CUT, camDistSmooth, camera, scene } from './engine.js?v=40';
-import { edibles } from './edibles.js?v=40';
-import { BLOCKS } from './town-data.js?v=40';
-import { PARK_BLOCKS } from './town-build.js?v=40';
-import { simTime } from './traffic.js?v=40';
-import { measureFootprint } from './fall.js?v=40';
+import { TILE } from './config.js?v=42';
+import { HOLE_CUT, camDistSmooth, camera, scene } from './engine.js?v=42';
+import { edibles } from './edibles.js?v=42';
+import { BLOCKS } from './town-data.js?v=42';
+import { PARK_BLOCKS } from './town-build.js?v=42';
+import { simTime } from './traffic.js?v=42';
+import { measureFootprint } from './fall.js?v=42';
 
 export const HOLE_D0 = 1.6, HOLE_DMAX = 34, EAT_C = 0.30, EAT_P = 2.4;
 // v26 (ユーザーFB 2026-12-28): 成長をもっとゆっくりにする

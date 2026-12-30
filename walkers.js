@@ -2,15 +2,15 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { TILE } from './config.js?v=40';
-import { renderer, scene } from './engine.js?v=40';
-import { loadGltf, setLoadProgress } from './loader.js?v=40';
-import { edibles, regEdible } from './edibles.js?v=40';
-import { holeState } from './hole.js?v=40'; // v39 項目2: 間引きの距離判定 (循環 import だが使用は実行時のみ)
-import { BLOCKS } from './town-data.js?v=40';
-import { animals } from './animals.js?v=40';
-import { _obbDepth, _staticOBB } from './fall.js?v=40';
-import { clearFallFlags } from './ui.js?v=40';
+import { TILE } from './config.js?v=42';
+import { renderer, scene } from './engine.js?v=42';
+import { loadGltf, setLoadProgress } from './loader.js?v=42';
+import { edibles, regEdible } from './edibles.js?v=42';
+import { holeState } from './hole.js?v=42'; // v39 項目2: 間引きの距離判定 (循環 import だが使用は実行時のみ)
+import { BLOCKS } from './town-data.js?v=42';
+import { animals } from './animals.js?v=42';
+import { _obbDepth, _staticOBB } from './fall.js?v=42';
+import { clearFallFlags } from './ui.js?v=42';
 
 export const PEOPLE = [
   { path: 'assets/people/man-blue.glb', clip: 'andar', phi: 0, scale: 0.96 },
@@ -35,6 +35,15 @@ export const PEOPLE = [
   { path: 'assets/people/kq-marshal.glb', clip: 'andar', phi: 0, scale: 1.0 },
 ];
 export const walkers = [];
+/* ---------- v41: 人・動物の見た目スケール +10% ----------
+ * ユーザーFB (2026-12-31): 「少しぐらい人間や動物のサイズ大きく
+ * してみやすく」。見た目スケールのみを 1.1 倍にし、e.size (穴の
+ * 成長量) は据え置く。落下判定のフットプリントはモデルから実測
+ * されるため連動して 1.1 倍になるが、v40 検討の実測で最小穴
+ * (D1.6) でも即時吸い込みが従来と同一 (人 0.4s / 動物 0.3〜0.4s)
+ * だった。帯判定に触れ始めるのは理論上 +90% 級からで、+10% は
+ * 十分内側。動物側 (animals.js) もこの定数を共用する */
+export const MOVER_SCALE = 1.1;
 /* ---------- v39 (性能監査 項目1): 回避・ミキサーの距離帯間引き ----------
  * 監査で歩行者・動物の回避計算 (avoidPush) が JS self-time の約4割で
  * 単一最大だった。全個体が画面内・穴の近くか無関係に毎ステップ計算
@@ -102,14 +111,15 @@ export function cloneSkinned(source) {
   return clone;
 }
 export async function buildWalkers() {
-  // [personIdx, corners, dir(1=cw order / -1=reverse), speed, phase]
+  // [personIdx, corners, dir(1=cw order / -1=reverse), speed, phase, run?]
+  // v41: 6 番目の要素が 1 のジョブは走行 (ランナー、12 体)
   const jobs = [
     [0, blockRing(5, 5), 1, 1.35, 0.0],    // downtown
     [1, blockRing(4, 4), -1, 1.5, 0.3],    // downtown
     [2, blockRing(2, 5), 1, 1.3, 0.5],     // around park 1
     [7, blockRing(7, 4), -1, 1.45, 0.1],   // shopping
     [4, blockRing(6, 1), 1, 0.95, 0.6],    // shopping north
-    [8, blockRing(8, 5), -1, 1.6, 0.2],    // market
+    [8, blockRing(8, 5), -1, 1.6, 0.2, 1],    // market
     [6, [[-106.2, -10.2], [-85.8, -10.2], [-85.8, 10.2], [-106.2, 10.2]], 1, 1.7, 0.0], // park 1 inner loop
     [1, blockRing(3, 7), -1, 1.4, 0.45],   // residential SW
     [5, blockRing(1, 2), 1, 1.5, 0.7],     // residential NW
@@ -125,7 +135,7 @@ export async function buildWalkers() {
     // v6: 賑わい追加 (18→38体)。既存ルートと重ならない区画・位相で増員
     [3, blockRing(6, 6), 1, 1.4, 0.15],    // market east
     [5, blockRing(2, 2), -1, 1.45, 0.5],   // NW residential
-    [9, blockRing(8, 2), 1, 1.3, 0.75],    // NE commercial
+    [9, blockRing(8, 2), 1, 1.3, 0.75, 1],    // NE commercial
     [2, blockRing(3, 5), -1, 1.5, 0.05],   // park 1 south
     [11, blockRing(7, 7), 1, 1.35, 0.4],   // SE shopping
     [7, blockRing(1, 4), -1, 1.55, 0.6],   // W commercial
@@ -133,13 +143,13 @@ export async function buildWalkers() {
     [10, blockRing(4, 2), -1, 1.4, 0.85],  // N downtown fringe
     [6, blockRing(6, 8), 1, 1.5, 0.2],     // S industrial edge
     [1, blockRing(2, 7), -1, 1.35, 0.55],  // park 2 west
-    [8, blockRing(8, 4), 1, 1.45, 0.1],    // E downtown
+    [8, blockRing(8, 4), 1, 1.45, 0.1, 1],    // E downtown
     [12, blockRing(5, 2), -1, 1.3, 0.45],  // N central
     [3, blockRing(7, 2), 1, 1.5, 0.7],     // NE
     [5, blockRing(3, 8), -1, 1.4, 0.25],   // S residential
     [9, blockRing(9, 8), 1, 1.35, 0.9],    // SE corner
     [0, blockRing(1, 8), -1, 1.45, 0.35],  // SW corner
-    [7, blockRing(4, 5), 1, 1.3, 0.65],    // park 1 east
+    [7, blockRing(4, 5), 1, 1.3, 0.65, 1],    // park 1 east
     [11, blockRing(6, 5), -1, 1.5, 0.5],   // market west
     [2, blockRing(8, 6), 1, 1.4, 0.8],     // E market south
     [6, blockRing(5, 6), -1, 1.35, 0.28],  // center south
@@ -154,7 +164,7 @@ export async function buildWalkers() {
     [4, blockRing(8, 3), 1, 1.25, 0.45],   // police block
     [10, blockRing(7, 3), -1, 1.4, 0.7],   // E commercial
     [2, blockRing(2, 4), 1, 1.55, 0.25],   // W residential/commercial
-    [8, blockRing(3, 4), -1, 1.35, 0.5],   // downtown W
+    [8, blockRing(3, 4), -1, 1.35, 0.5, 1],   // downtown W
     [0, blockRing(6, 4), 1, 1.45, 0.85],   // downtown E
     [6, blockRing(5, 3), -1, 1.3, 0.15],   // downtown N
     [1, blockRing(5, 4), 1, 1.5, 0.4],     // center
@@ -165,7 +175,7 @@ export async function buildWalkers() {
     [11, blockRing(1, 5), -1, 1.4, 0.5],   // park 1 west residential
     [12, blockRing(1, 7), 1, 1.3, 0.2],    // SW residential
     [4, blockRing(6, 7), -1, 1.5, 0.6],    // S commercial
-    [10, blockRing(5, 7), 1, 1.35, 0.85],  // S residential
+    [10, blockRing(5, 7), 1, 1.35, 0.85, 1],  // S residential
     [2, blockRing(9, 4), -1, 1.45, 0.35],  // E residential
     [8, blockRing(9, 2), 1, 1.25, 0.7],    // NE residential
     [0, blockRing(8, 1), -1, 1.4, 0.15],   // NE edge residential
@@ -173,20 +183,20 @@ export async function buildWalkers() {
     [1, blockRing(6, 9), -1, 1.35, 0.9],   // S commercial edge 2
     // v16: 増員 (64→100体)。拡張した外周リングの区画へ歩行を広げ、
     // 新種 (index 13〜16) も混ぜる。静止ポーズは入れず全員が歩行
-    [8, blockRing(1, 0), 1, 1.4, 0.1],    // N edge commercial
+    [8, blockRing(1, 0), 1, 1.4, 0.1, 1],    // N edge commercial
     [7, blockRing(3, 0), -1, 1.3, 0.5],   // N edge
     [10, blockRing(7, 0), 1, 1.45, 0.3],   // N edge east
     [13, blockRing(9, 1), -1, 1.35, 0.7],  // NE outer residential
-    [8, blockRing(10, 2), 1, 1.5, 0.2],   // E edge
+    [8, blockRing(10, 2), 1, 1.5, 0.2, 1],   // E edge
     [2, blockRing(10, 3), -1, 1.3, 0.6],   // E edge 2
     [7, blockRing(10, 7), 1, 1.4, 0.4],   // E industrial edge
     [5, blockRing(10, 9), -1, 1.35, 0.85], // SE outer
     [10, blockRing(8, 10), 1, 1.45, 0.15], // S edge industrial
-    [13, blockRing(6, 10), -1, 1.3, 0.55], // S edge
+    [13, blockRing(6, 10), -1, 1.3, 0.55, 1], // S edge
     [0, blockRing(2, 10), 1, 1.5, 0.35],   // S edge west
     [8, blockRing(0, 9), -1, 1.35, 0.75], // SW outer
     [3, blockRing(0, 7), 1, 1.4, 0.25],    // W outer
-    [7, blockRing(0, 4), -1, 1.3, 0.6],   // W outer 2
+    [7, blockRing(0, 4), -1, 1.3, 0.6, 1],   // W outer 2
     [10, blockRing(0, 2), 1, 1.45, 0.45],  // NW outer
     [13, blockRing(1, 8), -1, 1.35, 0.9],  // SW residential outer
     [7, blockRing(9, 5), 1, 1.5, 0.05],    // E market outer
@@ -198,17 +208,87 @@ export async function buildWalkers() {
     [1, blockRing(8, 6), 1, 1.4, 0.12],    // market SE outer
     [8, blockRing(2, 2), -1, 1.3, 0.48],  // NW commercial 3
     [4, blockRing(8, 8), 1, 1.35, 0.22],   // SE
-    [10, blockRing(1, 5), -1, 1.45, 0.58], // park 1 west outer
+    [10, blockRing(1, 5), -1, 1.45, 0.58, 1], // park 1 west outer
     [13, blockRing(5, 6), 1, 1.3, 0.33],   // cinema block
     [6, blockRing(3, 7), -1, 1.55, 0.18],  // school block
     [8, blockRing(7, 3), 1, 1.4, 0.77],   // police block 2
     [2, blockRing(4, 5), -1, 1.5, 0.42],   // center 2
     [7, blockRing(6, 4), 1, 1.35, 0.62],  // downtown S 2
     [10, blockRing(5, 3), -1, 1.3, 0.27],  // downtown N 2
-    [13, blockRing(4, 4), 1, 1.45, 0.52],  // downtown center 2
+    [13, blockRing(4, 4), 1, 1.45, 0.52, 1],  // downtown center 2
     [8, blockRing(7, 6), -1, 1.4, 0.88],   // market S 2
     [8, blockRing(2, 6), 1, 1.35, 0.06],  // hospital block
     [10, blockRing(9, 4), -1, 1.5, 0.38],  // E residential outer
+    // v41: 増員 (100→160体)。ユーザーの「マップの広さに比べて人が
+    // 少ない」を受け、均一散布でなく人がいて自然な場所 (マーケット・
+    // 公園・繁華街・スポーン周辺) に寄せて配置する。負荷は v40 検討で
+    // 実測済み (歩行160+動物90 で最繁時ステップ +13% 程度、v39 の
+    // 間引きで空いた余裕の範囲内)。既存リングの位相違いが中心
+    // --- マーケット+スポーン周辺 (+16) ---
+    [9, blockRing(8, 5), 1, 1.35, 0.35],   // market 2
+    [12, blockRing(8, 5), -1, 1.5, 0.62],  // market 3
+    [7, blockRing(8, 5), 1, 1.3, 0.85],    // market 4
+    [11, blockRing(8, 4), -1, 1.4, 0.3],   // market N
+    [13, blockRing(8, 4), 1, 1.35, 0.7],   // market N 2
+    [8, blockRing(7, 6), -1, 1.45, 0.45],  // market S
+    [10, blockRing(7, 6), 1, 1.3, 0.8],    // market S 2
+    [9, blockRing(7, 4), 1, 1.4, 0.55],    // shopping
+    [12, blockRing(7, 4), -1, 1.35, 0.15], // shopping 2
+    [8, blockRing(7, 5), 1, 1.5, 0.25],    // spawn block (S)
+    [13, blockRing(7, 5), -1, 1.3, 0.6],   // spawn block 2
+    [11, blockRing(5, 5), -1, 1.4, 0.55],  // center
+    [3, blockRing(5, 5), 1, 1.3, 0.8],     // center 2
+    [9, blockRing(9, 4), -1, 1.35, 0.6],   // E of market
+    [2, blockRing(9, 4), 1, 1.5, 0.15],    // E of market 2
+    [1, blockRing(6, 6), -1, 1.4, 0.4],    // market east
+    // --- 公園1 (+12) ---
+    [3, [[-106.2, -10.2], [-85.8, -10.2], [-85.8, 10.2], [-106.2, 10.2]], -1, 1.3, 0.35], // park 1 inner loop 2
+    [10, [[-106.2, -10.2], [-85.8, -10.2], [-85.8, 10.2], [-106.2, 10.2]], 1, 1.45, 0.7], // park 1 inner loop 3
+    [6, [[-106.2, -10.2], [-85.8, -10.2], [-85.8, 10.2], [-106.2, 10.2]], -1, 1.6, 0.55], // park 1 inner loop (kid) 2
+    [5, blockRing(2, 5), -1, 1.4, 0.3],    // park 1 ring 2
+    [12, blockRing(2, 5), 1, 1.35, 0.75],  // park 1 ring 3
+    [8, blockRing(2, 5), -1, 1.5, 0.1],    // park 1 ring 4
+    [9, blockRing(3, 5), 1, 1.3, 0.55],    // park 1 south 2
+    [4, blockRing(3, 5), -1, 1.45, 0.8],   // park 1 south 3
+    [13, blockRing(1, 5), 1, 1.4, 0.2],    // park 1 west 2
+    [7, blockRing(1, 5), -1, 1.3, 0.85],   // park 1 west 3
+    [11, blockRing(4, 5), -1, 1.5, 0.35],  // park 1 east 2
+    [0, blockRing(4, 5), 1, 1.35, 0.9],    // park 1 east 3
+    // --- 公園2 (+8) ---
+    [8, [[-42.2, 53.8], [-21.8, 53.8], [-21.8, 74.2], [-42.2, 74.2]], 1, 1.4, 0.5], // park 2 inner loop 2
+    [6, [[-42.2, 53.8], [-21.8, 53.8], [-21.8, 74.2], [-42.2, 74.2]], -1, 1.5, 0.8], // park 2 inner loop (kid) 2
+    [3, blockRing(4, 7), 1, 1.3, 0.6],     // park 2 ring 2
+    [12, blockRing(4, 7), -1, 1.45, 0.15], // park 2 ring 3
+    [5, blockRing(2, 7), 1, 1.35, 0.45],   // park 2 west 2
+    [9, blockRing(2, 7), -1, 1.5, 0.7],    // park 2 west 3
+    [10, blockRing(5, 7), -1, 1.4, 0.3],   // S residential 2
+    [2, blockRing(5, 7), 1, 1.3, 0.65],    // S residential 3
+    // --- ダウンタウン繁華街 (+16) ---
+    [9, blockRing(5, 4), -1, 1.4, 0.15],   // center T
+    [12, blockRing(5, 4), 1, 1.35, 0.7],   // center T 2
+    [8, blockRing(4, 4), -1, 1.35, 0.8],   // downtown center 3
+    [11, blockRing(4, 4), 1, 1.4, 0.05],   // downtown center 4
+    [13, blockRing(6, 4), -1, 1.3, 0.45],  // downtown E 2
+    [7, blockRing(6, 4), 1, 1.5, 0.2],     // downtown E 3
+    [10, blockRing(3, 4), 1, 1.45, 0.75],  // downtown W 2
+    [9, blockRing(3, 4), -1, 1.3, 0.1],    // downtown W 3
+    [12, blockRing(5, 3), 1, 1.4, 0.55],   // downtown N 3
+    [8, blockRing(5, 3), -1, 1.5, 0.85],   // downtown N 4
+    [3, blockRing(4, 3), 1, 1.35, 0.3],    // downtown NW 2
+    [13, blockRing(5, 2), -1, 1.45, 0.6],  // N central T
+    [11, blockRing(6, 5), 1, 1.3, 0.15],   // downtown S fringe
+    [2, blockRing(6, 5), -1, 1.45, 0.75],  // downtown S fringe 2
+    [4, blockRing(4, 6), -1, 1.35, 0.5],   // shopping S 2
+    [6, blockRing(5, 6), 1, 1.55, 0.45],   // center south (kid)
+    // --- その他商業 (+8) ---
+    [13, blockRing(1, 4), 1, 1.4, 0.3],    // W commercial 2
+    [5, blockRing(1, 4), -1, 1.3, 0.75],   // W commercial 3
+    [9, blockRing(3, 6), 1, 1.45, 0.2],    // center W commercial 2
+    [12, blockRing(3, 6), -1, 1.35, 0.6],  // center W commercial 3
+    [8, blockRing(4, 6), 1, 1.5, 0.85],    // shopping S 3
+    [10, blockRing(2, 6), -1, 1.4, 0.35],  // W residential 2
+    [7, blockRing(6, 6), 1, 1.3, 0.55],    // market east 2
+    [1, blockRing(6, 6), -1, 1.5, 0.9],    // market east 3
   ];
   // v16: 種ごとに1回だけパースし、個体は cloneSkinned で複製する
   const parsedPeople = new Map();
@@ -218,18 +298,23 @@ export async function buildWalkers() {
     parsedPeople.set(spec.path, g);
   }
   let walkersDone = 0; // v13: ロード進捗 (歩行者 = 78〜88%)
-  for (const [pi, corners, dir, speed, phase] of jobs) {
+  for (const [pi, corners, dir, speed, phase, run] of jobs) {
     const spec = PEOPLE[pi];
     const gltf = parsedPeople.get(spec.path);
     walkersDone++; setLoadProgress(0.78 + 0.10 * walkersDone / jobs.length);
     const o = cloneSkinned(gltf.scene);
-    o.scale.setScalar(spec.scale);
+    o.scale.setScalar(spec.scale * MOVER_SCALE); // v41: 見た目 +10%
     o.traverse(n => { if (n.isMesh) { n.castShadow = true; } });
     scene.add(o);
     const mixer = new THREE.AnimationMixer(o);
-    const clip = gltf.animations.find(a => a.name === spec.clip) || gltf.animations[0];
+    // v41: ランナーは走行クリップ (correr) を使う。correr を持たない
+    // 種 (非 Kayque・kid) は従来の歩行のまま (フェイルセーフ)
+    const useRun = !!run && gltf.animations.some(a => a.name === 'correr');
+    const clip = useRun ? gltf.animations.find(a => a.name === 'correr')
+      : (gltf.animations.find(a => a.name === spec.clip) || gltf.animations[0]);
     const action = mixer.clipAction(clip);
     action.play();
+    const spd = useRun ? 2.9 + (walkersDone % 5) * 0.12 : speed; // v41: 走行速度 2.90〜3.38 m/s (歩行の約2倍)
     const pts = dir > 0 ? corners : [...corners].reverse();
     // perimeter + phase -> start segment/offset
     const segs = [];
@@ -241,7 +326,7 @@ export async function buildWalkers() {
     }
     let dist = phase * total, si = 0;
     while (dist > segs[si].len) { dist -= segs[si].len; si++; }
-    const w = { obj: o, mixer, action, spec, segs, si, s: dist, speed, angle: 0, dead: false, swallowing: false, respawnT: 0, baseScale: spec.scale, total };
+    const w = { obj: o, mixer, action, spec, segs, si, s: dist, speed: spd, angle: 0, dead: false, swallowing: false, respawnT: 0, baseScale: spec.scale * MOVER_SCALE, total, run: useRun };
     walkers.push(w);
     // 歩行者も吸い込み対象（吸われると歩道ループ上のランダム位置に補充される）
     o.updateMatrixWorld(true);
@@ -258,7 +343,7 @@ export async function buildWalkers() {
     const spec = PEOPLE[pi];
     const gltf = parsedPeople.get(spec.path);
     const o = cloneSkinned(gltf.scene);
-    o.scale.setScalar(spec.scale);
+    o.scale.setScalar(spec.scale * MOVER_SCALE); // v41: 見た目 +10%
     o.traverse(n => { if (n.isMesh) { n.castShadow = true; } });
     o.position.set(x, 0, z);
     o.rotation.y = angle;
@@ -268,7 +353,7 @@ export async function buildWalkers() {
     const action = mixer.clipAction(idleClip);
     action.play();
     mixer.update(Math.random() * 2); // 位相をずらし、全員が同じ動きに見えないようにする
-    const w = { obj: o, mixer, action, spec, angle, dead: false, swallowing: false, respawnT: 0, baseScale: spec.scale, stander: true, sx: x, sz: z, animDebt: 0 };
+    const w = { obj: o, mixer, action, spec, angle, dead: false, swallowing: false, respawnT: 0, baseScale: spec.scale * MOVER_SCALE, stander: true, sx: x, sz: z, animDebt: 0 };
     standers.push(w);
     o.updateMatrixWorld(true);
     const sbox = new THREE.Box3().setFromObject(o);
@@ -518,13 +603,20 @@ export function updateWalkers(dt) {
     while (diff < -Math.PI) diff += Math.PI * 2;
     w.angle += diff * Math.min(1, dt * 8);
     w.obj.rotation.y = w.angle;
-    w.action.timeScale = w.speed / 1.35;
+    // v41: 走行クリップは歩行と歩幅が違うため基準速度を分ける
+    w.action.timeScale = w.run ? w.speed / 3.0 : w.speed / 1.35;
   }
   updateStanders(dt); // v39 項目3: 立ち止まる人
 }
 window.__walkerDebug = () => walkers.map(w => ({
   x: +w.obj.position.x.toFixed(1), z: +w.obj.position.z.toFixed(1), rotY: +w.obj.rotation.y.toFixed(2),
   avx: +(w.avoidX || 0).toFixed(2), avz: +(w.avoidZ || 0).toFixed(2),
+}));
+// v41: ランナーの検証用
+window.__runnerDebug = () => walkers.filter(w => w.run).map(w => ({
+  x: +w.obj.position.x.toFixed(1), z: +w.obj.position.z.toFixed(1),
+  speed: +w.speed.toFixed(2), clip: w.action && w.action.getClip ? w.action.getClip().name : '?',
+  dead: w.dead, swallowing: w.swallowing,
 }));
 // v39 項目3: 立ち止まる人の検証用
 window.__standerDebug = () => standers.map(w => ({
