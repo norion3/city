@@ -1,14 +1,14 @@
 // fall-building.js — 建物の落下 (bldFall 軽量物理)
 // v31: fall.js から責務単位で分割したモジュール。分割に伴う移動と import/export の付け替えのみで、ロジックは変更していない。
 import * as THREE from 'three';
-import { holeState } from './hole.js?v=35';
-import { sfxTopple } from './audio.js?v=35';
-import { SINK_MARGIN, _pv, _q2, _tiltQ, edibleTransform } from './fall-shared.js?v=35';
-import { finishSwallow } from './fall.js?v=35';
-import { applyEdiblePose } from './fall-pose.js?v=35';
-import { RIM_IN, _bpV, hullLiftGround, hullMinClear } from './fall-geom.js?v=35';
-import { finishTopple } from './fall-lean.js?v=35';
-import { holeSupports, sinkSoundTry } from './fall-gates.js?v=35';
+import { holeState } from './hole.js?v=37';
+import { sfxTopple } from './audio.js?v=37';
+import { SINK_MARGIN, _pv, _q2, _tiltQ, edibleTransform } from './fall-shared.js?v=37';
+import { finishSwallow } from './fall.js?v=37';
+import { applyEdiblePose } from './fall-pose.js?v=37';
+import { RIM_IN, _bpV, hullLiftGround, hullMinClear } from './fall-geom.js?v=37';
+import { finishTopple } from './fall-lean.js?v=37';
+import { holeSupports, sinkSoundTry } from './fall-gates.js?v=37';
 
 /* ---------- v20: 建物専用落下 (bldFall) — 軽量物理モデル ----------
  * 実機FB (2026-12-24, v19): 全建物を横倒しに統一した決め打ちの
@@ -51,7 +51,12 @@ import { holeSupports, sinkSoundTry } from './fall-gates.js?v=35';
 export const BLD_G_TIP = 36;    // 倒れの重力係数 (振り子の角加速度) v21: 30→36 + 高さ補正 (updateBldFall)
 export const BLD_G_SINK = 48;   // 沈下の重力係数 (覆われ率で効く) v21: 30→48 (全体に遅いという実機指摘)
 export const BLD_SLIDE_MAX = 6.5; // ズルズル引き寄せの最大速度 (m/s) v21: 1.5→2.6 / v32 項目5: 重心化とセットで高速化 (値の決定経緯は修正記録)
-export const BLD_BRAKE_LEAD = 0.35; // v32: ブレーキが許す内部進行の可視沈下からの先行量 (m)。v30 の 0.35 ではスライド中も沈下積分が凍結し、中心が合うまで沈んで見えなかった
+export const BLD_BRAKE_LEAD = 0.1; // v32: ブレーキが許す内部進行の可視沈下からの先行量 (m)。v30 の 0.35 ではスライド中も沈下積分が凍結し、中心が合うまで沈んで見えなかった
+// v37: 1.0 (v32) → 0.35 (v34) → 0.1。先行量は「支えが外れた瞬間に
+// 可視沈下が一気に進む量 (ポップ)」そのものでもある。v32 で広げた
+// 理由はスライド中の沈下進行だったが、v37 でスライドを開始前の
+// 建物に許可しなくなったため、その前提が消えた。隠れた進行は
+// 最小限 (0.1m) に抑え、支えが外れたらほぼその場から沈み始める
 export const BLD_SINK_EXTRA = 2.5; // v32: 完落必要量の「高さ+α」の α 上限 (m)。旧式は fadeDepth 連動で家でも +10m 級に膨らんでいた
 export function bldExtentToward(e, ux, uz) {
   if (!e.basePts || !e.basePts.length) return Math.max(e.fpW || e.size, e.fpL || e.len);
@@ -76,7 +81,12 @@ export function setupBldFall(e) {
   e.physAng = 0; e.physOmega = 0;
   e.physSink = 0; e.physSinkVel = 0; e.physVisSink = 0; e.physBrake = false; // v30: ブレーキラッチ
   e.physLiftHold = null; // v32: 確定時点の地面リフト凍結量 (確定前は null)
-  e.physPoseYMin = null; e.physNoRise = false; e.physGuardHits = 0; // v33 項目1: 姿勢Y単調ガードの状態
+  e.physPoseYMin = null; e.physNoRise = true; e.physGuardHits = 0; // v33 項目1: 姿勢Y単調ガードの状態
+  // v37: ガードは落下開始直後から有効にする (v33 では可視沈下
+  // 0.02m 超で初めて有効化していた)。ユーザーの絶対条件「建物が
+  // 元の高さより上に上がらない」を落下の全期間で保証するため。
+  // 計測上も v33 以来ガードの発動は全シナリオ 0 件で、開始直後
+  // から有効にしても挙動は変わらない (保険としての常時有効化)
   e.physSlideX = 0; e.physSlideZ = 0;
   e.physBaseCx = 0; e.physBaseCz = 0; // v32 項目5: 土台中心 (輪郭の外接矩形の中心) の原点からのずれ (ワールド XZ)。下で計測する
   e.physGoneT = 0; // 支持を失ってからの時間 (静止確定の判定用)
@@ -274,10 +284,15 @@ export function poseBldPhys(e) {
    * 確定後は v32 の凍結リフトで元々単調であり、ガードは実質
    * 働かない。ヘッドレス再現では全シナリオで発動 0 件 (検証記録
    * 参照)。physGuardHits は発動回数の計測用に残す */
-  if (e.physVisSink > 0.02) e.physNoRise = true;
+  // v37: physNoRise は setupBldFall で開始直後から true (上の注記参照)
   if (e.physNoRise) {
     if (e.physPoseYMin == null || _pv.y < e.physPoseYMin) e.physPoseYMin = _pv.y;
-    else if (_pv.y > e.physPoseYMin) {
+    else if (_pv.y > e.physPoseYMin + 0.001) {
+      // v37: 1mm の不感帯。穴の表示位置スムージング等でリフトが
+      // 毎フレーム ±1mm 未満で揺れる場面があり、不感帯なしでは
+      // ノイズ級の超過を毎フレーム吸収してカウンタが意味を失う
+      // (実測: 寄せ場面で 105 件・姿勢Yは終始一定・吸収量は
+      // ブレーキ先行量の範囲内)。1mm は視認できない
       const excess = _pv.y - e.physPoseYMin;
       _pv.y = e.physPoseYMin;
       e.physSink += excess;
@@ -323,7 +338,20 @@ export function updateBldFall(e, dt) {
    * 一部が開口にかかっている間、全体を穴中心へゆっくり引き
    * 寄せる。覆われ率が高いほど速い。長い建物はこれで少しずつ
    * 穴へ入っていく */
-  if (fits && cov > 0.03) {
+  /* v37: スライドは「落下が見た目に始まってから」だけ許可する。
+   * 実機FB (2026-12-30): 立ったままの建物が、沈みも傾きもしない
+   * のに地面の高さのまま円盤の上を横滑りし、空中に浮いて見えた
+   * (実測: 縁保持で 3.3〜7.6m・0.5〜1.2 秒のグライド、高速素通り
+   * では 7.9m 引きずられた)。ユーザーの整理は「浮かせるな・
+   * 横滑りさせるな・普通に穴へ落ちろ」で、基準は自然さ。開始前
+   * (可視沈下 ≤0.05 かつ 傾き ≤0.02 かつ 未確定) の立位建物は
+   * 滑らせない: その位置で落ち切れない間は完全無反応で立ち、
+   * 穴が土台の下に来て沈み始めてから初めて、沈みながらの寄せ
+   * (吸い込まれていく動き) としてスライドが働く。横倒しの建物
+   * のズルズル (開口にかかる間ゆっくり穴へ入る、2026-12-24 に
+   * ユーザー自身が定めた形) は従来どおり無条件で残す */
+  const slideEngaged = e.physToppled || e.sinkCommit || e.physVisSink > 0.05 || e.physAng > 0.02;
+  if (fits && cov > 0.03 && slideEngaged) {
     const ax = e.physBasePos.x + e.physSlideX, az = e.physBasePos.z + e.physSlideZ;
     /* v32 項目5: 寄せ先はモデル原点ではなく土台中心 (輪郭の外接
      * 矩形の中心、physBaseCx/Cz) にする。原点が土台の隅にある
