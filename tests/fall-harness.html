@@ -62,6 +62,10 @@
 // v37: S69/S77/S79/S80(B) を v37 仕様へ書き換え (スライドは落下が
 // 見た目に始まってからだけ許可。縁停止では建物は無反応で、完落は
 // 真下へ寄せ切ってから測る)。
+// v38: S69/S77/S79 を v38 仕様へ書き換え (直立した建物のスライドは
+// 廃止。その場で落ち切れる建物は縁位置でも滑らずに沈んで完落し、
+// 落ち切れない建物だけが完全無反応のまま立つ。未確定で離脱した
+// 建物は、傾きが残ってもよい代わりに離脱後の沈下進行を禁止)。
 // 新規 S76〜S79: 完落時間の目標 (真下保持 / 縁寄せ停止) と
 // 沈み始めてからの穴離脱で落ち切ることの回帰固定。
 // 各シナリオは数値計測 + 機械判定。
@@ -2656,16 +2660,17 @@ function findIsolatedCrate() {
     record('S68', 'v32: 確定した建物は穴が離れても進行が巻き戻らず・可視沈下も減らず、残らずに落ち切る', ok ? 'PASS' : 'FAIL', detail);
   }
 
-  // ---- S69: 縁掛かりで落ちない建物は滑らず・沈まず元の位置のまま (v37) ----
-  // v35 項目4 までは「縁でスライドした建物が離脱後に元の区画位置へ
-  // 戻る」ことを固定していたが、v37 (実機FB 2026-12-30: 立ったまま
-  // 円盤の上を横滑りして浮いて見える) で、スライドは「落下が見た目
-  // に始まってから (可視沈下 >0.05 / 傾き / 確定 / 横倒し)」だけに
-  // 許可されるようになった。縁掛かりで土台がカット円に収まらない
-  // 間は、建物は滑りも沈みも音もなく完全無反応で立つことが正しい
-  // 姿になる。フェーズ1: 縁保持で無反応 + 離脱後に元の位置・idle。
-  // フェーズ2: 沈み始めてから (未確定のうちに) 穴が離れた場合は、
-  // v35 項目4 の復元が引き続き働いて元の位置へ戻ること
+  // ---- S69: 縁掛かりの建物は滑らず、その場で落ちるか無反応か (v38) ----
+  // v37 では「縁掛かりで土台がカット円に収まらない間は完全無反応」を
+  // 固定したが、v38 (実機FB 2026-12-30: v37 でも大ビルが円盤の上で
+  // 浮いて見え、沈み始めが遅い) で仕様が変わった: 直立した建物の
+  // スライドは廃止され、その場で落ち切れる建物は縁位置でも滑らずに
+  // 沈んで完落する。落ち切れない建物は完全無反応のまま立つ。
+  // フェーズ1: 縁位置でその場完落できる対象 (kcApt 級) は、滑らずに
+  // 沈んで gone になる。フェーズ2: 沈み始めて未確定のうちに穴が
+  // 離れた場合は、位置が元へ戻り (v35 項目4 の復元)、離脱後に可視
+  // 沈下が進まないこと。傾きが付いた建物は直立へ戻らないのが確定
+  // ルールのため、離脱後の状態ラベルは問わない (v38 で変更)
   {
     let ok = false, detail = '';
     try {
@@ -2690,8 +2695,11 @@ function findIsolatedCrate() {
       const pd1 = poseNear(tg.key, tg.x, tg.z);
       const st1 = stateNear(tg.key, tg.x, tg.z);
       const kept1 = pd1 ? Math.hypot(pd1.x - tg.x, pd1.z - tg.z) : 0;
-      const ok1 = slideMax1 <= 0.05 && visMax1 <= 0.05 && !commit1 && !sound1
-        && !!pd1 && kept1 <= 0.05 && !!st1 && st1.state === 'idle';
+      // v38: この対象は縁位置でもその場で落ち切れるため、正しい姿は
+      // 「滑らずに沈んで完落 (gone)」。立ったまま浮く・滑ってから
+      // 落ちる姿は不可
+      const ok1 = slideMax1 <= 0.05 && commit1
+        && !!st1 && st1.state === 'gone';
       // フェーズ2: ゆっくり寄せて沈み始め、未確定のうちに穴が離れる
       // → 建物は元の位置・姿勢に戻って idle になる (v35 項目4 の復元)。
       // 対象は穴径に対して大きめ (対角 19〜23m) の建物にする。
@@ -2726,16 +2734,24 @@ function findIsolatedCrate() {
         }
       }
       G().__setHolePos(150, 150);
-      for (let t = 0; t < 3; t += 1 / 30) G().__stepSim(1 / 30);
+      let visAfterMax2 = 0;
+      for (let t = 0; t < 3; t += 1 / 30) {
+        G().__stepSim(1 / 30);
+        const fpA = fpNear(tg2.key, tg2.x, tg2.z);
+        if (fpA) visAfterMax2 = Math.max(visAfterMax2, fpA.physVisSink);
+      }
       const pd2 = poseNear(tg2.key, tg2.x, tg2.z);
       const st2 = stateNear(tg2.key, tg2.x, tg2.z);
       const kept2 = pd2 ? Math.hypot(pd2.x - tg2.x, pd2.z - tg2.z) : 0;
+      // v38: 傾きが付いた建物は直立へ戻らない (確定ルール) ため、離脱
+      // 後に傾いたまま swallowing で残る姿を許す。代わりに「穴が離れた
+      // 後に可視沈下が進まない (穴のない地面へ沈み続けない)」を担保
       const ok2 = engaged2 && !committed2 && !!pd2 && kept2 <= 0.05
-        && !!st2 && st2.state === 'idle';
+        && visAfterMax2 <= vis2 + 0.02;
       ok = ok1 && ok2;
-      detail = `フェーズ1 縁保持[${tg.key}]: スライド最大=${slideMax1.toFixed(2)}m 可視沈下最大=${visMax1.toFixed(2)}m 確定=${commit1} 音=${sound1} 離脱後保持=${kept1.toFixed(2)}m 状態=${st1 ? st1.state : '?'} / フェーズ2 沈下後離脱[${tg2.key} オフセット=${off2.toFixed(1)}m]: 沈下到達=${engaged2} (最大${vis2.toFixed(2)}m) 確定到達=${committed2} スライド最大=${slideMax2.toFixed(2)}m 離脱後保持=${kept2.toFixed(2)}m 状態=${st2 ? st2.state : '?'}`;
+      detail = `フェーズ1 縁保持[${tg.key}]: スライド最大=${slideMax1.toFixed(2)}m 可視沈下最大=${visMax1.toFixed(2)}m 確定=${commit1} 音=${sound1} 離脱後保持=${kept1.toFixed(2)}m 状態=${st1 ? st1.state : '?'} / フェーズ2 沈下後離脱[${tg2.key} オフセット=${off2.toFixed(1)}m]: 沈下到達=${engaged2} (最大${vis2.toFixed(2)}m) 確定到達=${committed2} スライド最大=${slideMax2.toFixed(2)}m 離脱後保持=${kept2.toFixed(2)}m 離脱後沈下最大=${visAfterMax2.toFixed(2)}m 状態=${st2 ? st2.state : '?'}`;
     } catch (err) { detail = '例外: ' + err.message; }
-    record('S69', 'v37: 縁掛かりで落ちない建物は滑らず・沈まず無反応のまま立ち、沈み始めて離脱した建物は元の位置へ戻る', ok ? 'PASS' : 'FAIL', detail);
+    record('S69', 'v38: 縁掛かりの建物は滑らず、その場で落ち切れる対象は縁位置で完落し、未確定で離脱した建物は位置が戻り離脱後に沈下が進まない', ok ? 'PASS' : 'FAIL', detail);
   }
 
   // ---- S70: 声の間引き (同時発音の上限と最小間隔) ----
@@ -3157,28 +3173,35 @@ function findIsolatedCrate() {
     record('S76', 'v32: 真下保持の完落時間 (家≤0.8s・中規模≤1.2s・大規模≤2.5s)', ok ? 'PASS' : 'FAIL', detail);
   }
 
-  // ---- S77: 縁寄せ停止では無反応、真下へ寄せ切ると完落 (家・中規模) ----
+  // ---- S77: 縁寄せ停止の振る舞い (家・中規模) ----
+  // v38 で仕様変更: 家 (hB) は 0.30D ずれでは開始ゲートに入らず
+  // 無反応のまま (v37 と同じ実測)。中規模 (kkH) は縁位置でもその場
+  // で落ち切れるため、滑らずに沈んで確定し、寄せ切り時点でほぼ
+  // 完落していることが正しい姿になった
   {
     let ok = false, detail = '';
     try {
       const cases = [
-        { tg: pickHouse(), limit: 1.2, name: '家' },
-        { tg: pickMid(), limit: 1.5, name: '中規模' },
+        { tg: pickHouse(), limit: 1.2, name: '家', rimFall: false },
+        { tg: pickMid(), limit: 1.5, name: '中規模', rimFall: true },
       ];
       const parts = [];
       let allOk = true;
       for (const c of cases) {
         const D = gateD(c.tg);
         const r = rimParkRun(c.tg, D);
-        const caseOk = r.slideMax <= 0.05 && r.visMax <= 0.05 && !r.commit && !r.sound
-          && r.centreDur !== null && r.centreDur <= c.limit;
+        const caseOk = c.rimFall
+          ? (r.slideMax <= 0.05 && r.commit
+            && r.centreDur !== null && r.centreDur <= c.limit)
+          : (r.slideMax <= 0.05 && r.visMax <= 0.05 && !r.commit && !r.sound
+            && r.centreDur !== null && r.centreDur <= c.limit);
         allOk = allOk && caseOk;
         parts.push(`${c.name}[${c.tg.key} 高さ=${c.tg.height.toFixed(1)}m D=${D}] 縁停止中: スライド=${r.slideMax.toFixed(2)}m 沈下=${r.visMax.toFixed(2)}m 確定=${r.commit} 音=${r.sound} / 寄せ切り後完落=${r.centreDur !== null ? r.centreDur + 's' : 'なし'} (目標≤${c.limit}s)`);
       }
       ok = allOk;
       detail = parts.join(' / ');
     } catch (err) { detail = '例外: ' + err.message; }
-    record('S77', 'v37: 縁寄せ停止 (0.30Dずれ) では建物は無反応で、真下へ寄せ切ると完落する (家≤1.2s・中規模≤1.5s)', ok ? 'PASS' : 'FAIL', detail);
+    record('S77', 'v38: 縁寄せ停止 (0.30Dずれ) で家は無反応のまま寄せ切りで完落し、中規模は滑らずその場で沈んで確定する (家≤1.2s・中規模≤1.5s)', ok ? 'PASS' : 'FAIL', detail);
   }
 
   // ---- S78: 沈み始めてから穴が離れても、家は復活せず・残らず落ち切る ----
@@ -3212,18 +3235,22 @@ function findIsolatedCrate() {
     record('S78', 'v32: 沈み始めた家は穴が離れても可視沈下が減らず (復活せず)、残らずに落ち切る', ok ? 'PASS' : 'FAIL', detail);
   }
 
-  // ---- S79: 大規模も縁寄せ停止では無反応、寄せ切ると完落 ----
+  // ---- S79: 大規模は縁寄せ停止でも滑らずその場で沈む ----
+  // v38 で仕様変更: 大規模 (skyC) は 0.30D ずれの縁位置でもその場で
+  // 落ち切れるため、無反応ではなく「滑らずに沈んで確定し、寄せ切り
+  // 時点でほぼ完落している」が正しい姿になった (v37 の無反応固定は
+  // 実機で「沈み始めが遅い・浮いて見える」として戻された)
   {
     let ok = false, detail = '';
     try {
       const tg = pickLarge();
       const D = gateD(tg);
       const r = rimParkRun(tg, D);
-      ok = r.slideMax <= 0.05 && r.visMax <= 0.05 && !r.commit && !r.sound
+      ok = r.slideMax <= 0.05 && r.commit
         && r.centreDur !== null && r.centreDur <= 3.0;
       detail = `大規模[${tg.key} 高さ=${tg.height.toFixed(1)}m 対角=${tg.diag.toFixed(1)}m D=${D}] 縁停止中: スライド=${r.slideMax.toFixed(2)}m 沈下=${r.visMax.toFixed(2)}m 確定=${r.commit} 音=${r.sound} / 寄せ切り後完落=${r.centreDur !== null ? r.centreDur + 's' : 'なし'} (目標≤3.0s)`;
     } catch (err) { detail = '例外: ' + err.message; }
-    record('S79', 'v37: 大規模も縁寄せ停止では無反応で、真下へ寄せ切ると完落する (≤3.0s)', ok ? 'PASS' : 'FAIL', detail);
+    record('S79', 'v38: 大規模も縁寄せ停止 (0.30Dずれ) で滑らずその場で沈んで確定し、寄せ切ると完落する (≤3.0s)', ok ? 'PASS' : 'FAIL', detail);
   }
 
   // ---- S80: 隅原点モデル (indO) はゲート付近の穴径で完落する ----
