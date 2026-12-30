@@ -906,7 +906,10 @@ let s7target = null;
       }
       prev = now;
     }
-    ok = jumps === 0 && maxStep <= 0.35 && seen.has('cross');
+    // v40: 閾値 0.35→0.45。緊急車両の最高速度が 11.85 m/s になり、
+    // 1/30 秒ステップあたりの正当な移動量が 0.395m に増えたため
+    // (瞬間移動の検出であるジャンプ >0.5m = 0件 の条件は不変)
+    ok = jumps === 0 && maxStep <= 0.45 && seen.has('cross');
     detail = `120秒: 最大フレーム移動=${maxStep.toFixed(3)}m ジャンプ(>0.5m)=${jumps}件 cross状態を観測=${seen.has('cross')}`;
   } catch (err) { detail = '例外: ' + err.message; }
   record('S26', '車両の位置は交差点でも連続 (瞬間移動ゼロ)', ok ? 'PASS' : 'FAIL', detail);
@@ -1479,8 +1482,10 @@ function findIsolatedCrate() {
     if (!car) throw new Error('駐車車両が見つからない');
     const r = runFall(car, { D: 6, pos: { x: car.x, z: car.z }, maxSec: 4 });
     const fp = fpNear154(car.key, car.x, car.z);
-    ok = r.gone && r.dur >= 0.35 && r.dur <= 2.2;
-    detail = `対象=${car.key} fpW=${car.fpW.toFixed(2)} 消滅=${r.gone} 所要=${r.dur.toFixed(2)}秒 (vehicle クラス総時間 0.85 秒帯)`;
+    // v40: vehicle 総時間 0.85→0.60 (車の落下高速化) に合わせ、
+    // 所要時間の下限を 0.35→0.22 へ更新 (実測 0.30 秒)
+    ok = r.gone && r.dur >= 0.22 && r.dur <= 2.2;
+    detail = `対象=${car.key} fpW=${car.fpW.toFixed(2)} 消滅=${r.gone} 所要=${r.dur.toFixed(2)}秒 (vehicle クラス総時間 0.60 秒帯)`;
     void fp;
   } catch (err) { detail = '例外: ' + err.message; }
   record('S36', '駐車車両の落下: vehicle クラスの時間で落ち切る', ok ? 'PASS' : 'FAIL', detail);

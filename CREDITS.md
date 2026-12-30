@@ -180,3 +180,14 @@ tools/fix-dup-roof.mjs で隠れる側の重複三角形（各2枚）を除去�
 | KayKit City Builder Bits | https://kaykit.itch.io/kaykit-city-builder-bits （KayKit） | **CC0** | 建物 A〜H（土台なし/土台付き、`assets/buildings/kk-building-*`）、車5種（`assets/cars/kk-car-*`）、街灯・消火栓・ダンプスター・ベンチ・茂み・箱・ゴミ箱（`assets/props/kk-*`）。分割 glTF を自己完結 GLB へ変換して取り込み。給水塔は配置場所の都合で未使用 |
 | Seahill Buildings | https://seehiong.itch.io/seahill-buildings （Seahill Studio、同梱 LICENSE.txt で確認） | **CC0** | european の house（age3/4/5）・market・temple・town_center・watch_tower・wall・wall_gate・wall_post（`assets/buildings/sh-*`）。歴史地区1ブロックに倍率2で配置 |
 | Japanese Town Models Vol.2 | https://haruka-apps.itch.io/japanese-town-models-vol2-cc0 （haruka_apps、同梱 LICENSE で確認） | **CC0** | house_small / house_traditional（`assets/houses/hj-*`）。元の三角形数（約2万/棟）が重いため gltf-transform + meshoptimizer で間引きしてから取り込み（house_small 19,668→6,262 / house_traditional 19,800→10,678 三角形。目標の2,000には届かず、区画を2棟に絞って採用）。convenience_store / koban / shrine は間引き後も重く（4万三角形級・容量大）不採用 |
+
+## v40 追加アセット（2026-12-30、緊急車両）
+
+全て無料・CC0（クレジット不要）。購入した素材はありません。
+
+| パック | 出所 | ライセンス | 使用モデル |
+|---|---|---|---|
+| kit-cidade-lowpoly | https://github.com/kayquer/kit-cidade-lowpoly （作者: Kayque、同梱 LICENSE で確認） | **CC0** | veiculos/ambulancia（`assets/cars/kc-ambulance.glb`、救急車）、veiculos/caminhao_bombeiros（`assets/cars/kc-firetruck.glb`、消防車）。いずれもテクスチャなし・自己完結 GLB のため .b64 化のみで取り込み。交通に混行し、パトカー（Kenney）と合わせて緊急車両として巡航速度 1.5 倍 |
+
+※ v33 で全削除した AgentOnAir の救急車・消防車（City_05/06）は、シリーズ
+撤去のユーザー判断を尊重して再採用していない。

@@ -1,7 +1,7 @@
 // fall-shared.js — 落下の基盤 (定数表・クラス分類・一時オブジェクト・基本変換・落下ログ)
 // v31: fall.js から責務単位で分割したモジュール。分割に伴う移動と import/export の付け替えのみで、ロジックは変更していない。
 import * as THREE from 'three';
-import { simTime } from './traffic.js?v=39';
+import { simTime } from './traffic.js?v=40';
 
 export const HANG_DUR = { prop: 0.11, mid: 0.22, car: 0.28, house: 0.44, building: 0.55 };
 export const TIP_DUR = { prop: 0.26, mid: 0.36, car: 0.44, house: 0.68, building: 0.95 };
@@ -21,7 +21,12 @@ export const DROP_G = 60;
  * 値の考え方 (ユーザー指示 2026-12-24): 小物は穴が下を通った瞬間に
  * 吸い込まれるくらい速く (0.3s級)。街灯級 (pole) は傾き倒れる過程が
  * 見える長さ。家・ビルは傾きと沈降の両方が見て取れる長さ */
-export const FALL_TOTAL = { prop: 0.32, vehicle: 0.85, walker: 0.45, animal: 0.38, pole: 0.55, flat: 0.38, house: 2.00, building: 2.60 };
+export const FALL_TOTAL = { prop: 0.32, vehicle: 0.60, walker: 0.45, animal: 0.38, pole: 0.55, flat: 0.38, house: 2.00, building: 2.60 };
+// v40 (ユーザー指示 2026-12-30): 車は穴に落ちる速さを上げる。vehicle
+// 0.85→0.60 (全経路: 縦落ち dropDurV / lean→B2 / carTip の倒れ込みと
+// 沈降がすべてこの総時間の配分で決まるため一括で速くなる)。入口の
+// ゲート (収まるか・重心が穴側か) は一切変えていない。実測 (変更前):
+// 中心吸い込み 0.35 秒、消防車の縦倒し (D=5.5) 0.80 秒
 // v18: walker 0.55→0.34 (本家は 0.33 秒級で横倒しに落ちる)、pole 0.95→0.55
 // (本家は 0.5 秒級)。v19: house/building は fallTotalOf 側で高さ別の
 // 総時間 (2.0〜3.2 秒) に作り替えたため、表の値は代表値として置く。

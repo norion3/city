@@ -3,16 +3,16 @@
 // v18: ユーザーズーム廃止 (ボタン・状態・フックを削除)
 
 import * as THREE from 'three';
-import { setCamSnapPending } from './config.js?v=39';
-import { camDistFor, setCamDistSmooth } from './engine.js?v=39';
-import { clearFallFlags, edibles } from './edibles.js?v=39';
+import { setCamSnapPending } from './config.js?v=40';
+import { camDistFor, setCamDistSmooth } from './engine.js?v=40';
+import { clearFallFlags, edibles } from './edibles.js?v=40';
 export { clearFallFlags }; // v27: 定義は edibles.js へ移設 (循環 import の評価順対策)。walkers/animals の既存 import 互換のため再 export する
-import { respawnCar } from './traffic.js?v=39';
-import { respawnWalker } from './walkers.js?v=39';
-import { respawnAnimal } from './animals.js?v=39'; // v27: setAnimalMode は B-4 の respawnAnimal 一本化で未使用になったため外した
-import { HOLE_D0, applyHoleScale, holeState } from './hole.js?v=39';
-import { hardInitAudio, setSfxGrowthStage, setSfxMuted, sfxMaster, sfxMuted, sfxUnlock } from './audio.js?v=39';
-import { _probeQ, _pv, _qInv, applyDepthFade, applyEdiblePose, clearEdgeLean, edibleTransform, resetWobble } from './fall.js?v=39';
+import { respawnCar } from './traffic.js?v=40';
+import { respawnWalker } from './walkers.js?v=40';
+import { respawnAnimal } from './animals.js?v=40'; // v27: setAnimalMode は B-4 の respawnAnimal 一本化で未使用になったため外した
+import { HOLE_D0, applyHoleScale, holeState } from './hole.js?v=40';
+import { hardInitAudio, setSfxGrowthStage, setSfxMuted, sfxMaster, sfxMuted, sfxUnlock } from './audio.js?v=40';
+import { _probeQ, _pv, _qInv, applyDepthFade, applyEdiblePose, clearEdgeLean, edibleTransform, resetWobble } from './fall.js?v=40';
 
 export function resetTown() {
   for (const e of edibles) {

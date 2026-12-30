@@ -2,10 +2,10 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { scene } from './engine.js?v=39';
-import { M } from './loader.js?v=39';
-import { groundYAt } from './hole.js?v=39'; // v33 項目3: 配置時の地面上面 (循環 import だが呼び出しは配置時=評価完了後)
-import { pickRoofSlot, roofMatsByMaterial } from './town-data.js?v=39';
+import { scene } from './engine.js?v=40';
+import { M } from './loader.js?v=40';
+import { groundYAt } from './hole.js?v=40'; // v33 項目3: 配置時の地面上面 (循環 import だが呼び出しは配置時=評価完了後)
+import { pickRoofSlot, roofMatsByMaterial } from './town-data.js?v=40';
 
 export const EDIBLE_DEFS = new Map(); // modelKey -> { size, kind, indiv? }
 export function defEdibles(M) {
@@ -62,6 +62,10 @@ export function defEdibles(M) {
   P('sedan', 1.5, 'car', 2.55); P('taxi', 1.5, 'car', 2.75); P('van', 1.5, 'car', 2.75);
   P('police', 1.5, 'car', 2.9); P('delivery', 1.5, 'car', 3.25);
   P('suv', 1.5, 'car', 2.6); P('hatch', 1.45, 'car', 2.5);
+  // v40: 緊急車両の追加分 (kit-cidade 車両、GLB 実測値。配置 scale は
+  // town-build 側の trafficScale=4.0 との積が実効寸法: 救急車 2.08×4.52m /
+  // 消防車 2.24×6.32m)
+  P('kcAmbulance', 0.52, 'car', 1.13); P('kcFireTruck', 0.56, 'car', 1.58);
   // v33 項目4: AgentOnAir 働く車 (amb/fireTruck/bus/schoolBus/garbage/
   // iceCream) の定義はシリーズ全削除に伴い廃止した
   // (旧 aoTower ランドマーク定義は v6 キュレーションで廃止。skyD に差し替え)
