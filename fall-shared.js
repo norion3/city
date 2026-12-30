@@ -1,7 +1,7 @@
 // fall-shared.js — 落下の基盤 (定数表・クラス分類・一時オブジェクト・基本変換・落下ログ)
 // v31: fall.js から責務単位で分割したモジュール。分割に伴う移動と import/export の付け替えのみで、ロジックは変更していない。
 import * as THREE from 'three';
-import { simTime } from './traffic.js?v=42';
+import { simTime } from './traffic.js?v=43';
 
 export const HANG_DUR = { prop: 0.11, mid: 0.22, car: 0.28, house: 0.44, building: 0.55 };
 export const TIP_DUR = { prop: 0.26, mid: 0.36, car: 0.44, house: 0.68, building: 0.95 };
@@ -55,6 +55,11 @@ export function fallTotalOf(e) {
   if (c === 'building' || c === 'house') {
     const h = e.height || 8;
     t = 2.0 + THREE.MathUtils.clamp((h - 8) / 110, 0, 1) * 1.2;
+    // v43: 物理側の沈下が穴サイズ連動係数 k (fall-building の
+    // bldSizeK) で速くなる場面では、音の長さも実落下に合わせて
+    // 1/k に縮める。係数は updateBldFall が毎フレーム e.bldK へ
+    // 置いた現在値を使う (落下開始前・未設定は 1 = 従来どおり)
+    if (e.bldK && e.bldK > 1) t /= e.bldK;
   }
   // prop でも背の高い物 (街路樹など) は小物と同じ 0.32 秒では速すぎて、
   // 高速通過でも落ち切ってしまう。高さに応じて総時間を引き上げる

@@ -1,14 +1,14 @@
 // fall-building.js — 建物の落下 (bldFall 軽量物理)
 // v31: fall.js から責務単位で分割したモジュール。分割に伴う移動と import/export の付け替えのみで、ロジックは変更していない。
 import * as THREE from 'three';
-import { holeState } from './hole.js?v=42';
-import { sfxTopple } from './audio.js?v=42';
-import { SINK_MARGIN, _pv, _q2, _tiltQ, edibleTransform } from './fall-shared.js?v=42';
-import { finishSwallow } from './fall.js?v=42';
-import { applyEdiblePose } from './fall-pose.js?v=42';
-import { RIM_IN, _bpV, hullLiftGround, hullMinClear } from './fall-geom.js?v=42';
-import { finishTopple } from './fall-lean.js?v=42';
-import { holeSupports, sinkSoundTry } from './fall-gates.js?v=42';
+import { holeState } from './hole.js?v=43';
+import { sfxTopple } from './audio.js?v=43';
+import { SINK_MARGIN, _pv, _q2, _tiltQ, edibleTransform } from './fall-shared.js?v=43';
+import { finishSwallow } from './fall.js?v=43';
+import { applyEdiblePose } from './fall-pose.js?v=43';
+import { CUT_R, RIM_IN, _bpV, groundPtsOf, hullLiftGround, hullMinClear } from './fall-geom.js?v=43';
+import { finishTopple } from './fall-lean.js?v=43';
+import { holeSupports, sinkSoundTry } from './fall-gates.js?v=43';
 
 /* ---------- v20: 建物専用落下 (bldFall) — 軽量物理モデル ----------
  * 実機FB (2026-12-24, v19): 全建物を横倒しに統一した決め打ちの
@@ -52,6 +52,51 @@ export const BLD_G_TIP = 36;    // 倒れの重力係数 (振り子の角加速�
 export const BLD_G_SINK = 48;   // 沈下の重力係数 (覆われ率で効く) v21: 30→48 (全体に遅いという実機指摘)
 export const BLD_SLIDE_MAX = 6.5; // ズルズル引き寄せの最大速度 (m/s) v21: 1.5→2.6 / v32 項目5: 重心化とセットで高速化 (値の決定経緯は修正記録)
 export const BLD_BRAKE_LEAD = 0.1; // v32: ブレーキが許す内部進行の可視沈下からの先行量 (m)。v30 の 0.35 ではスライド中も沈下積分が凍結し、中心が合うまで沈んで見えなかった
+/* v43: 穴サイズ連動の落下速度係数 k(r)。r = 土台対角 / カット円直径
+ * (0.97D)。ユーザーの実機FB (2026-12-31): 「穴を移動させながらだと
+ * 落ち切る前に穴が移動してしまう。穴のサイズによって落ちる時間を
+ * 調整してほしい」。従来は建物の沈下加速度・速度上限が穴径に依ら
+ * ない固定物理で、穴が物より十分大きい場面でも相対的に速くならな
+ * かった。k は r≤0.55 で 1.4、0.7 で 1.25、0.85 で 1.1、r≥0.95 で
+ * 1.0 (間は折れ線補間): 穴が十分大きい時だけ速くなり、きつく収
+ * まる時 (小さい穴で1つずつ飲む場面は収まる時点で r≈1) は従来
+ * どおりで自然さを壊さない。対角の物差しは開始ゲート
+ * (bldCanComplete) と同じ fpEx/fpEz (横倒しは fpW/fpL) に揃える。
+ * 円盤シグネチャ (ゲート側は長辺で判定) では対角が大きく出て
+ * k=1.0 側に倒れるため、速くならない保守側になる */
+export function bldSizeK(e, D) {
+  const diag = e.toppled
+    ? Math.hypot(e.fpW ?? e.size ?? 0, e.fpL ?? e.len ?? e.size ?? 0)
+    : Math.hypot(e.fpEx ?? e.fpL ?? e.size ?? 0, e.fpEz ?? e.fpW ?? e.size ?? 0);
+  const r = D > 0 ? diag / (0.97 * D) : 1;
+  if (r <= 0.55) return 1.4;
+  if (r >= 0.95) return 1.0;
+  const pts = [[0.55, 1.4], [0.7, 1.25], [0.85, 1.1], [0.95, 1.0]];
+  for (let i = 1; i < pts.length; i++) {
+    if (r <= pts[i][0]) {
+      const [r0, k0] = pts[i - 1], [r1, k1] = pts[i];
+      return k0 + (k1 - k0) * (r - r0) / (r1 - r0);
+    }
+  }
+  return 1.0;
+}
+/* v43: ブレーキ先行量の覆われ率連動。従来は BLD_BRAKE_LEAD (0.1m)
+ * 固定で、土台の接地点が1点でもカット円の外にある間は地面リフト
+ * が可視沈下を 0 に保ち、内部進行も +0.1m で頭打ちだったため、穴が
+ * 中心合わせ窓 (megaTorre で D34 でも ±3.3m) に入るまで落下が見た
+ * 目にも確定にも進まなかった (実測: 中心通過でも可視沈下の遅れが
+ * 2m/s で 4.40 秒・5m/s で 1.87 秒)。覆われ率が高い間だけ先行量を
+ * 広げ (cov 1.0 で最大 1.2m)、接地点が円内へ入ってリフトが解けた
+ * 瞬間に、溜まった内部進行の分だけ沈下が既に進んでいる状態にする。
+ * 先行は「覆われ率が高い間だけ」で、穴が離れて覆われ率が下がれば
+ * 先行量も 0.1m へ戻りラッチが掛かり直す。確定しなかった落下の
+ * 位置・姿勢の復元は従来の経路 (静かな復帰: physBasePos/physBaseQuat
+ * へ戻して idle 化) のままで、先行量を広げても復元先は変わらない。
+ * 内部進行そのものは setupBldFall で落下ごとに 0 から始まるため、
+ * v15.3 型の「隠れ進行が次の落下へ残る」症状は構造上起きない */
+export function bldBrakeLead(cov) {
+  return BLD_BRAKE_LEAD + 2.2 * Math.max(0, cov - 0.5);
+}
 // v37: 1.0 (v32) → 0.35 (v34) → 0.1。先行量は「支えが外れた瞬間に
 // 可視沈下が一気に進む量 (ポップ)」そのものでもある。v32 で広げた
 // 理由はスライド中の沈下進行だったが、v37 でスライドを開始前の
@@ -91,6 +136,8 @@ export function setupBldFall(e) {
   // v20 物理状態
   e.physAng = 0; e.physOmega = 0;
   e.physSink = 0; e.physSinkVel = 0; e.physVisSink = 0; e.physBrake = false; // v30: ブレーキラッチ
+  e.bldK = 1; // v43: 穴サイズ連動の速度係数 (updateBldFall が毎フレーム更新。音の長さ fallTotalOf が参照)
+  e.physRelAng = 0; e.physDrawSink = 0; // v43 追加工事: 可視沈下の解放 (引き込み傾き) の適用量と、描画姿勢ベースの沈下量 (検証用)
   e.physLiftHold = null; // v32: 確定時点の地面リフト凍結量 (確定前は null)
   e.physPoseYMin = null; e.physNoRise = true; e.physGuardHits = 0; // v33 項目1: 姿勢Y単調ガードの状態
   // v37: ガードは落下開始直後から有効にする (v33 では可視沈下
@@ -242,18 +289,109 @@ export function bldSupportToppled(e) {
  * 開口の外では地面への沈み込みを一切作らないため、穴が離れた
  * 建物は持ち上がって地表に静止する絵になる (v22 で帯だけ解決を
  * 廃止し、地面側も含めて厳密に解く) */
+/* ---------- v43 追加工事: 可視沈下の解放 (引き込み傾き) ----------
+ * 実機FB (2026-12-31、v43 検証後の正直な所見への追加指示):
+ * 地表接地点を持つ建物 (代表: megaTorre は四隅4点・最大半径
+ * 13.2m) は、全接地点がカット円へ入るまで地面リフトが可視沈下を
+ * 0 に張り付けるため、穴を動かしながらだと沈み始めが数秒遅れた
+ * (D34 中心通過で 2m/s 時 4.40 秒)。先行量 (項目2) でも速度係数
+ * (項目1) でも、この解放タイミング自体は動かせなかった。
+ * 対策: 未確定の間、リフトに相殺されている内部進行 (hidden =
+ * physSink − physVisSink) を、支点 (v38 の真の支持端) まわりの
+ * 追加の傾きとして姿勢へ表に出す。支点より穴側の土台は開口へ
+ * 沈み、支点の後方にある接地点は回転で持ち上がるため、地面
+ * リフトの必要量そのものが減り、建物全体が実際に沈んで見え
+ * 始める (覆われた側から沈む、支点軸の傾きと同一の動き)。
+ * 性質:
+ *   - 姿勢だけの量 (physAng へは混ぜない)。穴が離れて覆われ率が
+ *     下がれば重み w が 0 へ戻り、傾きも消える。確定しなかった
+ *     落下の復元 (位置・姿勢・状態) は従来経路のまま壊れない
+ *   - 確定 (可視沈下 > 0.15m) の判定は従来の physVisSink のまま
+ *     変えない (覆われ率で確定させる第2確定は入れない)
+ *   - 解放を掛けた姿勢でも地面リフトを解き直すため、開口の外の
+ *     地面めり込みは構造上 0 のまま。解放で建物が標準姿勢より
+ *     上へ出る場合は、そのフレームの解放自体を捨てる (持ち上げ
+ *     は一切しない)
+ *   - 対象は「地表接地点 (restPen >= -0.35、groundPtsOf の接地
+ *     フィルタと同じ基準) を持つ建物」だけ。接地点が無く宙の点
+ *     だけで拘束される建物 (skyD・kkH 等) は遅れ自体が無く、
+ *     挙動を変えない */
+export const BLD_REL_MAX = 0.28; // 解放傾きの上限 (rad、約16°)
+const _relV = new THREE.Vector3();
+const _pvStd = new THREE.Vector3();
+const _qStd = new THREE.Quaternion();
+export function bldReleaseTilt(e, hidden) {
+  if (window.__relOff) return 0; // 検証用 A/B スイッチ (__clampOff 等と同じ扱い)
+  const dbg = (code, vals) => { e.relDbg = code; if (vals) e.relDbgVals = vals; return 0; };
+  const gp = groundPtsOf(e);
+  if (!gp) return dbg(1);
+  const pts = gp[0], rest = gp[1];
+  let nPin = 0;
+  for (let i = 0; i < pts.length; i++) if ((rest ? rest[i] : 0) >= -0.35) nPin++;
+  if (!nPin) return dbg(2); // 地表接地点なし = 対象外 (挙動を変えない)
+  const R = holeState.displayD / 2, cutR = R * CUT_R;
+  // 土台中心 (輪郭中心オフセット込み) が開口 (0.86R) の内側にあること
+  const cx = e.physBasePos.x + e.physSlideX + (e.physBaseCx || 0);
+  const cz = e.physBasePos.z + e.physSlideZ + (e.physBaseCz || 0);
+  const dcx = cx - holeState.pos.x, dcz = cz - holeState.pos.z;
+  const dc = Math.sqrt(dcx * dcx + dcz * dcz);
+  if (dc >= R * RIM_IN) return dbg(3, { dc: +dc.toFixed(2), lim: +(R * RIM_IN).toFixed(2) });
+  // 支点 (physPivotS) の位置では絞らない: 実測 (megaTorre D34 接近)
+  // では、支持端は覆われ率 0.8 付近まで中心より穴側 (+1.8〜+3.8m)
+  // に残り続け、支点位置で絞ると解放が間に合わなかった。支点が
+  // 穴側にある間も、支点より後方の接地点が回転で持ち上がる分だけ
+  // リフトは減り、原点は差し引きで下がる (てこは接地点側で測る)。
+  // 原点が持ち上がる幾何になったフレームは、呼び出し側の
+  // 「標準姿勢より上へ出たら解放を捨てる」判定が弾く
+  // 接地点 (ピン点) のうち1点でもカット円内に入っていること。
+  // 「過半」にはしない: 接地点が四隅4点だけの建物 (megaTorre 等)
+  // では、3点目が入るのは実質的に従来の解放イベント (最後の点が
+  // 入る瞬間) と同じで、解放が間に合わなくなる。覆われ具合の
+  // 実質の絞りは覆われ率の重み w が担う。あわせて、カット円外に
+  // 残る接地点の「支点後方への最大距離」(回転で持ち上がる量の
+  // てこ) を測る。後方点が無い = リフトを減らす余地が無い
+  const o = edibleTransform(e);
+  const s = o.scale.x;
+  const ax = e.physBasePos.x + e.physSlideX, az = e.physBasePos.z + e.physSlideZ;
+  let insidePin = 0, leverBack = 0;
+  for (let i = 0; i < pts.length; i++) {
+    _relV.copy(pts[i]).multiplyScalar(s).applyQuaternion(e.physBaseQuat);
+    const dx = ax + _relV.x - holeState.pos.x, dz = az + _relV.z - holeState.pos.z;
+    if (dx * dx + dz * dz <= cutR * cutR) {
+      if ((rest ? rest[i] : 0) >= -0.35) insidePin++;
+    } else {
+      const back = e.physPivotS - (_relV.x * e.physDirX + _relV.z * e.physDirZ);
+      if (back > leverBack) leverBack = back;
+    }
+  }
+  if (!insidePin) return dbg(5, { nPin });
+  if (leverBack < 0.3) return dbg(6, { leverBack: +leverBack.toFixed(2) });
+  // 重みは覆われ率で滑らかにする (穴が離れる途中で傾きが段々に
+  // 消え、建物が跳ね上がって見えないように)
+  const w = THREE.MathUtils.clamp(((e.physCov || 0) - 0.45) / 0.25, 0, 1);
+  if (w <= 0) return dbg(7, { cov: +(e.physCov || 0).toFixed(2) });
+  e.relDbg = 9; e.relDbgVals = { w: +w.toFixed(2), leverBack: +leverBack.toFixed(2), insidePin };
+  return Math.min(BLD_REL_MAX, (w * hidden) / Math.max(1.5, leverBack));
+}
 export function poseBldPhys(e) {
   const ax = e.physBasePos.x + e.physSlideX, az = e.physBasePos.z + e.physSlideZ;
-  if (!e.physToppled && e.physAng > 0.0001) {
-    _tiltQ.setFromAxisAngle(e.tiltAxis, e.physAng);
-    _q2.copy(_tiltQ).multiply(e.physBaseQuat);
-    _pv.set(ax, e.fromY, az);
-    _pv.sub(e.physPivot).applyQuaternion(_tiltQ).add(e.physPivot);
-  } else {
-    _q2.copy(e.physBaseQuat);
-    _pv.set(ax, e.fromY, az);
-  }
-  _pv.y -= e.physSink;
+  e.physRelAng = 0;
+  e.relDbg = 0; // 0=未適用 (hidden 小/確定済み等) 8=解放姿勢が持ち上がるため棄却 (bldReleaseTilt のコードと対)
+  // v43 追加工事: 姿勢の構築を角度引数の形にし、解放オーバーレイ
+  // (標準姿勢 → 解放姿勢) の二段組み立てを可能にする
+  const buildPose = (ang) => {
+    if (!e.physToppled && ang > 0.0001) {
+      _tiltQ.setFromAxisAngle(e.tiltAxis, ang);
+      _q2.copy(_tiltQ).multiply(e.physBaseQuat);
+      _pv.set(ax, e.fromY, az);
+      _pv.sub(e.physPivot).applyQuaternion(_tiltQ).add(e.physPivot);
+    } else {
+      _q2.copy(e.physBaseQuat);
+      _pv.set(ax, e.fromY, az);
+    }
+    _pv.y -= e.physSink;
+  };
+  buildPose(e.physAng);
   // v22: 地面拘束は厳密版 (hullLiftGround) に一本化する。v20 の全面
   // 解決は「四隅が開口の外に残る建物が永遠に沈まない」詰まりを生み、
   // v21 の「帯だけ解決 + リフト 0.35m 頭打ち」はその解消と引き換えに
@@ -288,6 +426,13 @@ export function poseBldPhys(e) {
   }
   if (applied > 0.002) _pv.y += applied;
   e.physVisSink = Math.max(0, e.physSink - (applied > 0.002 ? applied : 0));
+  /* v43 追加工事: 単調ガードは標準姿勢に対して先に適用する。
+   * 解放オーバーレイの姿勢Y (標準より低い) を physPoseYMin へ
+   * 入れると、解放が外れたフレームで標準姿勢との差が「せり上が
+   * り」と誤認され、超過分が毎フレーム physSink へ吸収され続け
+   * る暴走 (実測: 反転場面で内部進行が +0.055m/フレーム増え続け
+   * た) になる。ガードの対象は従来どおり標準姿勢の単調性だけ
+   * とし、解放はその上に重ねる見た目専用とする */
   /* v33 項目1: 姿勢Yの単調ガード。実機FB (2026-12-29、塔が沈み
    * 始めに約2m せり上がってから沈んだ) への構造対策。可視沈下が
    * 一度でも進んだ (physVisSink > 0.02) 建物は、以後この落下の間
@@ -325,6 +470,34 @@ export function poseBldPhys(e) {
       e.physGuardHits = (e.physGuardHits || 0) + 1;
     }
   }
+  /* v43 追加工事: 可視沈下の解放 (引き込み傾き)。未確定かつ立位
+   * の間だけ、リフトに相殺された内部進行 (hidden) を支点まわり
+   * の追加傾きとして姿勢へ出す (bldReleaseTilt 参照)。確定判定
+   * が使う physVisSink は上の標準姿勢の値のまま変えず、解放は
+   * 見た目だけに効かせる。解放姿勢でも地面リフトを解き直すため
+   * 地面めり込みは 0 のまま。解放で原点が標準姿勢より上へ出る
+   * フレームは解放自体を捨てる (建物を持ち上げることはしない) */
+  if (!e.sinkCommit && !e.physToppled) {
+    const hidden = e.physSink - e.physVisSink;
+    if (hidden > 0.005) {
+      const rel = bldReleaseTilt(e, hidden);
+      if (rel > 0.0005) {
+        _pvStd.copy(_pv); _qStd.copy(_q2);
+        buildPose(e.physAng + rel);
+        const liftR = hullLiftGround(e, _pv, _q2, true);
+        if (liftR > 0.002) _pv.y += liftR;
+        if (_pv.y <= _pvStd.y + 0.001) {
+          e.physRelAng = rel;
+        } else {
+          e.relDbg = 8;
+          _pv.copy(_pvStd); _q2.copy(_qStd);
+        }
+      }
+    }
+  }
+  // 描画姿勢ベースの沈下量 (原点の実際の下降)。検証用: 解放が効く
+  // 場面では physVisSink より大きくなる (目に見える沈みの実量)
+  e.physDrawSink = Math.max(0, e.fromY - _pv.y);
   // v32: 確定済みは自前の解 (凍結リフト込み) を最終姿勢とし、
   // applyEdiblePose 内の最終地面拘束で二重に押し戻さない
   // (縦落ち rest 等と同じ __groundLiftDone の使い方)
@@ -354,6 +527,12 @@ export function updateBldFall(e, dt) {
   const cov = s.cov;
   e.physCov = cov;
   const D = holeState.displayD;
+  // v43: このフレームの穴サイズ連動係数と、覆われ率連動のブレーキ
+  // 先行量。sizeK は音の長さ (fallTotalOf) からも参照されるため
+  // e.bldK へ置く
+  const sizeK = bldSizeK(e, D);
+  e.bldK = sizeK;
+  const brakeLead = bldBrakeLead(cov);
   // 短辺が穴径に収まるか (物理的に穴へ入れるか)。収まらない間は
   // 沈下もスライドも進めない (横たわって静止し、地面へは沈まない)
   const shortSide = e.physToppled ? (e.fpW ?? e.size)
@@ -476,18 +655,20 @@ export function updateBldFall(e, dt) {
   // v32: 余裕量は 0.35m → BLD_BRAKE_LEAD (1.0m)。0.35 では
   // スライドで中心へ寄せている間も沈下積分が凍結し、可視沈下 0
   // の「立ったまま横滑り」が続いていた。漏れ止めの上限自体は残す
-  if (e.physBrake && e.physSink <= e.physVisSink + BLD_BRAKE_LEAD) e.physBrake = false;
+  // v43: 余裕量は brakeLead (覆われ率連動、0.1〜1.2m) を使う
+  if (e.physBrake && e.physSink <= e.physVisSink + brakeLead) e.physBrake = false;
   // v21: 沈下速度の上限を姿勢の垂直寸法に連動させる (高い建物
   // ほど沈む距離が長く、一律 14 m/s では所要時間が延びすぎた。
   // 最高層でも総所要が 3 秒に収まるよう係数を決めた)
-  const vCap = Math.min(85, 14 + (e.vertH || e.height || 8) * 0.55);
+  // v43: 上限にも sizeK を掛ける (加速度だけ上げると上限で頭打ち)
+  const vCap = Math.min(85, 14 + (e.vertH || e.height || 8) * 0.55) * sizeK;
   if (e.sinkCommit) {
     // v32: 確定後は覆われ率に依らず全量で加速し、穴が離れても
     // 止まらない (ブレーキも効かせない)。確定した落下は速く、
     // 必ず落ち切ることが「復活」も「半分沈んだまま」も消す
-    e.physSinkVel = Math.min(vCap, e.physSinkVel + BLD_G_SINK * dt);
+    e.physSinkVel = Math.min(vCap, e.physSinkVel + BLD_G_SINK * sizeK * dt);
   } else if (canSink && cov > 0.02 && !e.physBrake) {
-    e.physSinkVel = Math.min(vCap, e.physSinkVel + BLD_G_SINK * cov * dt);
+    e.physSinkVel = Math.min(vCap, e.physSinkVel + BLD_G_SINK * sizeK * cov * dt);
   } else {
     e.physSinkVel *= Math.max(0, 1 - 4 * dt);
   }
@@ -529,7 +710,10 @@ export function updateBldFall(e, dt) {
    * 毎フレーム漏れていた。ラッチ中は加速自体を通さない */
   // v32: ラッチの余裕量は BLD_BRAKE_LEAD (1.0m) へ広げ、確定後は
   // ラッチ自体を掛けない (確定した落下は穴が離れても止まらない)
-  if (!e.sinkCommit && e.physSink > e.physVisSink + BLD_BRAKE_LEAD) { e.physSinkVel = 0; e.physBrake = true; }
+  // v43: 余裕量は brakeLead (覆われ率連動)。覆われ率が下がれば
+  // 先行量も縮み、溜まった内部進行は保持したまま (巻き戻さない)
+  // 再びラッチが掛かる。位置・姿勢の復元は従来経路のまま
+  if (!e.sinkCommit && e.physSink > e.physVisSink + brakeLead) { e.physSinkVel = 0; e.physBrake = true; }
   e.bldSink = e.physVisSink;
   // v29: スライドの書き戻し。スライド量を論理位置 e.pos へ同期
   // する。旧実装は physBasePos が再開始のたびに e.pos から作り

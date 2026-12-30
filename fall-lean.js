@@ -1,14 +1,14 @@
 // fall-lean.js — 傾き (lean) ・倒れ (topple) ・揺れ (wobble) と静置の精算
 // v31: fall.js から責務単位で分割したモジュール。分割に伴う移動と import/export の付け替えのみで、ロジックは変更していない。
 import * as THREE from 'three';
-import { simTime } from './traffic.js?v=42';
-import { holeState } from './hole.js?v=42';
-import { sfxTopple } from './audio.js?v=42';
-import { COV_ENTER, COV_FULL, REST_LIFT_RATE, TILT_MAX, _pv, _q2, _tiltQ, edibleTransform, logSwallow } from './fall-shared.js?v=42';
-import { startSwallow } from './fall.js?v=42';
-import { commitCovered, coverageOf, fitsCutLoose, judgePos } from './fall-gates.js?v=42';
-import { applyEdiblePose } from './fall-pose.js?v=42';
-import { RIM_IN, hullLift, hullLiftGround, hullMinClear } from './fall-geom.js?v=42';
+import { simTime } from './traffic.js?v=43';
+import { holeState } from './hole.js?v=43';
+import { sfxTopple } from './audio.js?v=43';
+import { COV_ENTER, COV_FULL, REST_LIFT_RATE, TILT_MAX, _pv, _q2, _tiltQ, edibleTransform, logSwallow } from './fall-shared.js?v=43';
+import { startSwallow } from './fall.js?v=43';
+import { commitCovered, coverageOf, fitsCutLoose, judgePos } from './fall-gates.js?v=43';
+import { applyEdiblePose } from './fall-pose.js?v=43';
+import { RIM_IN, hullLift, hullLiftGround, hullMinClear } from './fall-geom.js?v=43';
 
 // 倒れるアニメーションの開始。可否は updateSwallow の揺れ接触側で判定し、
 // ここでは開始時の姿勢・支点・軸を固定する。支点は穴側の接地端、
