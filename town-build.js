@@ -2,12 +2,12 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { TILE, hash2 } from './config.js?v=43';
-import { patchGroundMaterial, renderer, scene } from './engine.js?v=43';
-import { M, loadModel, place, setLoadProgress } from './loader.js?v=43';
-import { defEdibles, flushInstanced, placeI } from './edibles.js?v=43';
-import { BLOCKS, DT_CENTER, ROAD_XS, ROAD_ZS, TILE_MAX, TILE_MIN, ZONES, blockOf, isRoadT, prepareRoofVariants, roadDir } from './town-data.js?v=43';
-import { initTraffic } from './traffic.js?v=43';
+import { TILE, hash2 } from './config.js?v=44';
+import { patchGroundMaterial, renderer, scene } from './engine.js?v=44';
+import { M, loadModel, place, setLoadProgress } from './loader.js?v=44';
+import { defEdibles, flushInstanced, placeI } from './edibles.js?v=44';
+import { BLOCKS, DT_CENTER, ROAD_XS, ROAD_ZS, TILE_MAX, TILE_MIN, ZONES, blockOf, isRoadT, prepareRoofVariants, roadDir } from './town-data.js?v=44';
+import { initTraffic } from './traffic.js?v=44';
 
 export async function buildCity() {
   const paths = {
@@ -278,6 +278,7 @@ export async function buildCity() {
   defEdibles(M);
   buildTiles();
   buildBlocks();
+  buildMarketStreet(); // v44: 商店街・市場大区画 (内側十字路の歩行者専用ストリート)
   for (const [pbc, pbr] of PARK_BLOCKS) buildPark(pbc, pbr);
   buildWater();
   buildStreetProps();
@@ -297,13 +298,21 @@ export async function buildCity() {
 }
 
 /* ----- road + pavement tiles ----- */
+/* v44: 商店街・市場大区画 (東の S/M 2x2 ブロック) の内側十字路は
+ * 歩行者専用ストリート。対象タイルは縦アーム (tx=10, tz=-5..1) と
+ * 横アーム (tz=-2, tx=7..13) で、交点タイル (10,-2) を含む。
+ * 地面は舗装タイル (tileLow) に差し替え、設えは buildMarketStreet が
+ * 一括で行う。車両経路の閉鎖は traffic.js の segClosed 側 */
+export const isPedStreetTile = (tx, tz) =>
+  (tx === 10 && tz >= -5 && tz <= 1) || (tz === -2 && tx >= 7 && tx <= 13);
 export function buildTiles() {
   for (let tx = TILE_MIN; tx <= TILE_MAX; tx++) for (let tz = TILE_MIN; tz <= TILE_MAX; tz++) {
     const x = tx * TILE, z = tz * TILE;
     const vRoad = isRoadT(tx), hRoad = isRoadT(tz);
     const [bc, br] = blockOf(tx, tz);
     const zone = (!vRoad && !hRoad && bc >= 0 && br >= 0) ? ZONES[br][bc] : null;
-    if (vRoad && hRoad) placeI(M.roadCross, x, z, 0, TILE, { cast: false });
+    if (isPedStreetTile(tx, tz)) placeI(M.tileLow, x, z, 0, TILE, { cast: false }); // v44: 歩行者専用ストリートの舗装
+    else if (vRoad && hRoad) placeI(M.roadCross, x, z, 0, TILE, { cast: false });
     else if (vRoad) {
       const nearCross = isRoadT(tz - 1) || isRoadT(tz + 1);
       placeI(nearCross ? M.roadCrossing : M.roadStraight, x, z, Math.PI / 2, TILE, { cast: false });
@@ -710,6 +719,67 @@ export function buildBlocks() {
   }
 }
 
+/* ----- v44: 商店街・市場大区画 (東の S/M 2x2 ブロック + 内側十字路) -----
+ * 大区画配分案 (改訂版) の第1か所。既存の市場クラスタ (bc7-8 / br4-5)
+ * を、内側の十字路を歩行者専用ストリート化して一続きの区画にする。
+ * 地面の舗装化は buildTiles、沿道小物の除外は buildStreetProps、
+ * 駐車の除外は buildParked、車両経路の閉鎖は traffic.js が担う。
+ * ここではストリートの設えだけを行う: 屋台を両側に等間隔で並べ、
+ * 箱・テーブル・カートをセットで添える (M 区画の売り場レイアウトと
+ * 同じ流儀)。屋台の位置は信号ポール (交点四隅 ±4.7) と街路灯
+ * (76.4,-32 / 76.4,0 / 64,-19.6 / 96,-19.6) を避けて決めてある。
+ * 配置は全て決定的で、既存ブロックの抽選列 (poolIdx) には触らない。
+ * 小物は全て長辺 3.2m 以下 = 序盤の穴で飲める密度の餌場にする */
+export function buildMarketStreet() {
+  const P = (model, x, z, rotY = 0, scale = 1, opts = {}) => placeI(model, x, z, rotY, scale, opts);
+  const stallKinds = [[M.magStand, 1.15], [M.foodCart, 1.1], [M.noodleCart, 1.05], [M.popcorn, 1.1], [M.newsStand, 1.05]];
+  let si = 0;
+  // 屋台1件分: 本体 + 軸方向の横に箱 (半数は2段目、時々もう1個) +
+  // 中心側の前にテーブル席 / カート / 鉢植え (M 区画と同じセット構成)。
+  // (ax,az) = ストリート軸方向、(fx,fz) = ストリート中心方向の単位ベクトル
+  const stall = (cx, cz, face, ax, az, fx, fz) => {
+    const i = si++;
+    const [sm, ss] = stallKinds[i % stallKinds.length];
+    P(sm, cx, cz, face, ss);
+    const h = hash2(i * 7.3, 4.1);
+    P(M.crate, cx + ax * 2.05, cz + az * 2.05, face, 1.5, { cast: false });
+    if (h < 0.55) P(M.crate, cx + ax * 2.05, cz + az * 2.05, face, 1.5, { cast: false, y: 0.51 });
+    else if (h < 0.8) P(M.crate, cx + ax * 3.35, cz + az * 3.35, face, 1.5, { cast: false });
+    const gx = cx + fx * 1.95, gz = cz + fz * 1.95;
+    if (h < 0.38) P(M.cafeTables, gx, gz, face, 1.05, { cast: false });
+    else if (h < 0.62) P(M.shopCart, gx, gz, face, 1, { cast: false });
+    else if (h < 0.8) P(M.potPlant, gx, gz, h * 6.28, 1, { cast: false });
+  };
+  // 縦アーム (x=80): 西側は中心方向 +x、東側は -x。中央の交差点プラザ
+  // (|z+16| < 5.5) は屋台を置かず広場として開ける
+  for (const z of [-40, -34.5, -29, -23.5, -5.5, 5.5]) stall(77.25, z, Math.PI / 2, 0, 1, 1, 0);
+  for (const z of [-37, -31.5, -26, -8, -2.5, 3, 8.5]) stall(82.75, z, -Math.PI / 2, 0, 1, -1, 0);
+  // 横アーム (z=-16): 北側は中心方向 +z、南側は -z。プラザ (|x-80| < 5.5) は開ける
+  for (const x of [56.5, 61.5, 67.5, 73, 87, 92.5, 98.5, 104]) stall(x, -18.75, 0, 1, 0, 0, 1);
+  for (const x of [59, 64.5, 70, 88.5, 94, 99.5, 105]) stall(x, -13.25, Math.PI, 1, 0, 0, -1);
+  // 交差点プラザ (80,-16): トーテムを中心に、対角プランターとベンチ、
+  // テーブル席で「市場の真ん中」にする
+  P(M.totem, 80, -16, Math.PI / 4, 1.1, { cast: false });
+  for (const [ox, oz] of [[-6.4, -6.4], [6.4, -6.4], [-6.4, 6.4], [6.4, 6.4]])
+    P(M.planter, 80 + ox, -16 + oz, 0, 1.1, { cast: false });
+  P(M.parkBench, 75.9, -16, Math.PI / 2, 1, { cast: false });
+  P(M.parkBench, 84.1, -16, -Math.PI / 2, 1, { cast: false });
+  P(M.cafeTables, 77.2, -12.9, 0.5, 1.05, { cast: false });
+  P(M.cafeTables, 82.8, -19.1, -0.4, 1.05, { cast: false });
+  // 出入口の街路樹と、隙間の家具 (ベンチ・自販機・ゴミ箱・自転車)
+  P(M.streetTree, 76.7, -43.5, 0.4, 1, { cast: false });
+  P(M.streetTree, 83.3, 11.5, 2.1, 1, { cast: false });
+  P(M.streetTree, 53.5, -12.7, 1.2, 1, { cast: false });
+  P(M.streetTree, 106.5, -19.3, 2.8, 1, { cast: false });
+  P(M.parkBench, 77.25, -14, Math.PI / 2, 1, { cast: false });
+  P(M.parkBench, 82.75, -18.2, -Math.PI / 2, 1, { cast: false });
+  P(M.vending, 77.25, 10.8, Math.PI / 2, 1, { cast: false });
+  P(M.vending, 53.2, -13.4, Math.PI / 2, 1, { cast: false });
+  P(M.trashBin, 82.75, -22.3, 0, 1, { cast: false });
+  P(M.trashBin, 61.8, -13.2, 0, 1, { cast: false });
+  P(M.bicycle, 77.3, -44.3, Math.PI / 2, 1, { cast: false });
+}
+
 /* ----- park blocks: local u,v in [-12,12] (3-tile block = 24m) ----- */
 export const PARK_BLOCKS = [[2, 5], [4, 7]]; // [bc, br] — ZONES の 'P' と一致させる (v16: 添字 +1/+1。タイル範囲は従来と同一)
 export const parkCenter = (bc, br) => {
@@ -824,6 +894,7 @@ export function buildStreetProps() {
   for (let tx = TILE_MIN; tx <= TILE_MAX; tx++) for (let tz = TILE_MIN; tz <= TILE_MAX; tz++) {
     const vRoad = isRoadT(tx) && !isRoadT(tz), hRoad = isRoadT(tz) && !isRoadT(tx);
     if (!vRoad && !hRoad) continue;
+    if (isPedStreetTile(tx, tz)) continue; // v44: 歩行者専用ストリート内は buildMarketStreet が一括で設える
     const nearCross = isRoadT(tz - 1) || isRoadT(tz + 1) || isRoadT(tx - 1) || isRoadT(tx + 1);
     const x = tx * TILE, z = tz * TILE;
     for (const side of [-1, 1]) {
@@ -1018,6 +1089,7 @@ export function buildParked() {
   const park = (x, z, rotY) => { const [m, s] = carModels[ci++ % carModels.length]; placeI(m, x, z, rotY, s, { cast: true }); };
   for (const X of ROAD_XS) for (let z = -162; z <= 162; z += 15) {
     if (ROAD_ZS.some(nz => Math.abs(z - nz) < 8)) continue;
+    if (X === 80 && z > -48 && z < 16) continue; // v44: 歩行者専用ストリート (縦アーム) には駐車しない
     const h = hash2(X * 1.3, z * 2.9);
     if (h < 0.42) continue;
     const side = h > 0.71 ? 1 : -1;
@@ -1025,6 +1097,7 @@ export function buildParked() {
   }
   for (const Z of ROAD_ZS) for (let x = -162; x <= 162; x += 15) {
     if (ROAD_XS.some(nx => Math.abs(x - nx) < 8)) continue;
+    if (Z === -16 && x > 48 && x < 112) continue; // v44: 歩行者専用ストリート (横アーム) には駐車しない
     const h = hash2(x * 2.9, Z * 1.3);
     if (h < 0.42) continue;
     const side = h > 0.71 ? 1 : -1;

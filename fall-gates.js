@@ -1,10 +1,10 @@
 // fall-gates.js — 覆われ率と入口ゲート (飲み込み可否の判定群)
 // v31: fall.js から責務単位で分割したモジュール。分割に伴う移動と import/export の付け替えのみで、ロジックは変更していない。
 import * as THREE from 'three';
-import { holeState, pitDepthFor } from './hole.js?v=43';
-import { sfxDrop } from './audio.js?v=43';
-import { COV_FULL, edibleTransform, fallClassOf, fallSplitOf, fallTotalOf } from './fall-shared.js?v=43';
-import { CUT_R, RIM_IN, _bpV, collectHullPts, computeBasePts } from './fall-geom.js?v=43';
+import { holeState, pitDepthFor } from './hole.js?v=44';
+import { sfxDrop } from './audio.js?v=44';
+import { COV_FULL, edibleTransform, fallClassOf, fallSplitOf, fallTotalOf } from './fall-shared.js?v=44';
+import { CUT_R, RIM_IN, _bpV, collectHullPts, computeBasePts } from './fall-geom.js?v=44';
 
 /* ---------- v26: ポール類のまっすぐ沈下 (poleVert) ----------
  * v25 の倒れ込み経路 (poleTip: 支点回転で最大約81°まで倒してから

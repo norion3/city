@@ -2,15 +2,15 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { TILE } from './config.js?v=43';
-import { renderer, scene } from './engine.js?v=43';
-import { loadGltf, setLoadProgress } from './loader.js?v=43';
-import { edibles, regEdible } from './edibles.js?v=43';
-import { holeState } from './hole.js?v=43'; // v39 項目2: 間引きの距離判定 (循環 import だが使用は実行時のみ)
-import { BLOCKS } from './town-data.js?v=43';
-import { animals } from './animals.js?v=43';
-import { _obbDepth, _staticOBB } from './fall.js?v=43';
-import { clearFallFlags } from './ui.js?v=43';
+import { TILE } from './config.js?v=44';
+import { renderer, scene } from './engine.js?v=44';
+import { loadGltf, setLoadProgress } from './loader.js?v=44';
+import { edibles, regEdible } from './edibles.js?v=44';
+import { holeState } from './hole.js?v=44'; // v39 項目2: 間引きの距離判定 (循環 import だが使用は実行時のみ)
+import { BLOCKS } from './town-data.js?v=44';
+import { animals } from './animals.js?v=44';
+import { _obbDepth, _staticOBB } from './fall.js?v=44';
+import { clearFallFlags } from './ui.js?v=44';
 
 export const PEOPLE = [
   { path: 'assets/people/man-blue.glb', clip: 'andar', phi: 0, scale: 0.96 },
@@ -289,6 +289,12 @@ export async function buildWalkers() {
     [10, blockRing(2, 6), -1, 1.4, 0.35],  // W residential 2
     [7, blockRing(6, 6), 1, 1.3, 0.55],    // market east 2
     [1, blockRing(6, 6), -1, 1.5, 0.9],    // market east 3
+    // v44: 商店街・市場大区画の賑わい追加。対象4ブロックの既存リングに
+    // 位相違いで増員する (ストリート内は STAND_SPOTS の立ち止まる人が担う)
+    [9, blockRing(7, 4), 1, 1.4, 0.42],    // shopping street NW
+    [12, blockRing(8, 4), -1, 1.35, 0.18], // market N 3
+    [3, blockRing(7, 5), 1, 1.45, 0.66],   // amusement S
+    [13, blockRing(8, 5), -1, 1.3, 0.88],  // market plaza 2
   ];
   // v16: 種ごとに1回だけパースし、個体は cloneSkinned で複製する
   const parsedPeople = new Map();
@@ -400,6 +406,17 @@ export const STAND_SPOTS = [
   [10, -89, 1, -1.8],    // 公園1 (東側)
   [13, -90, -6, 2.6],    // 公園1 (池の近く)
   [6, -25, 64, 0.4],     // 公園2 (東側、子供)
+  // v44: 商店街・市場の店員と買い物客 (歩行者専用ストリート内)。
+  // 店員は屋台の脇、買い物客は屋台の前 (中心側・軸方向にずらして
+  // 屋台前のテーブル/カートと重ならない位置)、プラザに立ち話の2人
+  [7, 79.6, -27.6, -Math.PI / 2],   // 店員: 縦アーム西の屋台 (z=-29) の前 (kcShopping の壁面を避けストリート側)
+  [8, 83.1, -33.6, -Math.PI / 2],   // 店員: 縦アーム東の屋台 (z=-31.5) の脇 (箱の反対側)
+  [0, 78.6, -22.05, -Math.PI / 2],  // 買い物客: 西の屋台 (z=-23.5) の前
+  [10, 81.4, -3.95, Math.PI / 2],   // 買い物客: 東の屋台 (z=-2.5) の前
+  [13, 65.75, -17.4, Math.PI],      // 買い物客: 横アーム北の屋台 (x=67.5) の前
+  [6, 95.75, -14.6, 0],             // 買い物客: 横アーム南の屋台 (x=94) の前 (子供)
+  [3, 82.6, -13.2, -2.2],           // プラザで立ち話
+  [5, 77.4, -18.9, 0.9],            // プラザで立ち話 2
 ];
 export function respawnStander(w) {
   w.obj.visible = true;

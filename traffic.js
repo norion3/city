@@ -2,11 +2,11 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { hash2 } from './config.js?v=43';
-import { scene } from './engine.js?v=43';
-import { EDIBLE_DEFS, clearFallFlags, regEdible } from './edibles.js?v=43'; // v27 (B-5): clearFallFlags は edibles.js 定義 (ui.js 経由だと循環 import の評価順が壊れる)
-import { ROAD_XS, ROAD_ZS } from './town-data.js?v=43';
-import { groundYAt } from './hole.js?v=43'; // v33 項目3: 走行車の接地 (hole.js とは元々 simTime で循環)
+import { hash2 } from './config.js?v=44';
+import { scene } from './engine.js?v=44';
+import { EDIBLE_DEFS, clearFallFlags, regEdible } from './edibles.js?v=44'; // v27 (B-5): clearFallFlags は edibles.js 定義 (ui.js 経由だと循環 import の評価順が壊れる)
+import { ROAD_XS, ROAD_ZS } from './town-data.js?v=44';
+import { groundYAt } from './hole.js?v=44'; // v33 項目3: 走行車の接地 (hole.js とは元々 simTime で循環)
 
 export const LANE = 1.2;
 export const STOP_D = 5.4;
@@ -18,6 +18,17 @@ for (let j = 0; j < NZ; j++) for (let i = 0; i < NX; i++) NODES.push({ i, j, x: 
 export function neighborNode(node, dir) {
   const d = DIRS[dir], i = node.i + d.x, j = node.j + d.z;
   return (i < 0 || i >= NX || j < 0 || j >= NZ) ? null : NODES[j * NX + i];
+}
+/* v44: 商店街・市場大区画 (東) の内側十字路は歩行者専用ストリートとし、
+ * 車両の経路から外す。閉鎖区間は交点 (80,-16) を挟む4区間:
+ *   (80,-48)-(80,-16) / (80,-16)-(80,16) / (48,-16)-(80,-16) / (80,-16)-(112,-16)
+ * ノード添字では (7,3)-(7,4) / (7,4)-(7,5) / (6,4)-(7,4) / (7,4)-(8,4)。
+ * decideTurn の出口選択と initTraffic の初期配置エッジから除外する。
+ * 閉鎖しても関係する各交点には残り出口が2方向以上あり、町の
+ * 到達可能性は保たれる (交点 (80,-16) 自体へは到達しなくなる) */
+export const PED_SEG_KEYS = new Set(['7,3|7,4', '7,4|7,5', '6,4|7,4', '7,4|8,4']);
+export function segClosed(a, b) {
+  return PED_SEG_KEYS.has(`${a.i},${a.j}|${b.i},${b.j}`) || PED_SEG_KEYS.has(`${b.i},${b.j}|${a.i},${a.j}`);
 }
 export function lanePoint(node, dir, dist) {
   const d = DIRS[dir];
@@ -79,7 +90,11 @@ export function makeCarSegToStop(car, fromNode, dir) {
 }
 export function decideTurn(car) {
   const B = car.endNode, dir = car.dir;
-  const exits = Object.keys(DIRS).filter(d => neighborNode(B, d) && d !== REV[dir]);
+  // v44: 歩行者専用ストリートの閉鎖区間へ出る出口は選ばない
+  const exits = Object.keys(DIRS).filter(d => {
+    const n = neighborNode(B, d);
+    return n && d !== REV[dir] && !segClosed(B, n);
+  });
   const nd = exits[Math.floor(Math.random() * exits.length)];
   if (nd === dir) {
     // v15.1 (項目3): 直進時は交差点ボックス内 (-STOP_D → +STOP_D) も
@@ -103,7 +118,10 @@ export function decideTurn(car) {
 }
 export function initTraffic(carModels) {
   const edges = [];
-  for (const n of NODES) for (const d of Object.keys(DIRS)) if (neighborNode(n, d)) edges.push([n, d]);
+  for (const n of NODES) for (const d of Object.keys(DIRS)) {
+    const nn = neighborNode(n, d);
+    if (nn && !segClosed(n, nn)) edges.push([n, d]); // v44: 閉鎖区間は初期配置からも外す
+  }
   const picks = [0, 11, 23, 34, 46, 57, 69, 80, 92, 103, 115, 126, 138, 149, 161, 172, 184, 195, 207, 218,
     // v6: 走行車 20→30台 (賑わい追加)。既存と重ならないエッジから補充
     6, 17, 29, 40, 52, 63, 75, 86, 98, 109];
