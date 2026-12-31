@@ -2,15 +2,15 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { TILE } from './config.js?v=44';
-import { renderer, scene } from './engine.js?v=44';
-import { loadGltf, setLoadProgress } from './loader.js?v=44';
-import { edibles, regEdible } from './edibles.js?v=44';
-import { holeState } from './hole.js?v=44'; // v39 項目2: 間引きの距離判定 (循環 import だが使用は実行時のみ)
-import { BLOCKS } from './town-data.js?v=44';
-import { animals } from './animals.js?v=44';
-import { _obbDepth, _staticOBB } from './fall.js?v=44';
-import { clearFallFlags } from './ui.js?v=44';
+import { TILE } from './config.js?v=45';
+import { renderer, scene } from './engine.js?v=45';
+import { loadGltf, setLoadProgress } from './loader.js?v=45';
+import { edibles, regEdible } from './edibles.js?v=45';
+import { holeState } from './hole.js?v=45'; // v39 項目2: 間引きの距離判定 (循環 import だが使用は実行時のみ)
+import { BLOCKS } from './town-data.js?v=45';
+import { animals } from './animals.js?v=45';
+import { _obbDepth, _staticOBB } from './fall.js?v=45';
+import { clearFallFlags } from './ui.js?v=45';
 
 export const PEOPLE = [
   { path: 'assets/people/man-blue.glb', clip: 'andar', phi: 0, scale: 0.96 },
@@ -148,7 +148,7 @@ export async function buildWalkers() {
     [3, blockRing(7, 2), 1, 1.5, 0.7],     // NE
     [5, blockRing(3, 8), -1, 1.4, 0.25],   // S residential
     [9, blockRing(9, 8), 1, 1.35, 0.9],    // SE corner
-    [0, blockRing(1, 8), -1, 1.45, 0.35],  // SW corner
+    [0, [[-132, 92], [-84, 92], [-84, 140], [-132, 140]], -1, 1.45, 0.35],  // v45: 大公園の外周園路ループ (旧: SW corner リング)
     [7, blockRing(4, 5), 1, 1.3, 0.65, 1],    // park 1 east
     [11, blockRing(6, 5), -1, 1.5, 0.5],   // market west
     [2, blockRing(8, 6), 1, 1.4, 0.8],     // E market south
@@ -198,7 +198,7 @@ export async function buildWalkers() {
     [3, blockRing(0, 7), 1, 1.4, 0.25],    // W outer
     [7, blockRing(0, 4), -1, 1.3, 0.6, 1],   // W outer 2
     [10, blockRing(0, 2), 1, 1.45, 0.45],  // NW outer
-    [13, blockRing(1, 8), -1, 1.35, 0.9],  // SW residential outer
+    [13, [[-122, 106], [-102, 106], [-102, 130], [-122, 130]], -1, 1.35, 0.9],  // v45: 大公園の内側ループ (旧: SW residential outer リング。池と遊具を避けた矩形)
     [7, blockRing(9, 5), 1, 1.5, 0.05],    // E market outer
     [8, blockRing(5, 0), -1, 1.4, 0.65],  // N solo tower south
     [9, blockRing(4, 1), 1, 1.3, 0.2],     // N downtown fringe 2
@@ -295,6 +295,15 @@ export async function buildWalkers() {
     [12, blockRing(8, 4), -1, 1.35, 0.18], // market N 3
     [3, blockRing(7, 5), 1, 1.45, 0.66],   // amusement S
     [13, blockRing(8, 5), -1, 1.3, 0.88],  // market plaza 2
+    // v45: 大公園大区画の賑わい追加 (+6)。外周園路・十字園路・遊具
+    // 広場の周りのループで、池と遊具のフットプリントを避けた矩形に
+    // してある (既存の公園内ループと同じ流儀)
+    [3, [[-132, 92], [-84, 92], [-84, 140], [-132, 140]], 1, 1.3, 0.55],   // big park perimeter 2
+    [10, [[-132, 92], [-84, 92], [-84, 140], [-132, 140]], -1, 1.45, 0.12], // big park perimeter 3
+    [9, [[-132, 114], [-84, 114], [-84, 118], [-132, 118]], 1, 1.35, 0.7],  // big park cross path E-W
+    [12, [[-110, 92], [-106, 92], [-106, 140], [-110, 140]], -1, 1.4, 0.3], // big park cross path N-S
+    [6, [[-130, 93], [-101, 93], [-101, 109], [-130, 109]], 1, 1.55, 0.45], // big park playground loop (kid)
+    [5, [[-122, 106], [-102, 106], [-102, 130], [-122, 130]], -1, 1.5, 0.8], // big park inner loop 2
   ];
   // v16: 種ごとに1回だけパースし、個体は cloneSkinned で複製する
   const parsedPeople = new Map();
@@ -417,6 +426,15 @@ export const STAND_SPOTS = [
   [6, 95.75, -14.6, 0],             // 買い物客: 横アーム南の屋台 (x=94) の前 (子供)
   [3, 82.6, -13.2, -2.2],           // プラザで立ち話
   [5, 77.4, -18.9, 0.9],            // プラザで立ち話 2
+  // v45: 大公園の立ち止まる人 (+6)。池のベンチ脇・中央広場・遊具の
+  // 見守り・ピクニック・パーゴラ脇 (配置の検証は v44 と同じ
+  // クリアランス実測で行う)
+  [0, -90.5, 109.8, -2.85],         // 池のベンチ脇 (縁石から離して配置)
+  [8, -114.5, 109.5, 0.8],          // 中央広場 (バンドスタンド向き)
+  [10, -116, 93.3, -0.7],           // 遊具広場の見守り (北の芝生)
+  [6, -125, 109.5, 0.5],            // 遊具広場の南 (子供)
+  [3, -125, 126.8, -0.7],           // ピクニックテーブル脇
+  [13, -89.5, 128, -0.7],           // パーゴラ脇
 ];
 export function respawnStander(w) {
   w.obj.visible = true;

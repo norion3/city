@@ -2,12 +2,12 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { TILE, hash2 } from './config.js?v=44';
-import { patchGroundMaterial, renderer, scene } from './engine.js?v=44';
-import { M, loadModel, place, setLoadProgress } from './loader.js?v=44';
-import { defEdibles, flushInstanced, placeI } from './edibles.js?v=44';
-import { BLOCKS, DT_CENTER, ROAD_XS, ROAD_ZS, TILE_MAX, TILE_MIN, ZONES, blockOf, isRoadT, prepareRoofVariants, roadDir } from './town-data.js?v=44';
-import { initTraffic } from './traffic.js?v=44';
+import { TILE, hash2 } from './config.js?v=45';
+import { patchGroundMaterial, renderer, scene } from './engine.js?v=45';
+import { M, loadModel, place, setLoadProgress } from './loader.js?v=45';
+import { defEdibles, flushInstanced, placeI } from './edibles.js?v=45';
+import { BLOCKS, DT_CENTER, ROAD_XS, ROAD_ZS, TILE_MAX, TILE_MIN, ZONES, blockOf, isRoadT, prepareRoofVariants, roadDir } from './town-data.js?v=45';
+import { initTraffic } from './traffic.js?v=45';
 
 export async function buildCity() {
   const paths = {
@@ -279,6 +279,7 @@ export async function buildCity() {
   buildTiles();
   buildBlocks();
   buildMarketStreet(); // v44: 商店街・市場大区画 (内側十字路の歩行者専用ストリート)
+  buildBigPark(); // v45: 大公園大区画 (南西の住宅 2x2 ブロック + 内側十字路を閉じた一続きの敷地)
   for (const [pbc, pbr] of PARK_BLOCKS) buildPark(pbc, pbr);
   buildWater();
   buildStreetProps();
@@ -303,6 +304,20 @@ export async function buildCity() {
  * 横アーム (tz=-2, tx=7..13) で、交点タイル (10,-2) を含む。
  * 地面は舗装タイル (tileLow) に差し替え、設えは buildMarketStreet が
  * 一括で行う。車両経路の閉鎖は traffic.js の segClosed 側 */
+/* ----- v45: 大公園大区画 (南西の住宅 2x2 ブロック + 内側十字路) -----
+ * 大区画配分案 (改訂版) の第2か所。対象は住宅ブロック (bc1-2 / br8-9)
+ * と、その内側十字路 (縦 x=-112 / 横 z=112、中心交点 (-112,112))。
+ * 内側の道路は閉じて一続きの敷地にする (設えは buildBigPark)。
+ * 地面は既存の公園と同じく芝生 (ベース地面) を見せ、地面高さの
+ * 公園登録は hole.js の parkAreas へ BIG_PARK_AREA で渡す。
+ * 車両経路の閉鎖は traffic.js の segClosed 側 (中心ノード (1,8)) */
+export const BIG_PARK_BLOCKS = [[1, 8], [2, 8], [1, 9], [2, 9]];
+export const isBigParkBlock = (bc, br) => BIG_PARK_BLOCKS.some(([a, b]) => a === bc && b === br);
+// 敷地の地面高さ登録 (hole.js の parkAreas がブロック矩形と同じ流儀で使う)
+export const BIG_PARK_AREA = { x0: -141, x1: -75, z0: 83, z1: 149 };
+// 内側十字路のタイル (縦アーム tx=-14 / 横アーム tz=14、交点タイル含む)
+export const isBigParkRoadTile = (tx, tz) =>
+  (tx === -14 && tz >= 11 && tz <= 17) || (tz === 14 && tx >= -17 && tx <= -11);
 export const isPedStreetTile = (tx, tz) =>
   (tx === 10 && tz >= -5 && tz <= 1) || (tz === -2 && tx >= 7 && tx <= 13);
 export function buildTiles() {
@@ -311,7 +326,8 @@ export function buildTiles() {
     const vRoad = isRoadT(tx), hRoad = isRoadT(tz);
     const [bc, br] = blockOf(tx, tz);
     const zone = (!vRoad && !hRoad && bc >= 0 && br >= 0) ? ZONES[br][bc] : null;
-    if (isPedStreetTile(tx, tz)) placeI(M.tileLow, x, z, 0, TILE, { cast: false }); // v44: 歩行者専用ストリートの舗装
+    if (isBigParkRoadTile(tx, tz)) { /* v45: 大公園の内側十字路は閉鎖し、芝生のまま残す (園路は buildBigPark が敷く) */ }
+    else if (isPedStreetTile(tx, tz)) placeI(M.tileLow, x, z, 0, TILE, { cast: false }); // v44: 歩行者専用ストリートの舗装
     else if (vRoad && hRoad) placeI(M.roadCross, x, z, 0, TILE, { cast: false });
     else if (vRoad) {
       const nearCross = isRoadT(tz - 1) || isRoadT(tz + 1);
@@ -319,9 +335,10 @@ export function buildTiles() {
     } else if (hRoad) {
       const nearCross = isRoadT(tx - 1) || isRoadT(tx + 1);
       placeI(nearCross ? M.roadCrossing : M.roadStraight, x, z, 0, TILE, { cast: false });
-    } else if (zone !== 'P' && zone !== 'H' && zone !== 'J' && zone !== 'K') {
+    } else if (zone !== 'P' && zone !== 'H' && zone !== 'J' && zone !== 'K' && !isBigParkBlock(bc, br)) {
       // v18: H (歴史地区) / J (和風区画) / K (駐車場) は専用の地面プレートを
       // buildDistrict 側で敷くため tileLow を置かない
+      // v45: 大公園の敷地ブロックも芝生 (ベース地面) を見せるため置かない
       placeI(M.tileLow, x, z, 0, TILE, { cast: false });
     }
   }
@@ -472,6 +489,19 @@ export function buildBlocks() {
     const zone = ZONES[br][bc];
     if (zone === 'P') continue;
     const [tx0, tx1] = BLOCKS[bc], [tz0, tz1] = BLOCKS[br];
+    if (isBigParkBlock(bc, br)) {
+      // v45: 大公園の敷地。住宅は建てないが、後続区画の抽選列
+      // (poolIdx) がずれて町全体の建物が入れ替わらないよう、住宅
+      // ブロックだった場合と全く同じ順序・回数で pickFrom の
+      // 呼び出しだけ消費する (結果は捨てる。R 枝は frontage タイル
+      // でのみ pickFrom を呼ぶため、その条件もそのまま再現する)
+      for (let tx = tx0; tx <= tx1; tx++) for (let tz = tz0; tz <= tz1; tz++) {
+        const frontage = isRoadT(tx - 1) || isRoadT(tx + 1) || isRoadT(tz - 1) || isRoadT(tz + 1) ||
+          tx === TILE_MIN || tx === TILE_MAX || tz === TILE_MIN || tz === TILE_MAX;
+        if (frontage) pickFrom(housePool, tx, tz);
+      }
+      continue;
+    }
     for (let tx = tx0; tx <= tx1; tx++) for (let tz = tz0; tz <= tz1; tz++) {
       const x = tx * TILE, z = tz * TILE;
       const h = hash2(tx * 3.1, tz * 4.7);
@@ -780,6 +810,132 @@ export function buildMarketStreet() {
   P(M.bicycle, 77.3, -44.3, Math.PI / 2, 1, { cast: false });
 }
 
+/* ----- v45: 大公園 (南西の住宅 2x2 ブロック + 内側十字路) -----
+ * 大区画配分案 (改訂版) の第2か所。住宅ブロック (bc1-2 / br8-9) と
+ * 内側十字路を閉じ、56m 四方の一続きの公園にする。敷地中心は
+ * (-108,116) (ブロック bc1-2 は x -136..-80、br8-9 は z 88..144、
+ * 内側道路 x -112..-104 / z 112..120 の交点)。将来のマルチ想定
+ * スタート E (-112,112) は敷地の西寄りに含まれ、序盤の餌場になる。
+ * 構成は既存の公園 (buildPark) の語彙を敷地サイズへ広げたもの:
+ * 中央広場 (バンドスタンド + 円形リング)、北西=遊具広場、北東=池、
+ * 南西=ピクニック、南東=芝生広場。園路は外周リング + 旧道路ラインの
+ * 十字路。地面は芝生 (buildTiles が舗装を置かない)、車両経路の閉鎖は
+ * traffic.js、地面高さの公園登録は hole.js (BIG_PARK_AREA)。
+ * 配置は全て決定的で、既存ブロックの抽選列には触らない (住宅分の
+ * pickFrom 消費は buildBlocks 側で再現済み) */
+export function buildBigPark() {
+  const CX = -108, CZ = 116;
+  const P = (model, u, v, rotY = 0, scale = 1, opts = {}) => placeI(model, CX + u, CZ + v, rotY, scale, opts);
+  // 園路: 外周リング (±25.4) と十字路 (旧内側道路のライン、中央広場の
+  // リング内側は除く)
+  for (let t = -24; t <= 24; t += 2) {
+    P(M.pathTile, t, -25.4, 0, 1, { cast: false, y: 0.02 });
+    P(M.pathTile, t, 25.4, 0, 1, { cast: false, y: 0.02 });
+    P(M.pathTile, -25.4, t, 0, 1, { cast: false, y: 0.02 });
+    P(M.pathTile, 25.4, t, 0, 1, { cast: false, y: 0.02 });
+    if (Math.abs(t) > 7) {
+      P(M.pathTile, t, 0, 0, 1, { cast: false, y: 0.02 });
+      P(M.pathTile, 0, t, 0, 1, { cast: false, y: 0.02 });
+    }
+  }
+  // 中央広場: バンドスタンド + 円形リング園路 (公園2 のロータリーと同じ流儀)
+  for (let k = 0; k < 14; k++) {
+    const a = k / 14 * Math.PI * 2;
+    P(M.pathTile, Math.cos(a) * 6.4, Math.sin(a) * 6.4, -a, 1.15, { cast: false, y: 0.02 });
+  }
+  P(M.bandstand, 0, 0, Math.PI / 8, 1);
+  for (const [u, v, r] of [[-8.8, 8.8, 0.4], [8.8, 8.8, 1.2], [-8.8, -8.8, 2.1], [8.8, -8.8, 0.9]])
+    P(M.flowerBed, u, v, r, 0.9, { cast: false });
+  // 池 (北東): 既存の公園より一回り大きい円形の池 + 縁石 + ベンチ
+  {
+    const pond = new THREE.Mesh(
+      new THREE.CircleGeometry(6.2, 28),
+      patchGroundMaterial(new THREE.MeshLambertMaterial({ color: 0x3f74a8 })) // 池の水面も地面として開口を切る (buildPark と同じ)
+    );
+    pond.rotation.x = -Math.PI / 2;
+    pond.position.set(CX + 15, 0.06, CZ - 15);
+    pond.receiveShadow = true;
+    scene.add(pond);
+    // pondEdge は本来 8 枚で 1 つの池を作る扇形ピース (GLB 実測: 円弧の
+    // 中心はピース原点から -z へ 1.526、扇の半角 22.5°、水色盤 r=2.591 /
+    // 炭色リング外周 2.650 / 石リング外周 3.001)。原点を池中心から
+    // 1.526*scale の距離に置くと 8 枚の円弧が池中心と同心になり、水色盤が
+    // 中心で合わさって均等な輪になる。従来の 10 枚・半径 6.5・scale 1 では
+    // 円弧の中心が池中心から 4.97m ずれて輪が波打ち、水面 (r=6.2) と石の
+    // 縁の間に 1.2m の隙間が開いていた (実機指摘)。scale 2.1 で石リング
+    // 外周 6.30 となり、水面の縁が石リングの下に隠れる
+    for (let k = 0; k < 8; k++) {
+      const a = k / 8 * Math.PI * 2;
+      P(M.pondEdge, 15 + Math.cos(a) * 3.205, -15 + Math.sin(a) * 3.205, -a + Math.PI / 2, 2.1, { cast: false });
+    }
+    P(M.pBench, 15, -7.2, Math.PI, 1, { cast: false });
+    P(M.pBench, 7.2, -15, Math.PI / 2, 1, { cast: false });
+    P(M.pBench, 15, -22.8, 0, 1, { cast: false });
+  }
+  // 遊具広場 (北西): 安全マットの上に既存の公園と同じ遊具セット
+  for (let i = 0; i < 7; i++) for (let j = 0; j < 7; j++)
+    P((i + j) % 2 ? M.safetyM : M.safetyB, -21 + i * 2, -21 + j * 2, 0, 1, { cast: false, y: 0.015 });
+  P(M.swing, -17, -19, 0, 1); P(M.swing2, -17, -15, 0, 1);
+  P(M.slide, -13, -18, Math.PI, 1); P(M.tower, -13, -14, Math.PI * 0.75, 1);
+  P(M.seesaw, -15, -13, Math.PI / 2, 1, { cast: false });
+  P(M.roundabout, -18, -12, 0, 0.9, { cast: false });
+  P(M.monkey, -11, -16, Math.PI / 2, 1); P(M.climb, -11, -13, 0, 1);
+  P(M.rope, -15, -17, 0.5, 0.95); P(M.rocker, -12, -12, 0.8, 1, { cast: false });
+  P(M.springDuck, -19, -14, -0.6, 1, { cast: false });
+  P(M.sandpit, -18, -11, 0.2, 0.9, { cast: false });
+  // ピクニック (南西): テーブル + キオスク + 噴水
+  P(M.picnic, -19, 13, 0.3, 1, { cast: false });
+  P(M.picnic, -18, 18, -0.4, 1, { cast: false });
+  P(M.kiosk, -23.5, 6, Math.PI / 2, 1);
+  P(M.fountain, -11, 17, 0, 1, { cast: false });
+  // 芝生広場 (南東): パーゴラと花壇、動物が集まる開けた芝生を残す
+  P(M.pergola, 16, 15, 0.35, 1);
+  P(M.pBench, 16, 19.5, Math.PI, 1, { cast: false });
+  P(M.flowerBed, 21, 7, 0.2, 0.9, { cast: false });
+  P(M.flowerBed, 8, 22, 1.1, 0.9, { cast: false });
+  P(M.shrub, 12, 23, 1.1, 1.1, { cast: false });
+  P(M.shrub, 23, 17, 2.2, 1.1, { cast: false });
+  // 外周の生け垣 (出入口 = 十字路の軸上は開ける)
+  for (let t = -26; t <= 26; t += 2.6) {
+    if (Math.abs(t) <= 3) continue;
+    P(M.hedge, t, -27.4, 0, 1.2, { cast: false });
+    P(M.hedge, t, 27.4, 0, 1.2, { cast: false });
+    P(M.hedge, -27.4, t, Math.PI / 2, 1.2, { cast: false });
+    P(M.hedge, 27.4, t, Math.PI / 2, 1.2, { cast: false });
+  }
+  // 木: 外周の内側に等間隔 + 各区画の木陰 (既存の公園と同程度の密度)
+  const perim = [-21, -16, -11, -5.5, 5.5, 11, 16, 21];
+  let ti = 0;
+  const tree = (u, v) => P(ti++ % 3 === 2 ? M.pTreeC : M.pTreeB, u, v, hash2(u * 1.3, v * 1.7) * 6.28, 1.05, { cast: true });
+  for (const t of perim) { tree(t, -23.8); tree(t, 23.8); tree(-23.8, t); tree(23.8, t); }
+  for (const [u, v] of [[7, -19], [22, -7], [11, 19], [20, 10], [24, 21], [-20, 10], [-9, 21], [19, -21], [-23, -6], [8, 20]])
+    tree(u, v);
+  // 園灯: 十字路沿いと広場の角
+  for (const [u, v] of [[3, 10], [3, 19], [-3, -10], [-3, -19], [10, -3], [19, -3], [-10, 3], [-19, 3],
+    [24.6, 24.6], [-24.6, 24.6], [24.6, -24.6], [-24.6, -24.6]])
+    P(M.pLamp, u, v, 0, 1, { cast: false });
+  // ベンチ: 中央広場の周りと園路沿い
+  for (const [u, v, r] of [[6, 3.2, 0], [-6, 3.2, 0], [6, -3.2, Math.PI], [-6, -3.2, Math.PI],
+    [3.2, 6, Math.PI / 2], [-3.2, 6, -Math.PI / 2], [3.2, -6, Math.PI / 2], [-3.2, -6, -Math.PI / 2],
+    [-19, -3.4, Math.PI / 2], [19, 3.4, -Math.PI / 2]])
+    P(M.pBench, u, v, r, 1, { cast: false });
+  // 出入口の設え (南 = スタート E 側を正門らしく)
+  P(M.notice, 2.2, 26.2, 0, 1, { cast: false });
+  P(M.pBikeRack, -2.4, 26.4, 0, 1, { cast: false });
+  P(M.dogBin, -1.4, 26.6, 0, 1, { cast: false });
+  for (const [u, v] of [[3.4, 26.2], [-3.4, -26.2], [-26.2, 3.4], [26.2, -3.4]])
+    P(M.pLitter, u, v, 0, 1, { cast: false });
+  for (const [u, v] of [[2.2, 25.2], [-2.2, 25.2], [2.2, -25.2], [-2.2, -25.2], [25.2, 2.2], [25.2, -2.2], [-25.2, 2.2], [-25.2, -2.2]])
+    P(M.pBollard, u, v, 0, 1, { cast: false });
+  // 低木と花の塊 (芝生の縁)
+  for (const [u, v] of [[-3.4, 20], [3.8, -20], [-20, -3.4], [20, 3.8]])
+    P(M.shrub, u, v, hash2(v, u) * 6.28, 1.1, { cast: false });
+  P(M.clump, -6, -23, 1.2, 1.1, { cast: false });
+  P(M.clump, 23, -12, 2.4, 1.1, { cast: false });
+  P(M.flowerBush, -23, 12, 0.7, 1, { cast: false });
+  P(M.flowerBush, 12, -23.5, 1.9, 1, { cast: false });
+}
+
 /* ----- park blocks: local u,v in [-12,12] (3-tile block = 24m) ----- */
 export const PARK_BLOCKS = [[2, 5], [4, 7]]; // [bc, br] — ZONES の 'P' と一致させる (v16: 添字 +1/+1。タイル範囲は従来と同一)
 export const parkCenter = (bc, br) => {
@@ -895,6 +1051,7 @@ export function buildStreetProps() {
     const vRoad = isRoadT(tx) && !isRoadT(tz), hRoad = isRoadT(tz) && !isRoadT(tx);
     if (!vRoad && !hRoad) continue;
     if (isPedStreetTile(tx, tz)) continue; // v44: 歩行者専用ストリート内は buildMarketStreet が一括で設える
+    if (isBigParkRoadTile(tx, tz)) continue; // v45: 大公園の内側十字路は閉鎖済み (沿道小物は置かない)
     const nearCross = isRoadT(tz - 1) || isRoadT(tz + 1) || isRoadT(tx - 1) || isRoadT(tx + 1);
     const x = tx * TILE, z = tz * TILE;
     for (const side of [-1, 1]) {
@@ -992,15 +1149,18 @@ export function buildStreetProps() {
 export function buildLights() {
   for (const X of ROAD_XS) for (let z = -164; z <= 164; z += 16) {
     if (ROAD_ZS.some(nz => Math.abs(z - nz) < 9)) continue;
+    if (X === -112 && z > 80 && z < 144) continue; // v45: 大公園の内側 (閉鎖した縦道路) には街路灯を置かない
     const side = (Math.round(z / 16) % 2 === 0) ? -1 : 1;
     placeI(M.lightSq, X + side * 3.6, z, side < 0 ? -Math.PI / 2 : Math.PI / 2, TILE, { cast: false });
   }
   for (const Z of ROAD_ZS) for (let x = -164; x <= 164; x += 16) {
     if (ROAD_XS.some(nx => Math.abs(x - nx) < 9)) continue;
+    if (Z === 112 && x > -144 && x < -80) continue; // v45: 大公園の内側 (閉鎖した横道路) には街路灯を置かない
     const side = (Math.round(x / 16) % 2 === 0) ? -1 : 1;
     placeI(M.lightCv, x, Z + side * 3.6, side < 0 ? Math.PI : 0, TILE, { cast: false });
   }
   for (const X of ROAD_XS) for (const Z of ROAD_ZS) {
+    if (X === -112 && Z === 112) continue; // v45: 大公園の中心 (旧交点) の信号ポールは置かない
     placeI(M.traffic, X - 4.7, Z - 4.7, Math.PI * 0.75, TILE, { cast: false });
     placeI(M.traffic, X + 4.7, Z - 4.7, Math.PI * 0.25, TILE, { cast: false });
     placeI(M.traffic, X - 4.7, Z + 4.7, -Math.PI * 0.25, TILE, { cast: false });
@@ -1090,6 +1250,7 @@ export function buildParked() {
   for (const X of ROAD_XS) for (let z = -162; z <= 162; z += 15) {
     if (ROAD_ZS.some(nz => Math.abs(z - nz) < 8)) continue;
     if (X === 80 && z > -48 && z < 16) continue; // v44: 歩行者専用ストリート (縦アーム) には駐車しない
+    if (X === -112 && z > 80 && z < 144) continue; // v45: 大公園の内側 (閉鎖した縦道路) には駐車しない
     const h = hash2(X * 1.3, z * 2.9);
     if (h < 0.42) continue;
     const side = h > 0.71 ? 1 : -1;
@@ -1098,6 +1259,7 @@ export function buildParked() {
   for (const Z of ROAD_ZS) for (let x = -162; x <= 162; x += 15) {
     if (ROAD_XS.some(nx => Math.abs(x - nx) < 8)) continue;
     if (Z === -16 && x > 48 && x < 112) continue; // v44: 歩行者専用ストリート (横アーム) には駐車しない
+    if (Z === 112 && x > -144 && x < -80) continue; // v45: 大公園の内側 (閉鎖した横道路) には駐車しない
     const h = hash2(x * 2.9, Z * 1.3);
     if (h < 0.42) continue;
     const side = h > 0.71 ? 1 : -1;

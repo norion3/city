@@ -2,11 +2,11 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { hash2 } from './config.js?v=44';
-import { scene } from './engine.js?v=44';
-import { EDIBLE_DEFS, clearFallFlags, regEdible } from './edibles.js?v=44'; // v27 (B-5): clearFallFlags は edibles.js 定義 (ui.js 経由だと循環 import の評価順が壊れる)
-import { ROAD_XS, ROAD_ZS } from './town-data.js?v=44';
-import { groundYAt } from './hole.js?v=44'; // v33 項目3: 走行車の接地 (hole.js とは元々 simTime で循環)
+import { hash2 } from './config.js?v=45';
+import { scene } from './engine.js?v=45';
+import { EDIBLE_DEFS, clearFallFlags, regEdible } from './edibles.js?v=45'; // v27 (B-5): clearFallFlags は edibles.js 定義 (ui.js 経由だと循環 import の評価順が壊れる)
+import { ROAD_XS, ROAD_ZS } from './town-data.js?v=45';
+import { groundYAt } from './hole.js?v=45'; // v33 項目3: 走行車の接地 (hole.js とは元々 simTime で循環)
 
 export const LANE = 1.2;
 export const STOP_D = 5.4;
@@ -24,9 +24,18 @@ export function neighborNode(node, dir) {
  *   (80,-48)-(80,-16) / (80,-16)-(80,16) / (48,-16)-(80,-16) / (80,-16)-(112,-16)
  * ノード添字では (7,3)-(7,4) / (7,4)-(7,5) / (6,4)-(7,4) / (7,4)-(8,4)。
  * decideTurn の出口選択と initTraffic の初期配置エッジから除外する。
+ * v45: respawnCar の補充方向からも除外する (大公園は中心交点に接する
+ * 端ノードがあり、補充が直接閉鎖区間へ入る経路になるため)
  * 閉鎖しても関係する各交点には残り出口が2方向以上あり、町の
- * 到達可能性は保たれる (交点 (80,-16) 自体へは到達しなくなる) */
-export const PED_SEG_KEYS = new Set(['7,3|7,4', '7,4|7,5', '6,4|7,4', '7,4|8,4']);
+ * 到達可能性は保たれる (交点 (80,-16) 自体へは到達しなくなる)
+ * v45: 大公園大区画 (南西) も内側十字路を閉じて一続きの敷地にする。
+ * 閉鎖区間は中心交点 (-112,112) を挟む4区間:
+ *   (-112,80)-(-112,112) / (-112,112)-(-112,144) / (-144,112)-(-112,112) / (-112,112)-(-80,112)
+ * ノード添字では (1,7)-(1,8) / (1,8)-(1,9) / (0,8)-(1,8) / (1,8)-(2,8)。
+ * こちらも関係する各交点には残り出口が2方向以上あり、到達可能性は
+ * 保たれる (交点 (-112,112) 自体へは到達しなくなる) */
+export const PED_SEG_KEYS = new Set(['7,3|7,4', '7,4|7,5', '6,4|7,4', '7,4|8,4',
+  '1,7|1,8', '1,8|1,9', '0,8|1,8', '1,8|2,8']);
 export function segClosed(a, b) {
   return PED_SEG_KEYS.has(`${a.i},${a.j}|${b.i},${b.j}`) || PED_SEG_KEYS.has(`${b.i},${b.j}|${a.i},${a.j}`);
 }
@@ -161,7 +170,12 @@ export function respawnCar(car) {
   let from = null, dir = null;
   for (let tries = 0; tries < 5; tries++) {
     const f = edgeNodes[Math.floor(Math.random() * edgeNodes.length)];
-    const ds = Object.keys(DIRS).filter(d => neighborNode(f, d));
+    // v45: 閉鎖区間 (歩行者専用ストリート/大公園) へ直接出る方向は除外する。
+    // 大公園の中心交点 (-112,112) に接する端ノード (0,8)/(2,8)/(1,9) は
+    // 1区間目が閉鎖区間そのもののため、除外しないと補充車が閉鎖区間へ
+    // 進入し、中心交点で出口が無くなる (v44 の市場は中心に接する端
+    // ノードが無く、この経路では進入しなかった)
+    const ds = Object.keys(DIRS).filter(d => { const n = neighborNode(f, d); return n && !segClosed(f, n); });
     const d = ds[Math.floor(Math.random() * ds.length)];
     const sp = lanePoint(f, d, STOP_D);
     const crowded = cars.some(o => o !== car && !o.dead &&
