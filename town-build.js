@@ -2,12 +2,12 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { TILE, hash2 } from './config.js?v=45';
-import { patchGroundMaterial, renderer, scene } from './engine.js?v=45';
-import { M, loadModel, place, setLoadProgress } from './loader.js?v=45';
-import { defEdibles, flushInstanced, placeI } from './edibles.js?v=45';
-import { BLOCKS, DT_CENTER, ROAD_XS, ROAD_ZS, TILE_MAX, TILE_MIN, ZONES, blockOf, isRoadT, prepareRoofVariants, roadDir } from './town-data.js?v=45';
-import { initTraffic } from './traffic.js?v=45';
+import { TILE, hash2 } from './config.js?v=47';
+import { patchGroundMaterial, renderer, scene } from './engine.js?v=47';
+import { M, loadModel, place, setLoadProgress } from './loader.js?v=47';
+import { defEdibles, flushInstanced, placeI } from './edibles.js?v=47';
+import { BLOCKS, DT_CENTER, ROAD_XS, ROAD_ZS, TILE_MAX, TILE_MIN, ZONES, blockOf, isRoadT, prepareRoofVariants, roadDir } from './town-data.js?v=47';
+import { initTraffic } from './traffic.js?v=47';
 
 export async function buildCity() {
   const paths = {
@@ -822,7 +822,16 @@ export function buildMarketStreet() {
  * 十字路。地面は芝生 (buildTiles が舗装を置かない)、車両経路の閉鎖は
  * traffic.js、地面高さの公園登録は hole.js (BIG_PARK_AREA)。
  * 配置は全て決定的で、既存ブロックの抽選列には触らない (住宅分の
- * pickFrom 消費は buildBlocks 側で再現済み) */
+ * pickFrom 消費は buildBlocks 側で再現済み)
+ * v47: 実機指摘 (右寄り・非対称に見える) を受けた配置の組み直し。
+ * 実測では園路・中央広場・池・遊具マットは中心 (±0) にあり道路への
+ * はみ出しも無かったが、(1) 生け垣の列が浮動小数の終端落ちで
+ * +26 側の端が欠け span がずれていた、(2) 群植の木が東7:西3、
+ * 園灯・ゴミ箱・軸沿い低木が回転対称 (風車型) で、左右の鏡像に
+ * なっていなかった。本関数内の列物は全て鏡像ペアに組み替え、
+ * 南の核 (噴水/パーゴラ) は鏡像アンカー (±15,15) に揃えた。
+ * 区画の中身 (池/遊具/ピクニック/芝生) と件数の大枠は v45 のまま
+ * (生け垣のみ端ピースの復旧で +4 件) */
 export function buildBigPark() {
   const CX = -108, CZ = 116;
   const P = (model, u, v, rotY = 0, scale = 1, opts = {}) => placeI(model, CX + u, CZ + v, rotY, scale, opts);
@@ -887,16 +896,23 @@ export function buildBigPark() {
   P(M.picnic, -19, 13, 0.3, 1, { cast: false });
   P(M.picnic, -18, 18, -0.4, 1, { cast: false });
   P(M.kiosk, -23.5, 6, Math.PI / 2, 1);
-  P(M.fountain, -11, 17, 0, 1, { cast: false });
+  // v47: 噴水とパーゴラ (南西/南東の核) を鏡像のアンカー位置
+  // (±15,15) に揃える (旧: 噴水 (-11,17) / パーゴラ (16,15))
+  P(M.fountain, -15, 15, 0, 1, { cast: false });
   // 芝生広場 (南東): パーゴラと花壇、動物が集まる開けた芝生を残す
-  P(M.pergola, 16, 15, 0.35, 1);
-  P(M.pBench, 16, 19.5, Math.PI, 1, { cast: false });
+  P(M.pergola, 15, 15, 0.35, 1);
+  P(M.pBench, 15, 19.5, Math.PI, 1, { cast: false });
   P(M.flowerBed, 21, 7, 0.2, 0.9, { cast: false });
   P(M.flowerBed, 8, 22, 1.1, 0.9, { cast: false });
   P(M.shrub, 12, 23, 1.1, 1.1, { cast: false });
   P(M.shrub, 23, 17, 2.2, 1.1, { cast: false });
   // 外周の生け垣 (出入口 = 十字路の軸上は開ける)
-  for (let t = -26; t <= 26; t += 2.6) {
+  // v47: 旧ループ (t=-26 から 2.6 刻み) は浮動小数の累積で終端の
+  // t=+26 が条件から落ち、四辺とも +26 側の端ピースが欠けて列の
+  //  span が -26..+23.4 にずれていた。整数 k で刻んで四辺とも
+  // -26..+26 の完全な列にする (68 → 72 件)
+  for (let k = -10; k <= 10; k++) {
+    const t = Math.round(k * 2.6 * 10) / 10;
     if (Math.abs(t) <= 3) continue;
     P(M.hedge, t, -27.4, 0, 1.2, { cast: false });
     P(M.hedge, t, 27.4, 0, 1.2, { cast: false });
@@ -908,32 +924,46 @@ export function buildBigPark() {
   let ti = 0;
   const tree = (u, v) => P(ti++ % 3 === 2 ? M.pTreeC : M.pTreeB, u, v, hash2(u * 1.3, v * 1.7) * 6.28, 1.05, { cast: true });
   for (const t of perim) { tree(t, -23.8); tree(t, 23.8); tree(-23.8, t); tree(23.8, t); }
-  for (const [u, v] of [[7, -19], [22, -7], [11, 19], [20, 10], [24, 21], [-20, 10], [-9, 21], [19, -21], [-23, -6], [8, 20]])
-    tree(u, v);
+  // v47: 旧の群植10件は東側に7件・西側に3件と偏り、公園全体が
+  // 右寄りに見える一因だった。左右の鏡像ペア5組に組み替える
+  // (遊具マットと池のフットプリントを避けた位置で選定)。
+  // なお旧 (24,21) は外周の木 (23.8,21) と 0.2m しか離れておらず
+  // 実質重なっていたため、ペア位置は内側の (±17,21) に置く
+  for (const [u, v] of [[7, -19], [22, -7], [20, 10], [11, 19], [17, 21]]) { tree(u, v); tree(-u, v); }
   // 園灯: 十字路沿いと広場の角
-  for (const [u, v] of [[3, 10], [3, 19], [-3, -10], [-3, -19], [10, -3], [19, -3], [-10, 3], [-19, 3],
+  // v47: 旧配置は十字路沿いが回転対称 (風車型) で左右の鏡像に
+  // なっていなかった。南北・東西の園路を挟む鏡像ペア + 四隅に
+  // 組み替える (件数は 12 のまま)
+  for (const [u, v] of [[3, 10], [-3, 10], [3, -10], [-3, -10], [10, 3], [-10, 3], [10, -3], [-10, -3],
     [24.6, 24.6], [-24.6, 24.6], [24.6, -24.6], [-24.6, -24.6]])
     P(M.pLamp, u, v, 0, 1, { cast: false });
   // ベンチ: 中央広場の周りと園路沿い
+  // v47: 園路沿いの2点 (-19,-3.4)/(19,3.4) は回転対称だったため、
+  // 東西園路の北側に鏡像ペアで揃える (回転も鏡像に合わせる)
   for (const [u, v, r] of [[6, 3.2, 0], [-6, 3.2, 0], [6, -3.2, Math.PI], [-6, -3.2, Math.PI],
     [3.2, 6, Math.PI / 2], [-3.2, 6, -Math.PI / 2], [3.2, -6, Math.PI / 2], [-3.2, -6, -Math.PI / 2],
-    [-19, -3.4, Math.PI / 2], [19, 3.4, -Math.PI / 2]])
+    [-19, -3.4, Math.PI / 2], [19, -3.4, -Math.PI / 2]])
     P(M.pBench, u, v, r, 1, { cast: false });
   // 出入口の設え (南 = スタート E 側を正門らしく)
-  P(M.notice, 2.2, 26.2, 0, 1, { cast: false });
-  P(M.pBikeRack, -2.4, 26.4, 0, 1, { cast: false });
-  P(M.dogBin, -1.4, 26.6, 0, 1, { cast: false });
-  for (const [u, v] of [[3.4, 26.2], [-3.4, -26.2], [-26.2, 3.4], [26.2, -3.4]])
+  // v47: 南口の3点は軸対称に並べ直し (notice と bikeRack を軸の
+  // 両側に、dogBin は軸上)。ゴミ箱は旧の斜め配置 (回転対称) を
+  // やめ、東西の出入口に鏡像ペアで置く
+  P(M.notice, 2.6, 26.2, 0, 1, { cast: false });
+  P(M.pBikeRack, -2.6, 26.2, 0, 1, { cast: false });
+  P(M.dogBin, 0, 26.9, 0, 1, { cast: false });
+  for (const [u, v] of [[26.2, 3.4], [26.2, -3.4], [-26.2, 3.4], [-26.2, -3.4]])
     P(M.pLitter, u, v, 0, 1, { cast: false });
   for (const [u, v] of [[2.2, 25.2], [-2.2, 25.2], [2.2, -25.2], [-2.2, -25.2], [25.2, 2.2], [25.2, -2.2], [-25.2, 2.2], [-25.2, -2.2]])
     P(M.pBollard, u, v, 0, 1, { cast: false });
   // 低木と花の塊 (芝生の縁)
-  for (const [u, v] of [[-3.4, 20], [3.8, -20], [-20, -3.4], [20, 3.8]])
+  // v47: 旧の軸沿い低木は風車型配置だったため、南北園路を挟む
+  // 鏡像ペアに組み替える。花の塊は北辺の木列の隙間にペアで置く
+  for (const [u, v] of [[-3.4, 20], [3.4, 20], [-3.4, -20], [3.4, -20]])
     P(M.shrub, u, v, hash2(v, u) * 6.28, 1.1, { cast: false });
-  P(M.clump, -6, -23, 1.2, 1.1, { cast: false });
-  P(M.clump, 23, -12, 2.4, 1.1, { cast: false });
+  P(M.clump, -8.25, -23.4, 1.2, 1.1, { cast: false });
+  P(M.clump, 8.25, -23.4, 2.4, 1.1, { cast: false });
   P(M.flowerBush, -23, 12, 0.7, 1, { cast: false });
-  P(M.flowerBush, 12, -23.5, 1.9, 1, { cast: false });
+  P(M.flowerBush, 23, 12, 1.9, 1, { cast: false });
 }
 
 /* ----- park blocks: local u,v in [-12,12] (3-tile block = 24m) ----- */

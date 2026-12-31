@@ -68,17 +68,17 @@
 // リファクタリング (v17.1): 機能ごとにモジュール分割した。main.js は
 // 全モジュールの import とメインループ・起動シーケンスを担う。
 import * as THREE from 'three';
-import { AUTOTEST, GROWTH_PARAM, TOPVIEW, WORLD, camSnapPending, setCamSnapPending } from './config.js?v=45';
-import { DOM } from './dom.js?v=45';
-import { HOLE_CUT, SUN_TEXEL, _sunX, _sunY, camDistFor, camDistSmooth, camOffset, camPulse, camera, growthSmooth, growthT, renderer, scene, setCamDistSmooth, setCamPulse, setGrowthSmooth, setGrowthT, sun } from './engine.js?v=45';
-import { finishLoadProgress } from './loader.js?v=45';
-import { buildCity } from './town-build.js?v=45';
-import { cars, setSimTime, simTime, updateTraffic } from './traffic.js?v=45';
-import { buildWalkers, updateWalkers, walkers } from './walkers.js?v=45';
-import { buildAnimals, updateAnimals } from './animals.js?v=45';
-import { HOLE_D0, HOLE_DMAX, applyHoleScale, buildHole, groundYAt, holeCutYAt, holeDispPos, holeGroundY, holeGroup, holeState, setHoleGroundY, updateHoleDisp, updateXray } from './hole.js?v=45';
-import { updateSwallow } from './fall.js?v=45';
-import { inputVector } from './input.js?v=45';
+import { AUTOTEST, GROWTH_PARAM, TOPVIEW, WORLD, camSnapPending, setCamSnapPending } from './config.js?v=47';
+import { DOM } from './dom.js?v=47';
+import { HOLE_CUT, SUN_TEXEL, _sunX, _sunY, camDistFor, camDistSmooth, camOffset, camPulse, camera, growthSmooth, growthT, renderer, scene, setCamDistSmooth, setCamPulse, setGrowthSmooth, setGrowthT, sun } from './engine.js?v=47';
+import { finishLoadProgress } from './loader.js?v=47';
+import { buildCity } from './town-build.js?v=47';
+import { cars, setSimTime, simTime, updateTraffic } from './traffic.js?v=47';
+import { buildWalkers, updateWalkers, walkers } from './walkers.js?v=47';
+import { buildAnimals, updateAnimals } from './animals.js?v=47';
+import { HOLE_D0, HOLE_DMAX, applyHoleScale, buildHole, groundYAt, holeCutYAt, holeDispPos, holeGroundY, holeGroup, holeState, setHoleGroundY, updateHoleDisp, updateXray } from './hole.js?v=47';
+import { updateSwallow } from './fall.js?v=47';
+import { inputVector } from './input.js?v=47';
 
 const clock = new THREE.Clock();
 const camTarget = new THREE.Vector3();
