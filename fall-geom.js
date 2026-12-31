@@ -1,8 +1,8 @@
 // fall-geom.js — 形状計測と地面拘束 (接地輪郭・ハル・地面を透けない拘束・フットプリント実測)
 // v31: fall.js から責務単位で分割したモジュール。分割に伴う移動と import/export の付け替えのみで、ロジックは変更していない。
 import * as THREE from 'three';
-import { groundYAt, holeGroundY, holeState } from './hole.js?v=49';
-import { edibleTransform } from './fall-shared.js?v=49';
+import { groundYAt, holeGroundY, holeState } from './hole.js?v=50';
+import { edibleTransform } from './fall-shared.js?v=50';
 
 export const _bpV = new THREE.Vector3();
 // 接地輪郭点 (変換オブジェクトのローカル座標) と静止時の食い込み量を作る。

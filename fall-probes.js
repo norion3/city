@@ -1,17 +1,17 @@
 // fall-probes.js — 検証フック (window.__*) — ハーネス・監査用。本番の挙動には関与しない
 // v31: fall.js から責務単位で分割したモジュール。分割に伴う移動と import/export の付け替えのみで、ロジックは変更していない。
 import * as THREE from 'three';
-import { scene } from './engine.js?v=49';
-import { M } from './loader.js?v=49';
-import { EDIBLE_DEFS, edibles } from './edibles.js?v=49';
-import { cars } from './traffic.js?v=49';
-import { walkers } from './walkers.js?v=49';
-import { animals } from './animals.js?v=49';
-import { groundYAt, holeGroundY, holeState, pitDepthFor } from './hole.js?v=49';
-import { FALL_PROFILE, _IDENT_Q, _probeQ, _qInv, edibleTransform } from './fall-shared.js?v=49';
-import { _cwV, clampPitWall } from './fall-pose.js?v=49';
-import { CUT_R, GROUND_LAYER, RIM_IN, RIM_LIFT, RIM_OUT, _bpV, _hp, _obbDepth, _staticOBB, anyTransparentOf, collectHullPts, computeBasePts, groundPtsOf, measureFall, measureFootprint, minOpacityOf } from './fall-geom.js?v=49';
-import { holeSupports, judgePos } from './fall-gates.js?v=49';
+import { scene } from './engine.js?v=50';
+import { M } from './loader.js?v=50';
+import { EDIBLE_DEFS, edibles } from './edibles.js?v=50';
+import { cars } from './traffic.js?v=50';
+import { walkers } from './walkers.js?v=50';
+import { animals } from './animals.js?v=50';
+import { groundYAt, holeGroundY, holeState, pitDepthFor } from './hole.js?v=50';
+import { FALL_PROFILE, _IDENT_Q, _probeQ, _qInv, edibleTransform } from './fall-shared.js?v=50';
+import { _cwV, clampPitWall } from './fall-pose.js?v=50';
+import { CUT_R, GROUND_LAYER, RIM_IN, RIM_LIFT, RIM_OUT, _bpV, _hp, _obbDepth, _staticOBB, anyTransparentOf, collectHullPts, computeBasePts, groundPtsOf, measureFall, measureFootprint, minOpacityOf } from './fall-geom.js?v=50';
+import { holeSupports, judgePos } from './fall-gates.js?v=50';
 
 window.__clampDebug = () => ({ ..._clampDbg });
 // 項目4 切り分け用: ハル点を高さで切り、帯ごとの水平方向の広がりを返す
