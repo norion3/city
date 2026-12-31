@@ -2,15 +2,15 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { TILE } from './config.js?v=49';
-import { HOLE_CUT, camDistSmooth, camera, scene } from './engine.js?v=49';
-import { edibles } from './edibles.js?v=49';
-import { BLOCKS } from './town-data.js?v=49';
-import { PARK_BLOCKS, BIG_PARK_AREA } from './town-build.js?v=49';
-import { simTime } from './traffic.js?v=49';
-import { measureFootprint } from './fall.js?v=49';
+import { TILE } from './config.js?v=51';
+import { HOLE_CUT, camDistSmooth, camera, scene } from './engine.js?v=51';
+import { edibles } from './edibles.js?v=51';
+import { BLOCKS } from './town-data.js?v=51';
+import { PARK_BLOCKS, BIG_PARK_AREA } from './town-build.js?v=51';
+import { simTime } from './traffic.js?v=51';
+import { measureFootprint } from './fall.js?v=51';
 
-export const HOLE_D0 = 1.6, HOLE_DMAX = 34, EAT_C = 0.30, EAT_P = 2.4;
+export const HOLE_D0 = 1.6, HOLE_DMAX = 26, EAT_C = 0.30, EAT_P = 2.4;
 // v26 (ユーザーFB 2026-12-28): 成長をもっとゆっくりにする
 // (「穴が大きくなる楽しみがこのゲームの基本」)。EAT_C 0.46 → 0.30 で
 // 全帯一律に約1.5倍の個数が必要になる (混合ダイエット近似で最大径
@@ -19,6 +19,18 @@ export const HOLE_D0 = 1.6, HOLE_DMAX = 34, EAT_C = 0.30, EAT_P = 2.4;
 // megaTorre のフットプリント長辺 20.3m (高さ 118.8m)、区画ピッチ
 // (道路中心間) 32m。34m は「最大建物の長辺以上」と「1区画ピッチ
 // 超え」の両条件を満たす最小水準に余裕を持たせた値
+// v51 (ユーザー決定 2027-01-01): 最大径 34 → 26。フェーズ3 (4分
+// ラウンド) の土台として「一番大きいビル (megaTorre) は4分の
+// プレイでは最後まで飲み込めるようにならない」が決定事項になった。
+// 実測 (中心保持で飲み込める最小直径): megaTorre 27.3m / 次点は
+// kcSchool 21.0m・kcHospital 20.7m / skyD 15.5m。上限 26m は
+// megaTorre のゲートに 1.3m の余裕を残して届かなくし、それ以外の
+// 全建物には 5m 以上の余裕で届く値。ペースは現行 (EAT_C 0.30)
+// の実測で skyD を飲める D15.5 に約2:31 (効率プレイの貪欲モデル)、
+// 上限 26m に約3:33 で届き、ユーザーの目安「skyD クラスに 2:30
+// 前後」と一致するため EAT_C は変更しない。成長度 growthT の
+// 正規化 (main.js) と面積クランプ (fall.js) はこの定数を参照する
+// ため、上限だけが変わる (カメラ距離は直径ベースで不変)
 export const holeState = {
   // スポーンは交差点の中心（四方向とも開けていて、起動直後から穴が主役として見える場所）
   // v7: 旧スポーン (16,16) はダウンタウンの高層群の影に入り開始画面が暗かった。

@@ -68,17 +68,18 @@
 // リファクタリング (v17.1): 機能ごとにモジュール分割した。main.js は
 // 全モジュールの import とメインループ・起動シーケンスを担う。
 import * as THREE from 'three';
-import { AUTOTEST, GROWTH_PARAM, TOPVIEW, WORLD, camSnapPending, setCamSnapPending } from './config.js?v=49';
-import { DOM } from './dom.js?v=49';
-import { HOLE_CUT, SUN_TEXEL, _sunX, _sunY, camDistFor, camDistSmooth, camOffset, camPulse, camera, growthSmooth, growthT, renderer, scene, setCamDistSmooth, setCamPulse, setGrowthSmooth, setGrowthT, sun } from './engine.js?v=49';
-import { finishLoadProgress } from './loader.js?v=49';
-import { buildCity } from './town-build.js?v=49';
-import { cars, setSimTime, simTime, updateTraffic } from './traffic.js?v=49';
-import { buildWalkers, updateWalkers, walkers } from './walkers.js?v=49';
-import { buildAnimals, updateAnimals } from './animals.js?v=49';
-import { HOLE_D0, HOLE_DMAX, applyHoleScale, buildHole, groundYAt, holeCutYAt, holeDispPos, holeGroundY, holeGroup, holeState, setHoleGroundY, updateHoleDisp, updateXray } from './hole.js?v=49';
-import { updateSwallow } from './fall.js?v=49';
-import { inputVector } from './input.js?v=49';
+import { AUTOTEST, GROWTH_PARAM, TOPVIEW, WORLD, camSnapPending, setCamSnapPending } from './config.js?v=51';
+import { DOM } from './dom.js?v=51';
+import { HOLE_CUT, SUN_TEXEL, _sunX, _sunY, camDistFor, camDistSmooth, camOffset, camPulse, camera, growthSmooth, growthT, renderer, scene, setCamDistSmooth, setCamPulse, setGrowthSmooth, setGrowthT, sun } from './engine.js?v=51';
+import { finishLoadProgress } from './loader.js?v=51';
+import { buildCity } from './town-build.js?v=51';
+import { cars, setSimTime, simTime, updateTraffic } from './traffic.js?v=51';
+import { buildWalkers, updateWalkers, walkers } from './walkers.js?v=51';
+import { buildAnimals, updateAnimals } from './animals.js?v=51';
+import { HOLE_D0, HOLE_DMAX, applyHoleScale, buildHole, groundYAt, holeCutYAt, holeDispPos, holeGroundY, holeGroup, holeState, setHoleGroundY, updateHoleDisp, updateXray } from './hole.js?v=51';
+import { updateSwallow } from './fall.js?v=51';
+import { inputVector } from './input.js?v=51';
+import { isRoundOver, updateRoundTimer } from './ui.js?v=51';
 
 const clock = new THREE.Clock();
 const camTarget = new THREE.Vector3();
@@ -110,7 +111,12 @@ window.__stepSim = (sec) => {
 };
 function stepFrame(dt) {
   setSimTime(simTime + dt);
-  const { x, y, mag } = inputVector();
+  updateRoundTimer(dt); // v51: ラウンドタイマー (4分)。0:00 で roundOver
+  let { x, y, mag } = inputVector();
+  // v51: ラウンド終了後は穴の操作を受け付けない (試作段階の最小実装。
+  // 入力をゼロとして扱い、穴は減速して止まる。落下の解決・交通・
+  // 歩行者は従来どおり動き続ける。スコア/終了画面は後段フェーズ)
+  if (isRoundOver()) { x = 0; y = 0; mag = 0; }
 
   updateTraffic(dt);
   updateWalkers(dt);
