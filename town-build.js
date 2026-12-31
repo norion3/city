@@ -2,12 +2,12 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { TILE, hash2 } from './config.js?v=47';
-import { patchGroundMaterial, renderer, scene } from './engine.js?v=47';
-import { M, loadModel, place, setLoadProgress } from './loader.js?v=47';
-import { defEdibles, flushInstanced, placeI } from './edibles.js?v=47';
-import { BLOCKS, DT_CENTER, ROAD_XS, ROAD_ZS, TILE_MAX, TILE_MIN, ZONES, blockOf, isRoadT, prepareRoofVariants, roadDir } from './town-data.js?v=47';
-import { initTraffic } from './traffic.js?v=47';
+import { TILE, hash2 } from './config.js?v=48';
+import { patchGroundMaterial, renderer, scene } from './engine.js?v=48';
+import { M, loadModel, place, setLoadProgress } from './loader.js?v=48';
+import { defEdibles, flushInstanced, placeI } from './edibles.js?v=48';
+import { BLOCKS, DT_CENTER, ROAD_XS, ROAD_ZS, TILE_MAX, TILE_MIN, ZONES, blockOf, isRoadT, prepareRoofVariants, roadDir } from './town-data.js?v=48';
+import { initTraffic } from './traffic.js?v=48';
 
 export async function buildCity() {
   const paths = {
@@ -314,7 +314,8 @@ export async function buildCity() {
 export const BIG_PARK_BLOCKS = [[1, 8], [2, 8], [1, 9], [2, 9]];
 export const isBigParkBlock = (bc, br) => BIG_PARK_BLOCKS.some(([a, b]) => a === bc && b === br);
 // 敷地の地面高さ登録 (hole.js の parkAreas がブロック矩形と同じ流儀で使う)
-export const BIG_PARK_AREA = { x0: -141, x1: -75, z0: 83, z1: 149 };
+// v48: 登録も見える地面の四角の中心 (-112,112) を中心に置く (大きさは不変)
+export const BIG_PARK_AREA = { x0: -145, x1: -79, z0: 79, z1: 145 };
 // 内側十字路のタイル (縦アーム tx=-14 / 横アーム tz=14、交点タイル含む)
 export const isBigParkRoadTile = (tx, tz) =>
   (tx === -14 && tz >= 11 && tz <= 17) || (tz === 14 && tx >= -17 && tx <= -11);
@@ -831,9 +832,25 @@ export function buildMarketStreet() {
  * なっていなかった。本関数内の列物は全て鏡像ペアに組み替え、
  * 南の核 (噴水/パーゴラ) は鏡像アンカー (±15,15) に揃えた。
  * 区画の中身 (池/遊具/ピクニック/芝生) と件数の大枠は v45 のまま
- * (生け垣のみ端ピースの復旧で +4 件) */
+ * (生け垣のみ端ピースの復旧で +4 件)
+ * v48: 実機指摘 (レイアウトが地面の四角に対して右・下にずれて
+ * 見える) への対応。上記 v45 の「敷地中心 (-108,116)」はタイル
+ * 中心座標の範囲 (x -136..-80 / z 88..144) から出したもので、
+ * タイルの実スパンで見た敷地 (x -140..-84 / z 84..140) の中心は
+ * (-112,112)。レイアウト全体が地面の四角に対し東 4m・南 4m に
+ * ずれていた (実測: レイアウト外形の中心 (-108.00,115.69) 対
+ * 地面の四角の中心 (-112,112))。v47 の鏡像対称はレイアウト内部の
+ * 対称であり、この中心ずれは対象外だった。本関数の一式と
+ * BIG_PARK_AREA、walkers/animals の公園分を (-4,-4) へ一括移動し、
+ * 四辺の余白を均等化した (詳細は v48 修正記録) */
 export function buildBigPark() {
-  const CX = -108, CZ = 116;
+  // v48: レイアウト中心は「見える地面の四角」(内側道路を含む 2x2 敷地
+  // x[-140,-84] / z[84,140]) の中心 (-112,112) に合わせる。v45〜v47 は
+  // 区画グラウンド中心 (-108,116) に置いており、実測で東へ 4m・南へ
+  // 4m ずれて載っていた (西・北の余白 4.18m に対し東・南は地面の
+  // 四角から 3.82m はみ出し)。中心を移すと生垣外縁 (中心 ±27.82) が
+  // 四辺とも敷地端から約 0.18m 内側に均等に収まる
+  const CX = -112, CZ = 112;
   const P = (model, u, v, rotY = 0, scale = 1, opts = {}) => placeI(model, CX + u, CZ + v, rotY, scale, opts);
   // 園路: 外周リング (±25.4) と十字路 (旧内側道路のライン、中央広場の
   // リング内側は除く)

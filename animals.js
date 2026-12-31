@@ -2,13 +2,13 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { hash2 } from './config.js?v=47';
-import { scene } from './engine.js?v=47';
-import { loadGltf, setLoadProgress } from './loader.js?v=47';
-import { regEdible } from './edibles.js?v=47';
-import { groundYAt } from './hole.js?v=47';
-import { avoidPush, cloneSkinned, moverInterval, MOVER_SCALE, separationPush, smoothGltfTextures } from './walkers.js?v=47';
-import { clearFallFlags } from './ui.js?v=47';
+import { hash2 } from './config.js?v=48';
+import { scene } from './engine.js?v=48';
+import { loadGltf, setLoadProgress } from './loader.js?v=48';
+import { regEdible } from './edibles.js?v=48';
+import { groundYAt } from './hole.js?v=48';
+import { avoidPush, cloneSkinned, moverInterval, MOVER_SCALE, separationPush, smoothGltfTextures } from './walkers.js?v=48';
+import { clearFallFlags } from './ui.js?v=48';
 
 export const ANIMALS = [
   // v6: 賑わい追加で増員 (合計 19→30体)
@@ -47,8 +47,8 @@ export const ANIMAL_AREAS = [ // [x0, z0, x1, z1] 初期配置と行動範囲 (�
   [88, -8, 104, 8],      // 5: スタート東のマーケット広場 (bc8, br5)
   [-8, 56, 8, 72],       // 6: 住宅区画 (bc5, br7) の内側
   [120, -40, 136, -24],  // 7: 住宅区画 (bc9, br4) の内側
-  [-130, 94, -86, 138],  // 8: v45 大公園 (南西) の内側
-  [-100, 94, -86, 108],  // 9: v45 大公園の池 (北東) の周囲
+  [-134, 90, -90, 134],  // 8: v45 大公園 (南西) の内側 (v48: レイアウト中心移動に合わせ (-4,-4) 移動)
+  [-104, 90, -90, 104],  // 9: v45 大公園の池 (北東) の周囲 (v48: 同上)
 ];
 // v26 (ユーザーFB 2026-12-28): 初期配置は種類ごとの住み分けで
 // 決める。「動物は道路に出てもよい。ただ、最初は自然な場所に
