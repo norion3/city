@@ -2,15 +2,15 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { TILE } from './config.js?v=49';
-import { renderer, scene } from './engine.js?v=49';
-import { loadGltf, setLoadProgress } from './loader.js?v=49';
-import { edibles, regEdible } from './edibles.js?v=49';
-import { holeState } from './hole.js?v=49'; // v39 項目2: 間引きの距離判定 (循環 import だが使用は実行時のみ)
-import { BLOCKS } from './town-data.js?v=49';
-import { animals } from './animals.js?v=49';
-import { _obbDepth, _staticOBB } from './fall.js?v=49';
-import { clearFallFlags } from './ui.js?v=49';
+import { TILE } from './config.js?v=50';
+import { renderer, scene } from './engine.js?v=50';
+import { loadGltf, setLoadProgress } from './loader.js?v=50';
+import { edibles, regEdible } from './edibles.js?v=50';
+import { holeState } from './hole.js?v=50'; // v39 項目2: 間引きの距離判定 (循環 import だが使用は実行時のみ)
+import { BLOCKS } from './town-data.js?v=50';
+import { animals } from './animals.js?v=50';
+import { _obbDepth, _staticOBB } from './fall.js?v=50';
+import { clearFallFlags } from './ui.js?v=50';
 
 export const PEOPLE = [
   { path: 'assets/people/man-blue.glb', clip: 'andar', phi: 0, scale: 0.96 },
@@ -315,6 +315,15 @@ export async function buildWalkers() {
     [5, blockRing(1, 1), 1, 1.5, 0.35],    // school route NW (校舎ブロックの通学路)
     [11, blockRing(2, 1), -1, 1.4, 0.6],   // school route N (体育館ブロックの通学路)
     [12, blockRing(1, 2), -1, 1.35, 0.15], // school route W 2
+    // v50: 駅前ロータリー大区画の賑わい追加 (+5)。円形広場を囲む
+    // ループ (北辺は駅舎・両翼の前面テラス沿い) と、駅舎〜バス停を
+    // 結ぶ南北シャトル、東西の放射路シャトル。シャトルのレーンは
+    // 噴水の回避半径 (約1.9m) を避けて ±2.2m に取る
+    [2, [[-29.5, 2.5], [-2.5, 2.5], [-2.5, 29.5], [-29.5, 29.5]], 1, 1.35, 0.15],   // station plaza ring
+    [8, [[-29.5, 2.5], [-2.5, 2.5], [-2.5, 29.5], [-29.5, 29.5]], -1, 1.45, 0.55],  // station plaza ring 2
+    [11, [[-29.5, 2.5], [-2.5, 2.5], [-2.5, 29.5], [-29.5, 29.5]], 1, 1.3, 0.8],    // station plaza ring 3
+    [4, [[-18.2, 5.5], [-13.8, 5.5], [-13.8, 41], [-18.2, 41]], 1, 1.4, 0.3],       // station N-S shuttle (駅舎〜バス停)
+    [6, [[-41, 13.8], [9, 13.8], [9, 18.2], [-41, 18.2]], -1, 1.5, 0.6],           // station E-W shuttle
   ];
   // v16: 種ごとに1回だけパースし、個体は cloneSkinned で複製する
   const parsedPeople = new Map();
@@ -455,6 +464,16 @@ export const STAND_SPOTS = [
   [8, -100, -121.4, 0.5],           // 体育館前
   [10, -102.2, -94.8, 3.0],         // 校庭のベンチ脇
   [6, -128, -97, 0.8],              // 遊具の見守り (子供)
+  // v50: 駅前ロータリーの立ち止まる人 (+7)。駅舎玄関前の立ち話、
+  // バス停の待ち人、タクシー乗り場、噴水わき、キオスク前 (配置の
+  // 検証は v44〜v46 と同じクリアランス実測で行う)
+  [3, -17.2, 4.9, 1.35],            // 駅舎玄関前で立ち話
+  [5, -14.8, 4.9, -1.75],           // 駅舎玄関前で立ち話 2
+  [8, -24, 38.6, 0],                // バス停 (西) の待ち人
+  [10, -4, 39.6, -1.4],             // タクシー乗り場 (東)
+  [0, -13.2, 19.2, -2.42],          // 噴水わき (北東)
+  [13, -19, 12.6, 0.72],            // 噴水わき (南西)
+  [7, -33.8, 9, -1.57],             // キオスク前
 ];
 export function respawnStander(w) {
   w.obj.visible = true;

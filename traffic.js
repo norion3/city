@@ -2,11 +2,11 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { hash2 } from './config.js?v=49';
-import { scene } from './engine.js?v=49';
-import { EDIBLE_DEFS, clearFallFlags, regEdible } from './edibles.js?v=49'; // v27 (B-5): clearFallFlags は edibles.js 定義 (ui.js 経由だと循環 import の評価順が壊れる)
-import { ROAD_XS, ROAD_ZS } from './town-data.js?v=49';
-import { groundYAt } from './hole.js?v=49'; // v33 項目3: 走行車の接地 (hole.js とは元々 simTime で循環)
+import { hash2 } from './config.js?v=50';
+import { scene } from './engine.js?v=50';
+import { EDIBLE_DEFS, clearFallFlags, regEdible } from './edibles.js?v=50'; // v27 (B-5): clearFallFlags は edibles.js 定義 (ui.js 経由だと循環 import の評価順が壊れる)
+import { ROAD_XS, ROAD_ZS } from './town-data.js?v=50';
+import { groundYAt } from './hole.js?v=50'; // v33 項目3: 走行車の接地 (hole.js とは元々 simTime で循環)
 
 export const LANE = 1.2;
 export const STOP_D = 5.4;
@@ -41,10 +41,20 @@ export function neighborNode(node, dir) {
  * 中心交点は将来のマルチ想定スタート A だが、関係する各交点には
  * 残り出口が2方向以上あり、到達可能性は保たれる。中心交点に接する
  * 端ノード (0,1) / (1,0) からの補充も、v45 の segClosed 除外で
- * 閉鎖区間へは入らない */
+ * 閉鎖区間へは入らない
+ * v50: 駅前ロータリー大区画 (中央南) は内側の交差点を円形広場に
+ * 置き換えるため、中心交点 (-16,16) を挟む4区間を閉鎖する:
+ *   (-16,-16)-(-16,16) / (-16,16)-(-16,48) / (-48,16)-(-16,16) / (-16,16)-(16,16)
+ * ノード添字では (4,4)-(4,5) / (4,5)-(4,6) / (3,5)-(4,5) / (4,5)-(5,5)。
+ * 車に円形広場を周回させるには交通ロジックの新設が要るため、
+ * v44〜v46 と同じく区間閉鎖で外周道路へ迂回させる形にする。
+ * 関係する各交点には残り出口が2方向以上あり、到達可能性は保たれる
+ * (交点 (-16,16) 自体へは到達しなくなる)。中心交点は端ノードでは
+ * ないため、補充が直接閉鎖区間へ入る経路もない */
 export const PED_SEG_KEYS = new Set(['7,3|7,4', '7,4|7,5', '6,4|7,4', '7,4|8,4',
   '1,7|1,8', '1,8|1,9', '0,8|1,8', '1,8|2,8',
-  '1,0|1,1', '1,1|1,2', '0,1|1,1', '1,1|2,1']);
+  '1,0|1,1', '1,1|1,2', '0,1|1,1', '1,1|2,1',
+  '4,4|4,5', '4,5|4,6', '3,5|4,5', '4,5|5,5']);
 export function segClosed(a, b) {
   return PED_SEG_KEYS.has(`${a.i},${a.j}|${b.i},${b.j}`) || PED_SEG_KEYS.has(`${b.i},${b.j}|${a.i},${a.j}`);
 }
