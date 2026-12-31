@@ -71,6 +71,14 @@
 // v43 追加工事: S82 (可視沈下の解放 = 引き込み傾きの回帰固定。
 // 描画沈下が標準の可視沈下より先に進むこと、確定前の地面めり
 // 込みが 0 であること、完落が従来どおりであること)。
+// v51: 最大径 34 → 26 (ユーザー決定 2027-01-01: megaTorre は
+// 4分ラウンドでは飲み込めるようにならない)。S43 は前提を反転し
+// 「最大穴でも megaTorre は完全無反応」を固定。S56/S75 の最高層
+// ターゲットは skyD へ、S81/S82 の対象は接地点を持つ最大級の
+// kcSchool へ付け替え (いずれも上限径 26 で測定)。S81 はその後
+// の実測で skyB (接近オフセット 9m) へ再付け替えし、静定の期待
+// を v23 の設計 (傾いた物は戻らない) に合わせて読み替えた。
+// S82 の対象も skyB。理由と実測値は各シナリオの注記に残す
 // 新規 S76〜S79: 完落時間の目標 (真下保持 / 縁寄せ停止) と
 // 沈み始めてからの穴離脱で落ち切ることの回帰固定。
 // 各シナリオは数値計測 + 機械判定。
@@ -1834,10 +1842,13 @@ function findIsolatedCrate() {
   record('S42', 'ポール類はかすりで無反応、中心が開口内に入れば短時間で落ち切る', ok ? 'PASS' : 'FAIL', detail);
 }
 
-// ---- S43 (v17 新設 / v19 上限更新): 最大の建物が最大穴で上限時間内に倒れ切る ----
-// megaTorre (実測 fp 20.3x19.5m / 高さ 118.8m) を D=34 で飲む。
-// v19 で建物の総時間を再設計した (全体 2.0〜3.2 秒、上限 3.5 秒)。
-// 横倒しになってから沈み切ること、音は1回
+// ---- S43 (v51 書き換え): 最大の建物 (megaTorre) は最大穴でも完全無反応 ----
+// v17〜v50 の S43 は「megaTorre が最大穴 (D34) で上限時間内に倒れ切る」
+// ことを固定していた。v51 (ユーザー決定 2027-01-01) で最大径は 26m へ
+// 下がり、megaTorre (飲める最小直径は実測 27.3m) は仕様として飲み
+// 込めない建物になったため、シナリオの前提を反転する: 最大穴を真下に
+// 保持しても状態・傾き・位置が一切変わらないこと (飲めない物の完全
+// 無反応は city の不変条件) を固定する
 {
   let ok = false, detail = '';
   try {
@@ -1847,33 +1858,28 @@ function findIsolatedCrate() {
     const f = fpOf('megaTorre', mega.x, mega.z);
     reset();
     const played0 = G().__sfxDebug().suck.played;
-    G().__setHoleDiameter(34); G().__setHolePos(mega.x, mega.z);
+    G().__setHoleDiameter(34); G().__setHolePos(mega.x, mega.z); // 34 は上限 26 へクランプされる
     const hd = G().__holeDebug();
-    let t0 = null, goneT = null, sounded = false;
+    let reacted = false, maxTilt = 0;
     for (let t = 0; t < 8; t += 1 / 30) {
       G().__stepSim(1 / 30);
       const st = stateNear('megaTorre', mega.x, mega.z);
-      if (t0 === null && st && st.state !== 'idle') t0 = t;
-      // sinkSounded は __fallProbe 側のフィールド (probeNear は
-      // __penProbe 由来で含まない)
+      if (st) {
+        if (st.state !== 'idle') reacted = true;
+        if (st.tilt > maxTilt) maxTilt = st.tilt;
+      }
       const fp = (G().__fallProbe() || []).find(p => p.key === 'megaTorre' && Math.abs(p.x - mega.x) < 0.6 && Math.abs(p.z - mega.z) < 0.6);
-      if (fp && fp.sinkSounded) sounded = true;
-      if (st && st.state === 'gone') { goneT = t; break; }
+      if (fp) reacted = true; // 落下処理 (swallowing/leaning) へ入ったら反応あり
     }
-    const dur = (goneT !== null && t0 !== null) ? goneT - t0 : null;
+    const stF = stateNear('megaTorre', mega.x, mega.z);
+    const drift = stF ? Math.hypot(stF.x - mega.x, stF.z - mega.z) : 99;
     const played = G().__sfxDebug().suck.played - played0;
-    // 音は町全体 (D=34 では近傍も同時に落ちる) ではなく megaTorre
-    // 自身の発音済みフラグで判定する
-    // v43: 下限を 2.2 → 1.8 へ更新。穴サイズ連動係数 k(r) で、この
-    // 個体 (対角 26.4m、D34 で r=0.80 → k≈1.15) の完落は v42 の
-    // 2.23s から 2.03s へ短縮されるのが v43 の仕様 (ユーザー指示:
-    // 穴のサイズで落下時間を調整)。下限 1.8 は仕様値 (約1.9〜2.0s)
-    // の下に余裕を持たせた回帰 bound で、「速すぎて見えない」側の
-    // 歯止めとして残す
-    ok = hd.displayDiameter >= 33.9 && dur !== null && dur >= 1.8 && dur <= 3.5 && sounded;
-    detail = `megaTorre (fp ${f ? f.fpL.toFixed(1) + 'x' + f.fpW.toFixed(1) : '?'}m / 高さ ${mega.height.toFixed(0)}m) 径=${hd.displayDiameter.toFixed(1)} 落下所要=${dur !== null ? dur.toFixed(2) + 's' : '未完'} 本体の発音=${sounded} (町全体=${played})`;
+    // 発音は町全体では数えない (D26 では近傍の小物が落ちて鳴る)。
+    // megaTorre 本体の無反応は reacted / tilt / drift で判定する
+    ok = hd.displayDiameter <= 26.01 && hd.displayDiameter >= 25.9 && !reacted && maxTilt <= 0.001 && drift <= 0.05;
+    detail = `megaTorre (fp ${f ? f.fpL.toFixed(1) + 'x' + f.fpW.toFixed(1) : '?'}m / 高さ ${mega.height.toFixed(0)}m) 径=${hd.displayDiameter.toFixed(1)} (上限26) 8秒保持: 反応=${reacted} 最大傾き=${maxTilt.toFixed(4)}rad 位置ずれ=${drift.toFixed(2)}m (町全体の発音=${played})`;
   } catch (err) { detail = '例外: ' + err.message; }
-  record('S43', '最大の建物 (megaTorre) が最大穴で上限時間内に倒れ切る', ok ? 'PASS' : 'FAIL', detail);
+  record('S43', 'v51: 最大の建物 (megaTorre) は最大穴でも完全無反応 (飲める最小直径 27.3m > 上限 26m)', ok ? 'PASS' : 'FAIL', detail);
 }
 
 // ============================================================
@@ -2258,11 +2264,14 @@ function findIsolatedCrate() {
     let ok = false, detail = '';
     try {
       const mid = findEdible(e => e.kind === 'building' && e.height >= 14 && e.height <= 34, 'S56 mid');
-      const high = findEdible(e => e.key === 'megaTorre', 'S56 mega');
+      // v51: megaTorre は最大径 26m では飲めない建物になったため、
+      // 最高層クラスは skyD (高さ 61m、飲める最小直径 15.5m) を
+      // 上限径で測る形へ付け替える
+      const high = findEdible(e => e.key === 'skyD', 'S56 skyD');
       const fm = fpOf(mid.key, mid.x, mid.z); mid.fpW = fm.fpW; mid.fpL = fm.fpL;
       const fh = fpOf(high.key, high.x, high.z); high.fpW = fh.fpW; high.fpL = fh.fpL;
       const rMid = runCenterFall(mid, diaFor(mid));
-      const rHigh = runCenterFall(high, 34);
+      const rHigh = runCenterFall(high, 26); // v51: 上限径 26
       // 加速確認 (決定的に同じ落下を3回測る): tip 全体に対する
       // 「角度が最大角の35%へ達する時刻」の比。均一速度なら 0.35、
       // 加速カーブ (u^2.2) なら約 0.62 になる
@@ -2296,7 +2305,7 @@ function findIsolatedCrate() {
       const okHigh = rHigh.dur !== null && rHigh.dur <= 3.5;
       const okAccel = frac35 !== null && frac35 >= 0.45; // 前半が緩やか = 加速カーブ
       ok = okMid && okHigh && okAccel;
-      detail = `中層[${mid.key} h=${mid.height.toFixed(0)}] 所要=${rMid.dur}s / 最高層[megaTorre h=${high.height.toFixed(0)}] 所要=${rHigh.dur}s (最大穴34) / 加速: 角度35%到達は tip の ${(frac35 !== null ? (frac35 * 100).toFixed(0) : '-')} % 地点 (均一速度なら 35%)`;
+      detail = `中層[${mid.key} h=${mid.height.toFixed(0)}] 所要=${rMid.dur}s / 最高層[${high.key} h=${high.height.toFixed(0)}] 所要=${rHigh.dur}s (最大穴26) / 加速: 角度35%到達は tip の ${(frac35 !== null ? (frac35 * 100).toFixed(0) : '-')} % 地点 (均一速度なら 35%)`;
     } catch (err) { detail = '例外: ' + err.message; }
     record('S56', '絶対条件(v): 建物クラス別の所要時間が上限内で、倒れが加速する', ok ? 'PASS' : 'FAIL', detail);
   }
@@ -3062,16 +3071,18 @@ function findIsolatedCrate() {
       };
       const indL = pickB(e => e.key === 'indL', 'S75 indL');
       const small = pickB(e => e.diag < 7 && e.height < 8, 'S75 small');
-      const mega = pickB(e => e.key === 'megaTorre', 'S75 mega');
+      // v51: megaTorre は飲めない建物になったため、段階4 (高さ>30m) の
+      // 代表は skyD (高さ 61m) を上限径で落として測る形へ付け替える
+      const mega = pickB(e => e.key === 'skyD', 'S75 skyD');
       const tInd = tierOf(indL, 14);
       const tSmall = tierOf(small, +(small.diag / 0.97 + 1).toFixed(2));
-      const tMega = tierOf(mega, 34);
+      const tMega = tierOf(mega, 26); // v51: 上限径 26
       const okInd = !!tInd && tInd.t >= 0.6 && tInd.t <= 1.1 && tInd.rVol >= 0.11 && tInd.rVol <= 0.135 && tInd.fBody >= 170 && tInd.fBody <= 200;
       const okSmall = !!tSmall && tSmall.rVol <= 0.10 && tSmall.suckVol <= 0.255;
       const okMega = !!tMega && tMega.rVol >= 0.195 && tMega.rLen >= 4.5;
       ok = okInd && okSmall && okMega;
       const fmt = bt => bt ? `t=${bt.t} 地鳴り=${bt.rVol} (上限${bt.rLen}s) 吸込=${bt.suckVol}/${bt.fBody}Hz` : '発音なし';
-      detail = `indL: ${fmt(tInd)} / 小型[${small.key} 対角${small.diag.toFixed(1)}]: ${fmt(tSmall)} / megaTorre: ${fmt(tMega)}`;
+      detail = `indL: ${fmt(tInd)} / 小型[${small.key} 対角${small.diag.toFixed(1)}]: ${fmt(tSmall)} / skyD: ${fmt(tMega)}`;
     } catch (err) { detail = '例外: ' + err.message; }
     record('S75', 'v30: 建物音はサイズ連動 (indL は段階2級、小型は地鳴り≤0.10、超高層は従来級 0.20)', ok ? 'PASS' : 'FAIL', detail);
   }
@@ -3390,21 +3401,33 @@ function findIsolatedCrate() {
 // 防止 (実機FB 2026-12-31: 移動する穴で最大級ビルが落ち切らない。
 // 対策として内部進行の先行量を覆われ率で広げたが、先行した進行が
 // 「確定しなかった落下」に残ると v15.3 型の隠れ進行になる)。
-// megaTorre (接地点が土台四隅のハードピン型) へ D34 の穴を 5m/s
-// で中心手前 8m まで寄せて反転させ、(a) 先行量が旧上限 0.1m を
-// 超えて実際に効いたこと (b) 確定せず・可視沈下も進まず、穴が
-// 離れた後は位置と姿勢が完全に復元されること (c) その後の再落下
-// が通常時間で完落すること (隠れ進行の持ち越しがないこと) を見る
+// v43〜v50 は megaTorre (接地点が土台四隅のハードピン型) へ D34
+// の穴を 5m/s で中心手前 8m まで寄せて反転させ、(a) 先行量が旧
+// 上限 0.1m を超えて実際に効いたこと (b) 確定せず・可視沈下も
+// 進まず、穴が離れた後は位置と姿勢が完全に復元されること
+// (c) その後の再落下が通常時間で完落すること を見ていた。
+// v51 付け替え (ユーザー決定 2027-01-01 で最大径 26m となり、
+// megaTorre は飲めない建物になった): 対象は接地点を持つ高層の
+// skyB (飲める最小直径 15.9m) を上限径 26 で測る。接近オフセット
+// は 9m (実測で選定: 8m では覆われ過多で確定してしまい、10m で
+// は先行量が 0.22m までしか育たない)。(b) の期待は対象に合わせ
+// て読み替える: 飲める建物では、先行量が育つ接近は小さな可視の
+// 傾き・沈下も伴い、v23 の設計 (傾いた物は直立へ戻らない) によ
+// り完全な idle 復元にはならないのが正しい挙動である。隠れ進行
+// の再発は「確定していない・位置がずれていない・残った傾きと
+// 沈下が確定しきい値未満の静定範囲内・再落下が通常時間の下限を
+// 割らない (持ち越しがあれば再落下は異常に速くなる)」で固定
+// する。(a)(c) の趣旨は従来どおり
 {
   {
     let ok = false, detail = '';
     try {
       reset();
-      const tg = findEdible(e => e.key === 'megaTorre' && e.x === 160 && e.z === 0, 'S81 megaTorre');
-      const D = 34, DT = 1 / 30;
+      const tg = findEdible(e => e.key === 'skyB', 'S81 skyB');
+      const D = 26, DT = 1 / 30;
       const halfDiag = 0.5 * Math.hypot(tg.fpL, tg.fpW);
       const startX = tg.x - (D / 2 + halfDiag + 5 + 2);
-      const turnX = tg.x - 8;
+      const turnX = tg.x - 9;
       const tTurn = (turnX - startX) / 5;
       G().__setHoleDiameter(D);
       let t = 0, maxLead = 0, maxVis = 0, committed = false;
@@ -3429,6 +3452,8 @@ function findIsolatedCrate() {
       const st = stateNear(tg.key, tg.x, tg.z);
       const drift = st ? Math.hypot(st.x - tg.x, st.z - tg.z) : 99;
       const tilt = st ? st.tilt : 99;
+      const endFi = fallNear();
+      const endVis = endFi ? endFi.physVisSink : 0;
       // (c) 再落下: 真下に保持して完落時間を測る
       let reDur = null;
       {
@@ -3442,13 +3467,17 @@ function findIsolatedCrate() {
         }
       }
       const okLead = maxLead > 0.3;
-      const okNoFall = !committed && maxVis <= 0.05;
-      const okRestore = !!st && st.state === 'idle' && drift <= 0.05 && tilt <= 0.001;
-      const okRe = reDur !== null && reDur <= 3.0;
-      ok = okLead && okNoFall && okRestore && okRe;
-      detail = `先行量最大=${maxLead.toFixed(2)}m (旧上限 0.1m 超えが条件) / 確定=${committed}・可視沈下最大=${maxVis.toFixed(2)}m / 復元: 状態=${st ? st.state : '?'} 位置ずれ=${drift.toFixed(2)}m 傾き=${tilt.toFixed(4)}rad / 再落下=${reDur !== null ? reDur + 's' : '完落せず'} (目標 ≤3.0s)`;
+      // v51: 静定範囲 = 確定しきい値 (可視沈下 0.15m) 未満 + 傾きは
+      // 設計上限 0.08rad 以内 + 位置ずれなし。skyB の完全復元時の
+      // 新規再落下は実測 1.63s で、静定した傾きからでも 1.5s。
+      // 隠れ進行の持ち越しがあれば 0.1s 級まで潰れるため下限 1.0s
+      // で固定する
+      const okSettle = !committed && !!st && st.state !== 'gone' && drift <= 0.05 && tilt <= 0.081 && maxVis <= 0.15 && endVis <= 0.15;
+      const okRe = reDur !== null && reDur >= 1.0 && reDur <= 3.0;
+      ok = okLead && okSettle && okRe;
+      detail = `先行量最大=${maxLead.toFixed(2)}m (旧上限 0.1m 超えが条件) / 確定=${committed}・可視沈下最大=${maxVis.toFixed(2)}m / 静定: 状態=${st ? st.state : '?'} 位置ずれ=${drift.toFixed(2)}m 傾き=${tilt.toFixed(4)}rad 残留沈下=${endVis.toFixed(2)}m / 再落下=${reDur !== null ? reDur + 's' : '完落せず'} (目標 1.0〜3.0s)`;
     } catch (err) { detail = '例外: ' + err.message; }
-    record('S81', 'v43: 先行した内部進行は確定しなかった落下に残らず、位置・姿勢が完全復元される (v15.3 型の隠れ進行の再発防止)', ok ? 'PASS' : 'FAIL', detail);
+    record('S81', 'v51: 先行した内部進行は確定しなかった落下に残らない (対象 skyB・上限径 26。静定した傾きは v23 の設計どおり残ってよいが、再落下が通常時間を割らないことで持ち越しなしを固定)', ok ? 'PASS' : 'FAIL', detail);
   }
 }
 
@@ -3462,13 +3491,16 @@ function findIsolatedCrate() {
 // 地面めり込みが 0 であること、確定・完落が従来どおりである
 // ことを、megaTorre (四隅4点のハードピン型) の D34・2m/s
 // 中心通過で固定する
+// v51: 対象は skyB、上限径 26・2m/s 中心通過へ付け替えた
 {
   {
     let ok = false, detail = '';
     try {
       reset();
-      const tg = findEdible(e => e.key === 'megaTorre' && e.x === 160 && e.z === 0, 'S82 megaTorre');
-      const D = 34, DT = 1 / 30;
+      // v51: S81 と同じく対象を skyB へ付け替え、上限径 26 で測る
+      // (実測で skyB のみ描画沈下が可視沈下に先行した)
+      const tg = findEdible(e => e.key === 'skyB', 'S82 skyB');
+      const D = 26, DT = 1 / 30;
       const halfDiag = 0.5 * Math.hypot(tg.fpL, tg.fpW);
       const startX = tg.x - (D / 2 + halfDiag + 2 + 2);
       G().__setHoleDiameter(D);
