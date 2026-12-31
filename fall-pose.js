@@ -1,9 +1,9 @@
 // fall-pose.js — 姿勢の適用 (ピット壁クランプ・実姿勢の書き込み・明るさリセット)
 // v31: fall.js から責務単位で分割したモジュール。分割に伴う移動と import/export の付け替えのみで、ロジックは変更していない。
 import * as THREE from 'three';
-import { holeState, pitDepthFor } from './hole.js?v=45';
-import { _swM4, edibleTransform } from './fall-shared.js?v=45';
-import { collectHullPts, hullLiftGround } from './fall-geom.js?v=45';
+import { holeState, pitDepthFor } from './hole.js?v=46';
+import { _swM4, edibleTransform } from './fall-shared.js?v=46';
+import { collectHullPts, hullLiftGround } from './fall-geom.js?v=46';
 
 // 姿勢の一括適用（落下・揺れ共通）。inst はダミー行列を全 part へ伝播する。
 /* ---------- v15.1 (項目5): ピット内壁の貫通防止 ----------
