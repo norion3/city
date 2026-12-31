@@ -2,13 +2,13 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { TILE } from './config.js?v=44';
-import { HOLE_CUT, camDistSmooth, camera, scene } from './engine.js?v=44';
-import { edibles } from './edibles.js?v=44';
-import { BLOCKS } from './town-data.js?v=44';
-import { PARK_BLOCKS } from './town-build.js?v=44';
-import { simTime } from './traffic.js?v=44';
-import { measureFootprint } from './fall.js?v=44';
+import { TILE } from './config.js?v=45';
+import { HOLE_CUT, camDistSmooth, camera, scene } from './engine.js?v=45';
+import { edibles } from './edibles.js?v=45';
+import { BLOCKS } from './town-data.js?v=45';
+import { PARK_BLOCKS, BIG_PARK_AREA } from './town-build.js?v=45';
+import { simTime } from './traffic.js?v=45';
+import { measureFootprint } from './fall.js?v=45';
 
 export const HOLE_D0 = 1.6, HOLE_DMAX = 34, EAT_C = 0.30, EAT_P = 2.4;
 // v26 (ユーザーFB 2026-12-28): 成長をもっとゆっくりにする
@@ -53,7 +53,7 @@ function parkAreas() {
   if (!PARK_AREAS) PARK_AREAS = PARK_BLOCKS.map(([bc, br]) => {
     const [tx0, tx1] = BLOCKS[bc], [tz0, tz1] = BLOCKS[br];
     return { x0: tx0 * TILE - 5, x1: tx1 * TILE + 5, z0: tz0 * TILE - 5, z1: tz1 * TILE + 5 };
-  });
+  }).concat([BIG_PARK_AREA]); // v45: 大公園 (2x2 ブロック + 内側道路を一括りで登録。地面高さの扱いを既存の公園と揃える)
   return PARK_AREAS;
 }
 // v7: 盛り土状に高い地面。遊園地プラットフォームは区画全体が一段高く、

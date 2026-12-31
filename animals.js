@@ -2,13 +2,13 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { hash2 } from './config.js?v=44';
-import { scene } from './engine.js?v=44';
-import { loadGltf, setLoadProgress } from './loader.js?v=44';
-import { regEdible } from './edibles.js?v=44';
-import { groundYAt } from './hole.js?v=44';
-import { avoidPush, cloneSkinned, moverInterval, MOVER_SCALE, separationPush, smoothGltfTextures } from './walkers.js?v=44';
-import { clearFallFlags } from './ui.js?v=44';
+import { hash2 } from './config.js?v=45';
+import { scene } from './engine.js?v=45';
+import { loadGltf, setLoadProgress } from './loader.js?v=45';
+import { regEdible } from './edibles.js?v=45';
+import { groundYAt } from './hole.js?v=45';
+import { avoidPush, cloneSkinned, moverInterval, MOVER_SCALE, separationPush, smoothGltfTextures } from './walkers.js?v=45';
+import { clearFallFlags } from './ui.js?v=45';
 
 export const ANIMALS = [
   // v6: 賑わい追加で増員 (合計 19→30体)
@@ -19,20 +19,22 @@ export const ANIMALS = [
   // v41: 増員 (66→90体)。人の増員 (+60) と対で、配置は従来の住み分け
   // (ANIMAL_HOME) のまま種ごとの数を増やすだけ (特別な場所は作らない)。
   // 負荷は v40 検討で実測済み (歩行160+動物90 で最繁時 +13% 程度)
+  // v45: 増員 (90→105体)。大公園 (南西) が新しい住み分け先になる分だけ
+  // 公園系の種を増やし、既存の公園・広場の個体数が痩せないようにした
   { path: 'assets/animals/corgi.glb', h: 0.55, speed: 1.15, size: 0.8, count: 8 },
   { path: 'assets/animals/chihuahua.glb', h: 0.35, speed: 1.3, size: 0.55, count: 7 },
-  { path: 'assets/animals/fox.glb', h: 0.6, speed: 1.5, size: 0.85, count: 7 },
-  { path: 'assets/animals/duck.glb', h: 0.4, speed: 0.55, size: 0.5, count: 10 },
-  { path: 'assets/animals/pigeon.glb', h: 0.3, speed: 0.7, size: 0.4, count: 16 },
-  { path: 'assets/animals/chick.glb', h: 0.25, speed: 0.6, size: 0.35, count: 12 },
+  { path: 'assets/animals/fox.glb', h: 0.6, speed: 1.5, size: 0.85, count: 8 },
+  { path: 'assets/animals/duck.glb', h: 0.4, speed: 0.55, size: 0.5, count: 13 },
+  { path: 'assets/animals/pigeon.glb', h: 0.3, speed: 0.7, size: 0.4, count: 19 },
+  { path: 'assets/animals/chick.glb', h: 0.25, speed: 0.6, size: 0.35, count: 15 },
   // v6: Kenney Cube Pets (CC0、walk/idle アニメ付き)。猫は前回入れられなかった動物
   { path: 'assets/animals/cat.glb', h: 0.5, speed: 0.95, size: 0.55, count: 8 },
   { path: 'assets/animals/dog.glb', h: 0.62, speed: 1.1, size: 0.75, count: 7 },
   // v16 新種 (Gobkit、CC0、walk/idle アニメ付き)
   { path: 'assets/animals/dingo.glb', h: 0.62, speed: 1.6, size: 0.8, count: 3 },
-  { path: 'assets/animals/squirrel.glb', h: 0.28, speed: 2.2, size: 0.3, count: 5 },
-  { path: 'assets/animals/hare.glb', h: 0.45, speed: 2.0, size: 0.5, count: 3 },
-  { path: 'assets/animals/goose.glb', h: 0.55, speed: 0.8, size: 0.55, count: 4 },
+  { path: 'assets/animals/squirrel.glb', h: 0.28, speed: 2.2, size: 0.3, count: 7 },
+  { path: 'assets/animals/hare.glb', h: 0.45, speed: 2.0, size: 0.5, count: 4 },
+  { path: 'assets/animals/goose.glb', h: 0.55, speed: 0.8, size: 0.55, count: 6 },
 ];
 export const ANIMAL_PHI = 0; // Gobkit 動物の前方オフセット (検証で必要なら調整)
 export const animals = [];
@@ -45,6 +47,8 @@ export const ANIMAL_AREAS = [ // [x0, z0, x1, z1] 初期配置と行動範囲 (�
   [88, -8, 104, 8],      // 5: スタート東のマーケット広場 (bc8, br5)
   [-8, 56, 8, 72],       // 6: 住宅区画 (bc5, br7) の内側
   [120, -40, 136, -24],  // 7: 住宅区画 (bc9, br4) の内側
+  [-130, 94, -86, 138],  // 8: v45 大公園 (南西) の内側
+  [-100, 94, -86, 108],  // 9: v45 大公園の池 (北東) の周囲
 ];
 // v26 (ユーザーFB 2026-12-28): 初期配置は種類ごとの住み分けで
 // 決める。「動物は道路に出てもよい。ただ、最初は自然な場所に
@@ -54,10 +58,10 @@ export const ANIMAL_AREAS = [ // [x0, z0, x1, z1] 初期配置と行動範囲 (�
 // マーケット広場 (5) に置く形へ改めた
 export const ANIMAL_HOME = { // 種 (ファイル名) -> ANIMAL_AREAS の添字
   'corgi.glb': [6, 7], 'chihuahua.glb': [6, 7], 'dog.glb': [6, 7], 'cat.glb': [6, 7], // 犬・猫は住宅付近
-  'duck.glb': [3, 4], 'goose.glb': [3, 4],           // 水鳥は公園の池の周囲
-  'pigeon.glb': [0, 1, 5], 'chick.glb': [0, 1, 5],   // ハト・ヒヨコは公園と広場
-  'fox.glb': [0, 1, 2], 'squirrel.glb': [0, 1, 2],   // キツネ・リスは草地 (公園・遊園地)
-  'hare.glb': [0, 1], 'dingo.glb': [0, 1],           // ノウサギ・ディンゴは公園の草地
+  'duck.glb': [3, 4, 9], 'goose.glb': [3, 4, 9],           // 水鳥は公園の池の周囲 (v45: 大公園の池 9 を追加)
+  'pigeon.glb': [0, 1, 5, 8], 'chick.glb': [0, 1, 5, 8],   // ハト・ヒヨコは公園と広場 (v45: 大公園 8 を追加)
+  'fox.glb': [0, 1, 2, 8], 'squirrel.glb': [0, 1, 2, 8],   // キツネ・リスは草地 (公園・遊園地・大公園)
+  'hare.glb': [0, 1, 8], 'dingo.glb': [0, 1, 8],           // ノウサギ・ディンゴは公園の草地 (v45: 大公園 8 を追加)
 };
 export function pickAnimalTarget(a) {
   const [x0, z0, x1, z1] = a.area;
