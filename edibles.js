@@ -57,6 +57,16 @@ export function defEdibles(M) {
   P('lightSq', 0.06); P('lightCv', 0.06); P('traffic', 0.08);
   // industrial yard items
   P('tank', 0.8, 'mid'); P('chimM', 0.7, 'mid'); P('chimL', 0.7, 'mid');
+  // v57: 港・倉庫大区画の新規素材 (全て Kayque キット CC0、CREDITS.md
+  // v57 節参照。寸法は GLB 実測・scale=1 時)。コンテナは実寸
+  // 0.37x0.82 を scale 7.4 で 2.7x6.1m に、タンクヤード (kpTanqueG:
+  // 白タンク2基+土台) は scale 4 で 5.9x6.5m にする
+  B('kpArmazem', 0.90, 'building', 2.04); B('kpGalpaoL', 0.95, 'building', 1.65);
+  B('kpGalpaoC', 0.86, 'building', 1.24); B('kpSilo', 0.95, 'building', 1.40);
+  B('kcGalpao', 2.0, 'building', 2.0); B('kcGalpaoChapa', 2.0, 'building', 2.0);
+  P('kpContA', 0.37, 'mid', 0.82); P('kpContB', 0.37, 'mid', 0.82); P('kpContC', 0.37, 'mid', 0.82);
+  P('kpTanqueG', 1.48, 'mid', 1.62);
+  B('kpCrane', 5.8, 'mid', 16); // ガントリークレーン (実寸生成: 脚間 16x5.8m、高さ 11.3m)
   // parked vehicles (走行車も同じ表を使う。幅・長さは GLB 実測値、scale=1 時)
   P('truckCargo', 1.1, 'car', 1.17); P('truckGreen', 1.1, 'car', 1.64);
   P('sedan', 1.5, 'car', 2.55); P('taxi', 1.5, 'car', 2.75); P('van', 1.5, 'car', 2.75);

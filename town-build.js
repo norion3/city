@@ -121,6 +121,14 @@ export async function buildCity() {
     indI: 'assets/industrial/building-i.glb', indJ: 'assets/industrial/building-j.glb',
     chimM: 'assets/industrial/chimney-medium.glb', chimL: 'assets/industrial/chimney-large.glb',
     tank: 'assets/industrial/detail-tank.glb',
+    // v57: 港・倉庫大区画の新規素材 (Kayque kit-predios / kit-cidade、CC0。
+    // CREDITS.md v57 節参照)。kpCrane は GLB ではなく buildCraneModel で
+    // 手続き生成して M へ登録する (コンテナヤードのガントリークレーン)
+    kpArmazem: 'assets/buildings/kp-armazem.glb', kpGalpaoL: 'assets/buildings/kp-galpao-l.glb',
+    kpGalpaoC: 'assets/buildings/kp-galpao-c.glb', kpSilo: 'assets/buildings/kp-silo.glb',
+    kcGalpao: 'assets/buildings/kc-galpao.glb', kcGalpaoChapa: 'assets/buildings/kc-galpao-chapa.glb',
+    kpContA: 'assets/props/kp-cont-a.glb', kpContB: 'assets/props/kp-cont-b.glb',
+    kpContC: 'assets/props/kp-cont-c.glb', kpTanqueG: 'assets/props/kp-tanque-g.glb',
     dumpC: 'assets/retro/detail-dumpster-closed.glb', dumpO: 'assets/retro/detail-dumpster-open.glb',
     truckCargo: 'assets/retro/truck-grey-cargo.glb', truckGreen: 'assets/retro/truck-green.glb',
     rBench: 'assets/retro/detail-bench.glb', rTree: 'assets/retro/tree-park-large.glb',
@@ -275,6 +283,7 @@ export async function buildCity() {
     groundMats.forEach(patchGroundMaterial);
   }
 
+  M.kpCrane = buildCraneModel(); // v57: ガントリークレーンは GLB でなく手続き生成 (defEdibles の前に M へ登録)
   defEdibles(M);
   buildTiles();
   buildBlocks();
@@ -282,6 +291,7 @@ export async function buildCity() {
   buildBigPark(); // v45: 大公園大区画 (南西の住宅 2x2 ブロック + 内側十字路を閉じた一続きの敷地)
   buildSchool(); // v46: 学校大区画 (北西の住宅 2x2 ブロック + 内側十字路を閉じた一続きの敷地)
   buildStationRotary(); // v50: 駅前ロータリー大区画 (中央南の商業 2x2 ブロック + 内側十字路を円形広場へ)
+  buildPort(); // v57: 港・倉庫大区画 (南東端の工業 2x2 ブロック + 内側十字路を閉じた一続きのヤード)
   for (const [pbc, pbr] of PARK_BLOCKS) buildPark(pbc, pbr);
   buildWater();
   buildStreetProps();
@@ -353,6 +363,24 @@ export const isStationBlock = (bc, br) => STATION_BLOCKS.some(([a, b]) => a === 
 // 内側十字路のタイル (縦アーム tx=-2 / 横アーム tz=2、交点タイル含む)
 export const isStationRoadTile = (tx, tz) =>
   (tx === -2 && tz >= -1 && tz <= 5) || (tz === 2 && tx >= -5 && tx <= 1);
+/* ----- v57: 港・倉庫大区画 (南東端の工業 2x2 ブロック + 内側十字路) -----
+ * 大区画配分案 (改訂版) の第5か所 (最後)。対象は工業ブロック
+ * (bc9-10 / br9-10、ゾーン I x4) と、その内側十字路 (縦 x=144 /
+ * 横 z=144、中心交点 (144,144))。敷地の実スパンはタイル端で測って
+ * x [116,172] / z [116,172] の 56x56m で、中心は交点 (144,144) と
+ * 一致する (v48 の教訓: 中心はタイル中心ではなく実スパンから取る。
+ * 東辺・南辺はマップ端で、地面タイルの先は水枠と海面になる)。
+ * 内側十字路は閉じて一続きの港湾ヤードにし、倉庫・コンテナヤード・
+ * クレーン・タンク群を置く (設えは buildPort)。地面は舗装タイル
+ * (tileLow) に差し替え、地面高さ 0.16 は不変 (学校・駅前と同じ流儀)。
+ * スタート F (112,112) は敷地の北西角の交点で、敷地の北西側が
+ * F の序盤の食い扶持になる。車両経路の閉鎖は traffic.js の
+ * segClosed 側 (中心ノード (9,9)。角ノードのため閉鎖は2方向のみ) */
+export const PORT_BLOCKS = [[9, 9], [10, 9], [9, 10], [10, 10]];
+export const isPortBlock = (bc, br) => PORT_BLOCKS.some(([a, b]) => a === bc && b === br);
+// 内側十字路のタイル (縦アーム tx=18 / 横アーム tz=18、交点タイル含む)
+export const isPortRoadTile = (tx, tz) =>
+  (tx === 18 && tz >= 15 && tz <= 21) || (tz === 18 && tx >= 15 && tx <= 21);
 export function buildTiles() {
   for (let tx = TILE_MIN; tx <= TILE_MAX; tx++) for (let tz = TILE_MIN; tz <= TILE_MAX; tz++) {
     const x = tx * TILE, z = tz * TILE;
@@ -362,6 +390,7 @@ export function buildTiles() {
     if (isBigParkRoadTile(tx, tz)) { /* v45: 大公園の内側十字路は閉鎖し、芝生のまま残す (園路は buildBigPark が敷く) */ }
     else if (isStationRoadTile(tx, tz)) placeI(M.tileLow, x, z, 0, TILE, { cast: false }); // v50: 駅前ロータリーの内側十字路は閉鎖し、広場の舗装に差し替える (地面高さ 0.16 は不変)
     else if (isSchoolRoadTile(tx, tz)) placeI(M.tileLow, x, z, 0, TILE, { cast: false }); // v46: 学校の内側十字路は閉鎖し、敷地の舗装に差し替える (商店街と同じ流儀。地面高さ 0.16 は不変)
+    else if (isPortRoadTile(tx, tz)) placeI(M.tileLow, x, z, 0, TILE, { cast: false }); // v57: 港の内側十字路は閉鎖し、ヤードの舗装に差し替える (地面高さ 0.16 は不変)
     else if (isPedStreetTile(tx, tz)) placeI(M.tileLow, x, z, 0, TILE, { cast: false }); // v44: 歩行者専用ストリートの舗装
     else if (vRoad && hRoad) placeI(M.roadCross, x, z, 0, TILE, { cast: false });
     else if (vRoad) {
@@ -559,6 +588,20 @@ export function buildBlocks() {
         const frontage = isRoadT(tx - 1) || isRoadT(tx + 1) || isRoadT(tz - 1) || isRoadT(tz + 1) ||
           tx === TILE_MIN || tx === TILE_MAX || tz === TILE_MIN || tz === TILE_MAX;
         if (frontage) pickFrom(housePool, tx, tz);
+      }
+      continue;
+    }
+    if (isPortBlock(bc, br)) {
+      // v57: 港の敷地。建物は建てないが、後続ブロック (同じ行の
+      // bc10 と次の行) の抽選列 (poolIdx) がずれて敷地外の建物が
+      // 入れ替わらないよう、工業ブロックだった場合と全く同じ
+      // 順序・回数で pickFrom の呼び出しだけ消費する (結果は捨てる。
+      // I 枝は建物タイル ((tx+tz)%2==0 かつ h<0.8) でのみ pickFrom
+      // を呼び、ヤード枝は hash2 しか使わないため、この再現で
+      // 消費列は完全一致する)
+      for (let tx = tx0; tx <= tx1; tx++) for (let tz = tz0; tz <= tz1; tz++) {
+        const h = hash2(tx * 3.1, tz * 4.7);
+        if ((tx + tz) % 2 === 0 && h < 0.8) pickFrom(indPool, tx, tz);
       }
       continue;
     }
@@ -1218,6 +1261,126 @@ export function buildStationRotary() {
   P(M.planter, 8, 14, 0, 1, { cast: false });
 }
 
+/* ----- v57: 港・倉庫 (大区画の第5か所・最後) -----
+ * 敷地は x [116,172] / z [116,172] の 56m 四方、中心 (144,144)。
+ * 旧工業ブロックの建物・ヤードは buildBlocks の港枝で全て置き換え、
+ * 内側十字路 (x=144 / z=144) は閉じて一続きのヤードにする。
+ * 配置の考え方: 倉庫は4棟を四隅寄りに分散し (同じ建物を並べない)、
+ * コンテナヤードは北東〜南東、タンク群は北西〜南西に置く。スタート F
+ * (112,112) の序盤の食い扶持として、敷地の北西側 (F から 40m 圏内) に
+ * コンテナ・タンク・木箱を厚く置く。東辺・南辺は水辺で、岸壁に
+ * ボラードを並べ、東の水面には貨物船 (静的) を浮かべる */
+export function buildCraneModel() {
+  // ガントリークレーン (手続き生成、実寸メートル)。原点は接地中心、
+  // 脚は (±7.5, ±2.6)、全高 11.7m。キットのパレットに合わせた
+  // オレンジ + 濃灰の2色で、街の低ポリ素材と質感を揃える
+  const g = new THREE.Group();
+  const orange = new THREE.MeshLambertMaterial({ color: 0xe8641c });
+  const steel = new THREE.MeshLambertMaterial({ color: 0x46525e });
+  const white = new THREE.MeshLambertMaterial({ color: 0xe9e5db });
+  const dark = new THREE.MeshLambertMaterial({ color: 0x22262b });
+  const box = (w, h, d, x, y, z, mat) => {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+    m.position.set(x, y, z);
+    g.add(m);
+    return m;
+  };
+  for (const sx of [-7.5, 7.5]) for (const sz of [-2.6, 2.6]) box(0.55, 10.2, 0.55, sx, 5.1, sz, orange); // 脚
+  for (const sz of [-2.6, 2.6]) box(16.4, 0.75, 0.65, 0, 10.55, sz, orange); // 上部サイドビーム
+  for (const sx of [-7.5, 7.5]) box(0.65, 0.75, 5.85, sx, 10.55, 0, orange); // 端部の横ビーム
+  box(1.1, 0.85, 6.6, 0.8, 11.3, 0, steel);   // 橋桁 (トロリー走行桁)
+  box(1.5, 1.5, 1.5, 0.8, 10.2, 3.6, white);  // 運転室
+  box(0.09, 2.6, 0.09, 0.8, 9.6, 0, dark);    // ワイヤー
+  box(2.4, 0.45, 1.2, 0.8, 8.2, 0, steel);    // スプレッダ (吊り具)
+  return g;
+}
+export function buildPort() {
+  const P = (model, x, z, rotY = 0, scale = 1, opts = {}) => placeI(model, x, z, rotY, scale, opts);
+  /* --- 倉庫 (個別建物) --- */
+  P(M.kpArmazem, 128, 124.5, 0, 7);              // 北西: 港湾倉庫 (荷役口と前面コンテナ付き)
+  P(M.kcGalpao, 159, 124, 0, 4.6);               // 北東: 青屋根の倉庫
+  P(M.kcGalpaoChapa, 129, 157, 0, 4.6);          // 南西: 板金倉庫
+  P(M.kpGalpaoL, 160, 155, Math.PI / 2, 7.5);    // 南東: 長尺倉庫
+  P(M.kpGalpaoC, 151.5, 155, Math.PI / 2, 6);    // 南東: 荷役デポ (事務所付き)
+  P(M.kpSilo, 167.5, 121.5, 0, 4.5);             // 北東端: サイロ
+  P(M.kpCrane, 160, 167.3, 0, 1);                // 南東: ガントリークレーン
+  /* --- コンテナヤード (kpContA=橙 / B=青 / C=緑、scale 7.4 で実寸 2.7x6.1m) --- */
+  const CONT = [M.kpContA, M.kpContB, M.kpContC];
+  const cont = (i, x, z, rotY = 0) => P(CONT[i % 3], x, z, rotY, 7.4);
+  cont(0, 123, 118.3); cont(1, 129.5, 118.3); cont(2, 136, 118.3);   // 北辺の列 (F の至近)
+  cont(1, 118.2, 121, Math.PI / 2); cont(0, 118.2, 128.5, Math.PI / 2); // 西辺の縦列
+  cont(0, 141.3, 121, Math.PI / 2); cont(1, 141.3, 136, Math.PI / 2); // 縦レーン西わき
+  cont(2, 146, 128.5); cont(1, 146, 135.5);                          // 中央北の列
+  cont(0, 152, 133); cont(1, 158.5, 133); cont(2, 165, 133);         // 北東ヤード 1
+  cont(2, 155, 138.5); cont(0, 161.5, 138.5);                        // 北東ヤード 2
+  cont(0, 169, 128.5, Math.PI / 2); cont(2, 169, 143, Math.PI / 2);  // 東辺 (岸壁わき)
+  cont(1, 156, 167.3); cont(0, 164, 167.3);                          // クレーン下
+  cont(2, 148.5, 168.5);                                             // 南辺わき
+  /* --- タンク群 (北西のタンクファーム + 白タンク土台 + 南西の貯蔵タンク) --- */
+  P(M.tank, 122, 132.5, 0, 6); P(M.tank, 127.5, 133, 0, 6);
+  P(M.tank, 122, 138.5, 0, 6); P(M.tank, 127.5, 139, 0, 6);
+  P(M.tank, 134, 139.5, 0, 5);
+  P(M.tank, 139, 128, 0, 5);        // 港湾倉庫の東わき
+  P(M.tank, 133.5, 144.5, 0, 5);    // 横レーン南わき
+  P(M.tank, 119.5, 143.5, 0, 5);    // 西レーンの角
+  P(M.chimL, 138, 124.5, 0, 4.2);   // 港湾倉庫のボイラー煙突
+  P(M.kpTanqueG, 136, 134, 0, 4);   // 白タンク2基+土台 (北西)
+  P(M.kpTanqueG, 150.5, 122, 0, 4); // 白タンク2基+土台 (北東・青屋根倉庫わき)
+  P(M.kpTanqueG, 121, 149, 0, 4);   // 白タンク2基+土台 (西レーン南)
+  P(M.kpTanqueG, 136, 166, 0, 4);   // 白タンク2基+土台 (南西)
+  P(M.tank, 120.5, 167, 0, 5); P(M.tank, 126.5, 168.5, 0, 5);
+  /* --- ヤードの車両 --- */
+  P(M.truckCargo, 144, 152, 0, 3.2);                 // 縦レーンに停めた貨物トラック
+  P(M.truckGreen, 166.5, 150.5, Math.PI / 2, 3.2);   // 南東倉庫わきのトラック
+  /* --- 小物 (ドック・ヤードの荷物) --- */
+  P(M.crate, 131, 129.5, 0.3, 2.2); P(M.crate, 133.6, 129.5, -0.2, 2.2);  // 港湾倉庫の荷役口前
+  P(M.kkBoxA, 130.8, 131.8, 0, 5); P(M.kkBoxA, 130.8, 132.9, 0.8, 5);
+  P(M.crate, 117.2, 117.2, 0.4, 1.5);                                     // 敷地北西角 (F の至近)
+  P(M.cone, 118.5, 117.2, 0, 2.2, { cast: false }); P(M.cone, 140.5, 117.2, 0, 2.2, { cast: false });
+  P(M.cone, 121, 116.5, 0, 1.2, { cast: false }); P(M.cone, 128, 116.5, 0, 1.2, { cast: false });
+  P(M.cone, 134.5, 116.5, 0, 1.2, { cast: false }); // 北辺コンテナ列の前の小コーン (F の至近の小物)
+  P(M.cone, 147.5, 118.5, 0, 2.2, { cast: false }); P(M.cone, 147.5, 141, 0, 2.2, { cast: false });
+  P(M.kkBoxA, 146.8, 124, 0, 5); P(M.kkBoxA, 146.8, 125.1, 0.5, 5);       // 縦レーンの箱
+  P(M.crate, 147.5, 131, 0.2, 1.5); P(M.crate, 147.5, 132.6, -0.3, 1.5);  // 北東ヤード入口
+  P(M.dumpC, 150.5, 136.5, 0.4, 3.4);                                     // 北東ヤードのダンプスター
+  P(M.crate, 135.5, 158, 0.2, 2.2); P(M.crate, 135.5, 160.4, -0.4, 2.2);  // 板金倉庫わき
+  P(M.kkBoxB, 134.8, 155.5, 0, 5);
+  P(M.crate, 150, 149.5, 0.1, 1.5); P(M.crate, 151.8, 149.5, 0.6, 1.5);   // 荷役デポ前
+  P(M.pLamp, 139.3, 139.3, 0, 1.6, { cast: false });                      // 旧交点の北西角 (ヤード灯)
+  P(M.pLamp, 148.7, 148.7, 0, 1.6, { cast: false });                      // 旧交点の南東角 (ヤード灯)
+  /* --- 岸壁 (東辺・南辺のボラード) --- */
+  for (let z = 120; z <= 168; z += 8) P(M.bollard, 170.8, z, 0, 1, { cast: false });
+  for (let x = 120; x <= 168; x += 8) P(M.bollard, x, 170.8, 0, 1, { cast: false });
+  buildPortShip();
+}
+/* v57: 東の水面の貨物船 (静的な景観。穴は届かない位置で、吸い込み
+ * 対象にもしない)。箱の組み合わせで船体・デッキ・コンテナ・船橋を
+ * 作り、キットの色味に寄せる */
+export function buildPortShip() {
+  const g = new THREE.Group();
+  const mat = c => new THREE.MeshLambertMaterial({ color: c });
+  const box = (w, h, d, x, y, z, m) => {
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m);
+    mesh.position.set(x, y, z);
+    g.add(mesh);
+  };
+  box(9, 2.6, 36, 0, 0.9, 0, mat(0x74302a));       // 船体 (錆赤)
+  box(9.3, 0.55, 36.3, 0, 2.05, 0, mat(0x22262b)); // 甲板の縁 (黒)
+  box(8.6, 0.25, 35, 0, 2.3, 0, mat(0x596068));    // 甲板
+  const contCols = [0xd2691e, 0x2456a6, 0x2e7d32];
+  [-9.5, -3, 3.5].forEach((z, i) => {              // 甲板のコンテナ (箱で表現)
+    box(6.1, 2.6, 2.7, -0.6, 3.75, z, mat(contCols[i % 3]));
+    box(6.1, 2.6, 2.7, -0.6, 3.75, z + 3.4, mat(contCols[(i + 1) % 3]));
+  });
+  box(6.1, 2.6, 2.7, -0.6, 6.35, -6.2, mat(contCols[1])); // 2段積み1つ
+  box(7, 4.6, 5, 0, 4.5, 14.5, mat(0xe9e5db));     // 船橋
+  box(2.2, 2.4, 2.2, 0, 7.9, 14.5, mat(0x29323d)); // 煙突
+  g.position.set(191, 0, 146);
+  g.rotation.y = 0.05;
+  g.traverse(n => { if (n.isMesh) { n.castShadow = false; n.receiveShadow = false; } });
+  scene.add(g);
+}
+
 /* ----- park blocks: local u,v in [-12,12] (3-tile block = 24m) ----- */
 export const PARK_BLOCKS = [[2, 5], [4, 7]]; // [bc, br] — ZONES の 'P' と一致させる (v16: 添字 +1/+1。タイル範囲は従来と同一)
 export const parkCenter = (bc, br) => {
@@ -1336,6 +1499,7 @@ export function buildStreetProps() {
     if (isBigParkRoadTile(tx, tz)) continue; // v45: 大公園の内側十字路は閉鎖済み (沿道小物は置かない)
     if (isSchoolRoadTile(tx, tz)) continue; // v46: 学校の内側十字路は閉鎖済み (沿道小物は置かない)
     if (isStationRoadTile(tx, tz)) continue; // v50: 駅前ロータリーの内側十字路は閉鎖済み (沿道小物は置かない)
+    if (isPortRoadTile(tx, tz)) continue; // v57: 港の内側十字路は閉鎖済み (沿道小物は置かない。設えは buildPort)
     const nearCross = isRoadT(tz - 1) || isRoadT(tz + 1) || isRoadT(tx - 1) || isRoadT(tx + 1);
     const x = tx * TILE, z = tz * TILE;
     for (const side of [-1, 1]) {
@@ -1445,6 +1609,7 @@ export function buildLights() {
     if (X === -112 && z > 80 && z < 144) continue; // v45: 大公園の内側 (閉鎖した縦道路) には街路灯を置かない
     if (X === -112 && z > -144 && z < -80) continue; // v46: 学校の内側 (閉鎖した縦道路) には街路灯を置かない
     if (X === -16 && z > -12 && z < 44) continue; // v50: 駅前ロータリーの内側 (閉鎖した縦道路) には街路灯を置かない
+    if (X === 144 && z > 112 && z < 172) continue; // v57: 港の内側 (閉鎖した縦道路) には街路灯を置かない
     const side = (Math.round(z / 16) % 2 === 0) ? -1 : 1;
     placeI(M.lightSq, X + side * 3.6, z, side < 0 ? -Math.PI / 2 : Math.PI / 2, TILE, { cast: false });
   }
@@ -1453,6 +1618,7 @@ export function buildLights() {
     if (Z === 112 && x > -144 && x < -80) continue; // v45: 大公園の内側 (閉鎖した横道路) には街路灯を置かない
     if (Z === -112 && x > -144 && x < -80) continue; // v46: 学校の内側 (閉鎖した横道路) には街路灯を置かない
     if (Z === 16 && x > -44 && x < 12) continue; // v50: 駅前ロータリーの内側 (閉鎖した横道路) には街路灯を置かない
+    if (Z === 144 && x > 112 && x < 172) continue; // v57: 港の内側 (閉鎖した横道路) には街路灯を置かない
     const side = (Math.round(x / 16) % 2 === 0) ? -1 : 1;
     placeI(M.lightCv, x, Z + side * 3.6, side < 0 ? Math.PI : 0, TILE, { cast: false });
   }
@@ -1460,6 +1626,7 @@ export function buildLights() {
     if (X === -112 && Z === 112) continue; // v45: 大公園の中心 (旧交点) の信号ポールは置かない
     if (X === -112 && Z === -112) continue; // v46: 学校の中心 (旧交点) の信号ポールは置かない
     if (X === -16 && Z === 16) continue; // v50: 駅前ロータリーの中心 (旧交点) の信号ポールは置かない
+    if (X === 144 && Z === 144) continue; // v57: 港の中心 (旧交点) の信号ポールは置かない
     placeI(M.traffic, X - 4.7, Z - 4.7, Math.PI * 0.75, TILE, { cast: false });
     placeI(M.traffic, X + 4.7, Z - 4.7, Math.PI * 0.25, TILE, { cast: false });
     placeI(M.traffic, X - 4.7, Z + 4.7, -Math.PI * 0.25, TILE, { cast: false });
@@ -1625,6 +1792,10 @@ export function buildParked() {
       if (hash2(X * 1.3, z * 2.9) >= 0.42) ci++;
       continue;
     }
+    if (X === 144 && z > 112 && z < 172) { // v57: 港の内側 (閉鎖した縦道路) には駐車しない (ci は v50 と同じく消費だけ合わせる)
+      if (hash2(X * 1.3, z * 2.9) >= 0.42) ci++;
+      continue;
+    }
     const h = hash2(X * 1.3, z * 2.9);
     if (h < 0.42) continue;
     const side = h > 0.71 ? 1 : -1;
@@ -1636,6 +1807,10 @@ export function buildParked() {
     if (Z === 112 && x > -144 && x < -80) continue; // v45: 大公園の内側 (閉鎖した横道路) には駐車しない
     if (Z === -112 && x > -144 && x < -80) continue; // v46: 学校の内側 (閉鎖した横道路) には駐車しない
     if (Z === 16 && x > -44 && x < 12) { // v50: 駅前ロータリーの内側 (閉鎖した横道路) には駐車しない (ci は縦ループと同じく消費だけ合わせる)
+      if (hash2(x * 2.9, Z * 1.3) >= 0.42) ci++;
+      continue;
+    }
+    if (Z === 144 && x > 112 && x < 172) { // v57: 港の内側 (閉鎖した横道路) には駐車しない (ci は縦ループと同じく消費だけ合わせる)
       if (hash2(x * 2.9, Z * 1.3) >= 0.42) ci++;
       continue;
     }
