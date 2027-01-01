@@ -191,3 +191,17 @@ tools/fix-dup-roof.mjs で隠れる側の重複三角形（各2枚）を除去�
 
 ※ v33 で全削除した AgentOnAir の救急車・消防車（City_05/06）は、シリーズ
 撤去のユーザー判断を尊重して再採用していない。
+
+## v57 追加アセット（2027-01-01、港・倉庫大区画）
+
+全て無料・CC0（クレジット不要）。購入した素材はありません。
+いずれもテクスチャなし・自己完結 GLB のため .b64 化のみで取り込み。
+
+| パック | 出所 | ライセンス | 使用モデル |
+|---|---|---|---|
+| kit-predios-brasil-lowpoly | https://github.com/kayquer/kit-predios-brasil-lowpoly （作者: Kayque、同梱 LICENSE で **CC0 1.0** を確認。mega-torre と同じパック） | **CC0** | industrial/armazem_porto（`assets/buildings/kp-armazem.glb`、港湾倉庫）、industrial/galpao_comprido（`kp-galpao-l.glb`、長尺倉庫）、industrial/galpao_carga（`kp-galpao-c.glb`、荷役デポ）、industrial/silo_industria（`kp-silo.glb`、サイロ）、carga/conteiner_a・b・c（`assets/props/kp-cont-a/b/c.glb`、コンテナ 橙/青/緑）、carga/tanque_grande（`assets/props/kp-tanque-g.glb`、白タンク2基+土台） |
+| kit-cidade-lowpoly | https://github.com/kayquer/kit-cidade-lowpoly （作者: Kayque、同梱 LICENSE で確認） | **CC0** | industrial/galpao（`assets/buildings/kc-galpao.glb`、青屋根倉庫）、industrial/galpao_chapa（`kc-galpao-chapa.glb`、板金倉庫） |
+
+※ ガントリークレーン（`kpCrane`）と東の水面の貨物船は GLB ではなく
+town-build.js 内の手続き生成（Box の組み合わせ）のため、素材クレジット
+の対象外。
