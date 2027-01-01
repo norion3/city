@@ -2,15 +2,15 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { TILE } from './config.js?v=55';
-import { renderer, scene } from './engine.js?v=55';
-import { loadGltf, setLoadProgress } from './loader.js?v=55';
-import { edibles, regEdible } from './edibles.js?v=55';
-import { holeState } from './hole.js?v=55'; // v39 項目2: 間引きの距離判定 (循環 import だが使用は実行時のみ)
-import { BLOCKS } from './town-data.js?v=55';
-import { animals } from './animals.js?v=55';
-import { _obbDepth, _staticOBB } from './fall.js?v=55';
-import { clearFallFlags } from './ui.js?v=55';
+import { TILE } from './config.js?v=56';
+import { renderer, scene } from './engine.js?v=56';
+import { loadGltf, setLoadProgress } from './loader.js?v=56';
+import { edibles, regEdible } from './edibles.js?v=56';
+import { holeState } from './hole.js?v=56'; // v39 項目2: 間引きの距離判定 (循環 import だが使用は実行時のみ)
+import { BLOCKS } from './town-data.js?v=56';
+import { animals } from './animals.js?v=56';
+import { _obbDepth, _staticOBB } from './fall.js?v=56';
+import { clearFallFlags } from './ui.js?v=56';
 
 export const PEOPLE = [
   { path: 'assets/people/man-blue.glb', clip: 'andar', phi: 0, scale: 0.96 },
