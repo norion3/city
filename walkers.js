@@ -2,15 +2,15 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { TILE } from './config.js?v=50';
-import { renderer, scene } from './engine.js?v=50';
-import { loadGltf, setLoadProgress } from './loader.js?v=50';
-import { edibles, regEdible } from './edibles.js?v=50';
-import { holeState } from './hole.js?v=50'; // v39 項目2: 間引きの距離判定 (循環 import だが使用は実行時のみ)
-import { BLOCKS } from './town-data.js?v=50';
-import { animals } from './animals.js?v=50';
-import { _obbDepth, _staticOBB } from './fall.js?v=50';
-import { clearFallFlags } from './ui.js?v=50';
+import { TILE } from './config.js?v=54';
+import { renderer, scene } from './engine.js?v=54';
+import { loadGltf, setLoadProgress } from './loader.js?v=54';
+import { edibles, regEdible } from './edibles.js?v=54';
+import { holeState } from './hole.js?v=54'; // v39 項目2: 間引きの距離判定 (循環 import だが使用は実行時のみ)
+import { BLOCKS } from './town-data.js?v=54';
+import { animals } from './animals.js?v=54';
+import { _obbDepth, _staticOBB } from './fall.js?v=54';
+import { clearFallFlags } from './ui.js?v=54';
 
 export const PEOPLE = [
   { path: 'assets/people/man-blue.glb', clip: 'andar', phi: 0, scale: 0.96 },
@@ -324,6 +324,12 @@ export async function buildWalkers() {
     [11, [[-29.5, 2.5], [-2.5, 2.5], [-2.5, 29.5], [-29.5, 29.5]], 1, 1.3, 0.8],    // station plaza ring 3
     [4, [[-18.2, 5.5], [-13.8, 5.5], [-13.8, 41], [-18.2, 41]], 1, 1.4, 0.3],       // station N-S shuttle (駅舎〜バス停)
     [6, [[-41, 13.8], [9, 13.8], [9, 18.2], [-41, 18.2]], -1, 1.5, 0.6],           // station E-W shuttle
+    // v54: 学校 (スタートA) と北東 (スタートB) 周辺の薄さ対策で
+    // 隣接ブロックのリングに歩行者を追加 (+4)
+    [7, blockRing(1, 3), 1, 1.4, 0.3],     // school route S (学校の南の通り)
+    [10, blockRing(2, 3), -1, 1.35, 0.6],  // school route S 2
+    [4, blockRing(9, 2), 1, 1.4, 0.55],    // NE east
+    [12, blockRing(8, 3), -1, 1.3, 0.2],   // NE south
   ];
   // v16: 種ごとに1回だけパースし、個体は cloneSkinned で複製する
   const parsedPeople = new Map();
@@ -474,6 +480,15 @@ export const STAND_SPOTS = [
   [0, -13.2, 19.2, -2.42],          // 噴水わき (北東)
   [13, -19, 12.6, 0.72],            // 噴水わき (南西)
   [7, -33.8, 9, -1.57],             // キオスク前
+  // v54: 学校・北東・ロータリーの立ち止まる人追加 (+7)。配置は
+  // 静止物とのクリアランス実測で確認した位置 (学校分は校舎敷地内)
+  [3, -95, -88, 0.3],               // 学校: 正門の東
+  [5, -129, -88, -0.4],             // 学校: 正門の西
+  [8, -120, -95, 1.2],              // 学校: 校庭の西
+  [0, 110, -74, -2.2],              // 北東: 交差点の南東
+  [10, 110, -86, 2.4],              // 北東: 交差点の北東
+  [8, -24, 34, 0],                  // ロータリー: フォアコート西
+  [3, -8, 34, 0],                   // ロータリー: フォアコート東
 ];
 export function respawnStander(w) {
   w.obj.visible = true;
