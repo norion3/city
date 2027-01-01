@@ -68,18 +68,18 @@
 // リファクタリング (v17.1): 機能ごとにモジュール分割した。main.js は
 // 全モジュールの import とメインループ・起動シーケンスを担う。
 import * as THREE from 'three';
-import { AUTOTEST, GROWTH_PARAM, TOPVIEW, WORLD, camSnapPending, setCamSnapPending } from './config.js?v=53';
-import { DOM } from './dom.js?v=53';
-import { HOLE_CUT, SUN_TEXEL, _sunX, _sunY, camDistFor, camDistSmooth, camOffset, camPulse, camera, growthSmooth, growthT, renderer, scene, setCamDistSmooth, setCamPulse, setGrowthSmooth, setGrowthT, sun } from './engine.js?v=53';
-import { finishLoadProgress } from './loader.js?v=53';
-import { buildCity } from './town-build.js?v=53';
-import { cars, setSimTime, simTime, updateTraffic } from './traffic.js?v=53';
-import { buildWalkers, updateWalkers, walkers } from './walkers.js?v=53';
-import { buildAnimals, updateAnimals } from './animals.js?v=53';
-import { HOLE_D0, HOLE_DMAX, applyHoleScale, buildHole, groundYAt, holeCutYAt, holeDispPos, holeGroundY, holeGroup, holeState, setHoleGroundY, updateHoleDisp, updateXray } from './hole.js?v=53';
-import { updateSwallow } from './fall.js?v=53';
-import { inputVector } from './input.js?v=53';
-import { isRoundOver, updateRoundTimer } from './ui.js?v=53';
+import { AUTOTEST, GROWTH_PARAM, TOPVIEW, WORLD, camSnapPending, setCamSnapPending } from './config.js?v=55';
+import { DOM } from './dom.js?v=55';
+import { HOLE_CUT, SUN_TEXEL, _sunX, _sunY, camDistFor, camDistSmooth, camOffset, camPulse, camera, growthSmooth, growthT, renderer, scene, setCamDistSmooth, setCamPulse, setGrowthSmooth, setGrowthT, sun } from './engine.js?v=55';
+import { finishLoadProgress } from './loader.js?v=55';
+import { buildCity } from './town-build.js?v=55';
+import { cars, setSimTime, simTime, updateTraffic } from './traffic.js?v=55';
+import { buildWalkers, updateWalkers, walkers } from './walkers.js?v=55';
+import { buildAnimals, updateAnimals } from './animals.js?v=55';
+import { HOLE_D0, HOLE_DMAX, applyHoleScale, buildHole, groundYAt, holeCutYAt, holeDispPos, holeGroundY, holeGroup, holeState, setHoleGroundY, updateHoleDisp, updateXray } from './hole.js?v=55';
+import { updateSwallow } from './fall.js?v=55';
+import { inputVector } from './input.js?v=55';
+import { isRoundOver, updateRoundTimer } from './ui.js?v=55';
 
 const clock = new THREE.Clock();
 const camTarget = new THREE.Vector3();
