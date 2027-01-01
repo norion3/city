@@ -2,10 +2,10 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { scene } from './engine.js?v=57';
-import { M } from './loader.js?v=57';
-import { groundYAt } from './hole.js?v=57'; // v33 項目3: 配置時の地面上面 (循環 import だが呼び出しは配置時=評価完了後)
-import { pickRoofSlot, roofMatsByMaterial } from './town-data.js?v=57';
+import { scene } from './engine.js?v=58';
+import { M } from './loader.js?v=58';
+import { groundYAt } from './hole.js?v=58'; // v33 項目3: 配置時の地面上面 (循環 import だが呼び出しは配置時=評価完了後)
+import { pickRoofSlot, roofMatsByMaterial } from './town-data.js?v=58';
 
 export const EDIBLE_DEFS = new Map(); // modelKey -> { size, kind, indiv? }
 export function defEdibles(M) {

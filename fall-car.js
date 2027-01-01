@@ -1,12 +1,12 @@
 // fall-car.js — 車の落下 (carTip 縁支点・縦倒し)
 // v31: fall.js から責務単位で分割したモジュール。分割に伴う移動と import/export の付け替えのみで、ロジックは変更していない。
 import * as THREE from 'three';
-import { holeState } from './hole.js?v=57';
-import { REST_LIFT_RATE, SINK_MARGIN, _pv, _q2, _tiltQ, edibleTransform, fallSplitOf, fallTotalOf, logSwallow } from './fall-shared.js?v=57';
-import { finishSwallow, startSwallow } from './fall.js?v=57';
-import { applyEdiblePose } from './fall-pose.js?v=57';
-import { CUT_R, hullLiftGround } from './fall-geom.js?v=57';
-import { baseInsideCut, extentsTowardHole, holeSupports, sinkSoundTry } from './fall-gates.js?v=57';
+import { holeState } from './hole.js?v=58';
+import { REST_LIFT_RATE, SINK_MARGIN, _pv, _q2, _tiltQ, edibleTransform, fallSplitOf, fallTotalOf, logSwallow } from './fall-shared.js?v=58';
+import { finishSwallow, startSwallow } from './fall.js?v=58';
+import { applyEdiblePose } from './fall-pose.js?v=58';
+import { CUT_R, hullLiftGround } from './fall-geom.js?v=58';
+import { baseInsideCut, extentsTowardHole, holeSupports, sinkSoundTry } from './fall-gates.js?v=58';
 
 /* ---------- v24: 車専用の縁支点・縦倒し経路 (carTip) ----------
  * ユーザーFB (2026-12-25): 「車の半分を穴にかけているなら、重心が
