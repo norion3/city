@@ -2,12 +2,12 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { TILE, hash2 } from './config.js?v=53';
-import { patchGroundMaterial, renderer, scene } from './engine.js?v=53';
-import { M, loadModel, place, setLoadProgress } from './loader.js?v=53';
-import { defEdibles, flushInstanced, placeI } from './edibles.js?v=53';
-import { BLOCKS, DT_CENTER, ROAD_XS, ROAD_ZS, TILE_MAX, TILE_MIN, ZONES, blockOf, isRoadT, prepareRoofVariants, roadDir } from './town-data.js?v=53';
-import { initTraffic } from './traffic.js?v=53';
+import { TILE, hash2 } from './config.js?v=55';
+import { patchGroundMaterial, renderer, scene } from './engine.js?v=55';
+import { M, loadModel, place, setLoadProgress } from './loader.js?v=55';
+import { defEdibles, flushInstanced, placeI } from './edibles.js?v=55';
+import { BLOCKS, DT_CENTER, ROAD_XS, ROAD_ZS, TILE_MAX, TILE_MIN, ZONES, blockOf, isRoadT, prepareRoofVariants, roadDir } from './town-data.js?v=55';
+import { initTraffic } from './traffic.js?v=55';
 
 export async function buildCity() {
   const paths = {
@@ -753,12 +753,17 @@ export function buildBlocks() {
               const ftx = Math.round(fx / TILE), ftz = Math.round(fz / TILE);
               return ftx >= TILE_MIN && ftx <= TILE_MAX && ftz >= TILE_MIN && ftz <= TILE_MAX && !isRoadT(ftx) && !isRoadT(ftz);
             };
+            // v54: 柵の実効長は 10.2m あり、角の区画では中心が範囲内でも
+            // 端が街の四角 (±172) をはみ出して海上に浮いて見えた。
+            // 走行軸方向の中心を内側へクランプし、端を ±171.8 以内に収める
+            const FENCE_LIM = 172 - 5.1 - 0.1;
+            const clampF = v => Math.max(-FENCE_LIM, Math.min(FENCE_LIM, v));
             if (dz !== 0) {
-              if (fenceOK(hx - 4.4, hz)) placeI(M.fence, hx - 4.4, hz, Math.PI / 2, TILE, { cast: false });
-              if (fenceOK(hx + 4.4, hz)) placeI(M.fence, hx + 4.4, hz, Math.PI / 2, TILE, { cast: false });
+              if (fenceOK(hx - 4.4, hz)) placeI(M.fence, hx - 4.4, clampF(hz), Math.PI / 2, TILE, { cast: false });
+              if (fenceOK(hx + 4.4, hz)) placeI(M.fence, hx + 4.4, clampF(hz), Math.PI / 2, TILE, { cast: false });
             } else {
-              if (fenceOK(hx, hz - 4.4)) placeI(M.fence, hx, hz - 4.4, 0, TILE, { cast: false });
-              if (fenceOK(hx, hz + 4.4)) placeI(M.fence, hx, hz + 4.4, 0, TILE, { cast: false });
+              if (fenceOK(hx, hz - 4.4)) placeI(M.fence, clampF(hx), hz - 4.4, 0, TILE, { cast: false });
+              if (fenceOK(hx, hz + 4.4)) placeI(M.fence, clampF(hx), hz + 4.4, 0, TILE, { cast: false });
             }
             if (h < 0.3) placeI(h < 0.15 ? M.treeS : M.sapling, hx - dx * 2.5 + (dz ? 2.6 : 0), hz - dz * 2.5 + (dx ? 2.6 : 0), h * 6.28, TILE * (h < 0.15 ? 1 : 0.55), { cast: false });
           }
@@ -842,7 +847,7 @@ export function buildMarketStreet() {
   // 縦アーム (x=80): 西側は中心方向 +x、東側は -x。中央の交差点プラザ
   // (|z+16| < 5.5) は屋台を置かず広場として開ける
   for (const z of [-40, -34.5, -29, -23.5, -5.5, 5.5]) stall(77.25, z, Math.PI / 2, 0, 1, 1, 0);
-  for (const z of [-37, -31.5, -26, -8, -2.5, 3, 8.5]) stall(82.75, z, -Math.PI / 2, 0, 1, -1, 0);
+  for (const z of [-37, -31.5, -26, -8, -2.5, 3, 7.5]) stall(82.75, z, -Math.PI / 2, 0, 1, -1, 0); // v54: 最南の屋台は軸方向の箱 (最大 +3.35+0.75) が敷地南辺 (z=12) をはみ出していたため 1m 北へ
   // 横アーム (z=-16): 北側は中心方向 +z、南側は -z。プラザ (|x-80| < 5.5) は開ける
   for (const x of [56.5, 61.5, 67.5, 73, 87, 92.5, 98.5, 104]) stall(x, -18.75, 0, 1, 0, 0, 1);
   for (const x of [59, 64.5, 70, 88.5, 94, 99.5, 105]) stall(x, -13.25, Math.PI, 1, 0, 0, -1);
@@ -856,8 +861,8 @@ export function buildMarketStreet() {
   P(M.cafeTables, 77.2, -12.9, 0.5, 1.05, { cast: false });
   P(M.cafeTables, 82.8, -19.1, -0.4, 1.05, { cast: false });
   // 出入口の街路樹と、隙間の家具 (ベンチ・自販機・ゴミ箱・自転車)
-  P(M.streetTree, 76.7, -43.5, 0.4, 1, { cast: false });
-  P(M.streetTree, 83.3, 11.5, 2.1, 1, { cast: false });
+  P(M.streetTree, 76.7, -42.5, 0.4, 1, { cast: false }); // v54: 北辺 (z=-44) からはみ出していたため内側へ
+  P(M.streetTree, 83.3, 10.5, 2.1, 1, { cast: false }); // v54: 南辺 (z=12) からはみ出していたため内側へ
   P(M.streetTree, 53.5, -12.7, 1.2, 1, { cast: false });
   P(M.streetTree, 106.5, -19.3, 2.8, 1, { cast: false });
   P(M.parkBench, 77.25, -14, Math.PI / 2, 1, { cast: false });
@@ -1203,6 +1208,13 @@ export function buildStationRotary() {
   for (const [u, v] of [[-24, -24], [24, -24], [-24, 24], [24, 24], [-25, -9], [25, -9], [-25, 9], [25, 9]]) P(M.streetTree, u, v, 0, 1, { cast: false });
   P(M.pTreeB, -19, -22.5, 0.6, 1, { cast: false });
   P(M.pTreeB, 19, -22.5, 2.2, 1, { cast: false });
+  // v54: 南フォアコートの賑わい追加 (ロータリー周辺の薄さ対策)。
+  // バス停わきの売店2件と、放射路の両わきのプランター (左右対称)。
+  // 配置は静止物とのクリアランス実測で確認した位置
+  P(M.foodCart, -4.5, 22, 0, 1, { cast: false });
+  P(M.magStand, 4.5, 22, 0, 1, { cast: false });
+  P(M.planter, -8, 14, 0, 1, { cast: false });
+  P(M.planter, 8, 14, 0, 1, { cast: false });
 }
 
 /* ----- park blocks: local u,v in [-12,12] (3-tile block = 24m) ----- */
@@ -1375,7 +1387,7 @@ export function buildStreetProps() {
     placeI(M.postBox, cx + (i % 2 ? -1.6 : 1.6), cz + 0.4, (i % 4) * Math.PI / 2, 1, { cast: false });
   });
   placeI(M.mailbox, -48 + 5.4, -48 + 5.4, Math.PI * 0.75, 1);
-  for (const [vx, vz, r] of [[-11.8, -20.2, 0], [20.2, 11.8, Math.PI / 2], [-20.2, 43.8, -Math.PI / 2], [43.8, -43.8, Math.PI]])
+  for (const [vx, vz, r] of [[-11.8, -20.2, 0], [20.2, 11.8, Math.PI / 2], [-20.2, 43.0, -Math.PI / 2], [43.8, -43.8, Math.PI]]) // v54: ロータリー南辺 (z=44) からはみ出していた自販機を内側へ
     placeI(M.vending, vx, vz, r, 1);
   // magazine stand, noodle cart, food cart, popcorn in commercial areas
   placeI(M.magStand, 12.4, -28.5, Math.PI, 1);
@@ -1521,6 +1533,19 @@ export function buildSpawnSupport() {
     ['planter', 98.68, -76.18, Math.PI, 1.15],
     ['parkBench', 72.5, -76.18, Math.PI, 1],
     ['flowerBed', 68.89, -76.18, Math.PI, 1.3],
+    // --- v54: spawn A (学校) 南と東の通り (建物の隙間の空き位置のみ) ---
+    ['planter', -114, -76.18, 0, 1.3],
+    ['parkBench', -110, -76.18, Math.PI, 1],
+    ['planter', -98, -76.7, 0, 1.15],
+    ['hedge', -94, -76.18, 0, 1.6],
+    ['planter', -90, -76.18, 0, 1.3],
+    ['parkBench', -82, -76.18, Math.PI, 1],
+    ['planter', -76.18, -114, Math.PI / 2, 1.3],
+    ['parkBench', -76.18, -110, Math.PI / 2, 1],
+    ['planter', -76.7, -102, Math.PI / 2, 1.15],
+    // --- v54: spawn B (北東) 交差点の東角 ---
+    ['planter', 112, -76.18, 0, 1.3],
+    ['parkBench', 112, -83.82, 0, 1],
   ];
   for (const [key, x, z, rotY, scale] of rows)
     placeI(M[key], x, z, rotY, scale, { cast: key === 'pTreeB' });
