@@ -2,13 +2,13 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { TILE } from './config.js?v=55';
-import { HOLE_CUT, camDistSmooth, camera, scene } from './engine.js?v=55';
-import { edibles } from './edibles.js?v=55';
-import { BLOCKS } from './town-data.js?v=55';
-import { PARK_BLOCKS, BIG_PARK_AREA } from './town-build.js?v=55';
-import { simTime } from './traffic.js?v=55';
-import { measureFootprint } from './fall.js?v=55';
+import { TILE } from './config.js?v=56';
+import { HOLE_CUT, camDistSmooth, camera, scene } from './engine.js?v=56';
+import { edibles } from './edibles.js?v=56';
+import { BLOCKS } from './town-data.js?v=56';
+import { PARK_BLOCKS, BIG_PARK_AREA } from './town-build.js?v=56';
+import { simTime } from './traffic.js?v=56';
+import { measureFootprint } from './fall.js?v=56';
 
 export const HOLE_D0 = 1.6, HOLE_DMAX = 34, EAT_C = 0.30, EAT_P = 2.4;
 // v26 (ユーザーFB 2026-12-28): 成長をもっとゆっくりにする
@@ -19,12 +19,36 @@ export const HOLE_D0 = 1.6, HOLE_DMAX = 34, EAT_C = 0.30, EAT_P = 2.4;
 // megaTorre のフットプリント長辺 20.3m (高さ 118.8m)、区画ピッチ
 // (道路中心間) 32m。34m は「最大建物の長辺以上」と「1区画ピッチ
 // 超え」の両条件を満たす最小水準に余裕を持たせた値
+/* ----- v56: スタート地点ランダム (ユーザー指示 2027-01-01) -----
+ * 毎回のラウンド開始 (初回ロード・リスタート) ごとに、配分計画で
+ * 確定した6か所のスタート候補から完全ランダムで1つ選ぶ (同じ場所が
+ * 続いても構わない)。座標は v54 のスタート別実測で使った候補そのまま:
+ * A 学校 (北西) / B 北東 (繁華街寄り) / C 西 / D 商店街 (東) /
+ * E 大公園 (南西) / F 港予定地 (南東)。各点は開けた地面 (交差点・
+ * 広場・校庭) の上で、近くに小さい飲み込める物がある場所に置いてある */
+export const START_POINTS = [
+  { name: 'A', x: -120, z: -104 }, // 学校 (北西)。校庭の土の上 (中心の
+  // T字園路の上は園路タイルの下に穴が隠れるため外す。実測: クリア
+  // ランス 6.36m、半径20m以内の小物 70 件)
+  { name: 'B', x: 80, z: -80 },    // 北東 (繁華街寄り)。計画候補 (96,-80) は
+  // 建物 bG の屋根の上になるため、西の交差点へずらす (実測: クリアランス
+  // 4.66m、半径20m以内の小物 39 件、穴の表示も目視確認済み)
+  { name: 'C', x: -128, z: 0 },    // 西
+  { name: 'D', x: 96, z: 0 },      // 商店街 (東)
+  { name: 'E', x: -104, z: 100 },  // 大公園 (南西)。敷地中心 (-112,112) は
+  // バンドスタンド (あずまや) が占有し、園路の上は園路タイルの下に穴が
+  // 隠れるため、池の脇の開けた地面に置く (実測: クリアランス 2.2m、
+  // 半径20m以内の小物 144 件、穴の表示も目視確認済み)
+  { name: 'F', x: 112, z: 112 },   // 港予定地 (南東)
+];
+export let currentStart = null;
+export function pickStartPoint() {
+  currentStart = START_POINTS[Math.floor(Math.random() * START_POINTS.length)];
+  return currentStart;
+}
+const initialStart = pickStartPoint(); // 初回ロードのスポーン
 export const holeState = {
-  // スポーンは交差点の中心（四方向とも開けていて、起動直後から穴が主役として見える場所）
-  // v7: 旧スポーン (16,16) はダウンタウンの高層群の影に入り開始画面が暗かった。
-  // 東のマーケット区画脇の交差点 (80,16) へ移設: 北西は低い遊園地と商業棟で
-  // 影が届かず、開けた交差点から明るく始まる (影の向きは北西→南東)
-  pos: new THREE.Vector3(80, 0, 16),
+  pos: new THREE.Vector3(initialStart.x, 0, initialStart.z),
   vel: new THREE.Vector3(),
   speed: 0,
   area: Math.PI * (HOLE_D0 / 2) * (HOLE_D0 / 2),
@@ -37,6 +61,7 @@ Object.defineProperty(holeState, 'diameter', {
   get() { return 2 * Math.sqrt(this.area / Math.PI); },
 });
 window.__playerState = holeState; // 互換フック (pos / speed を参照する検証用)
+window.__startDebug = () => currentStart && { name: currentStart.name, x: currentStart.x, z: currentStart.z }; // v56 検証用: 現在のスタート地点
 export let holeGroup = null;
 export let xrayGroup = null, xrayOpacity = 0, xrayOccluded = false; // v14 (項目7)
 // v4.2: 穴の高さは地面種別に追従させる（監査 H3/M6）。道路・ブロックタイルの

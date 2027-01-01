@@ -3,16 +3,16 @@
 // v18: ユーザーズーム廃止 (ボタン・状態・フックを削除)
 
 import * as THREE from 'three';
-import { setCamSnapPending } from './config.js?v=55';
-import { camDistFor, setCamDistSmooth } from './engine.js?v=55';
-import { clearFallFlags, edibles } from './edibles.js?v=55';
+import { setCamSnapPending } from './config.js?v=56';
+import { camDistFor, setCamDistSmooth } from './engine.js?v=56';
+import { clearFallFlags, edibles } from './edibles.js?v=56';
 export { clearFallFlags }; // v27: 定義は edibles.js へ移設 (循環 import の評価順対策)。walkers/animals の既存 import 互換のため再 export する
-import { respawnCar } from './traffic.js?v=55';
-import { respawnWalker } from './walkers.js?v=55';
-import { respawnAnimal } from './animals.js?v=55'; // v27: setAnimalMode は B-4 の respawnAnimal 一本化で未使用になったため外した
-import { HOLE_D0, applyHoleScale, holeState } from './hole.js?v=55';
-import { hardInitAudio, setSfxGrowthStage, setSfxMuted, sfxMaster, sfxMuted, sfxUnlock } from './audio.js?v=55';
-import { _probeQ, _pv, _qInv, applyDepthFade, applyEdiblePose, clearEdgeLean, edibleTransform, resetWobble } from './fall.js?v=55';
+import { respawnCar } from './traffic.js?v=56';
+import { respawnWalker } from './walkers.js?v=56';
+import { respawnAnimal } from './animals.js?v=56'; // v27: setAnimalMode は B-4 の respawnAnimal 一本化で未使用になったため外した
+import { HOLE_D0, applyHoleScale, holeState, pickStartPoint } from './hole.js?v=56';
+import { hardInitAudio, setSfxGrowthStage, setSfxMuted, sfxMaster, sfxMuted, sfxUnlock } from './audio.js?v=56';
+import { _probeQ, _pv, _qInv, applyDepthFade, applyEdiblePose, clearEdgeLean, edibleTransform, resetWobble } from './fall.js?v=56';
 
 export function resetTown() {
   for (const e of edibles) {
@@ -167,12 +167,13 @@ export function resetTown() {
   }
   holeState.area = Math.PI * (HOLE_D0 / 2) * (HOLE_D0 / 2);
   holeState.eaten = 0;
-  holeState.pos.set(80, 0, 16); // 初期スポーン (v7 の交差点)
+  const sp = pickStartPoint(); // v56: リスタートごとに6か所からランダムに選び直す
+  holeState.pos.set(sp.x, 0, sp.z);
   holeState.vel.set(0, 0, 0); holeState.speed = 0;
   holeState.displayD = HOLE_D0;
   applyHoleScale();
   setSfxGrowthStage(0);
-  resetRoundTimer(); // v53: リスタートでタイマーも 3:00 へ戻す
+  resetRoundTimer(); // v53: リスタートでタイマーも制限時間へ戻す (v56: 4:00)
   setCamDistSmooth(camDistFor(HOLE_D0));
   setCamSnapPending(true); // カメラはなめらかに追わず即座にスポーンへ
 }
@@ -181,14 +182,15 @@ window.__resetTown = resetTown; // 検証用
 /* ---------- v53: ラウンドタイマー (フェーズ3 土台) ----------
  * v51 の試作 (4分タイマー) を部品として取り込み、最終形の決定
  * (2027-01-01: 1回の試合は3分。単独プレイも AI 5人との取り合いに
- * なる前提で、成長の弧が3分に収まる形が最適) に合わせて 3分にする。
- * 最小実装: 3:00 からカウントダウンし、上部中央に表示 (dom.js の
+ * なる前提で、成長の弧が3分に収まる形が最適) に合わせて 3分にした。
+ * v56: その後ユーザー指示 (2027-01-01) で制限時間は 4分に変更。
+ * 最小実装: 4:00 からカウントダウンし、上部中央に表示 (dom.js の
  * #round-timer)。0:00 でラウンド終了とし、穴の操作だけを受け付け
  * なくする (main.js の入力ゲート)。スコア・終了画面・送信は作らない
  * (後段フェーズ)。時計はシミュレーション時間で進める (stepFrame
  * から updateRoundTimer を呼ぶ) ため、タブが止まれば時計も止まる
  * (実時間の壁時計ではない) */
-export const ROUND_TIME = 180; // 3分
+export const ROUND_TIME = 240; // 4分 (v56: ユーザー指示 2027-01-01 で 3分→4分)
 let roundTimeLeft = ROUND_TIME;
 let roundOver = false;
 let lastShownSec = -1;
