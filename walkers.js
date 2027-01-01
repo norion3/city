@@ -2,15 +2,15 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { TILE } from './config.js?v=56';
-import { renderer, scene } from './engine.js?v=56';
-import { loadGltf, setLoadProgress } from './loader.js?v=56';
-import { edibles, regEdible } from './edibles.js?v=56';
-import { holeState } from './hole.js?v=56'; // v39 項目2: 間引きの距離判定 (循環 import だが使用は実行時のみ)
-import { BLOCKS } from './town-data.js?v=56';
-import { animals } from './animals.js?v=56';
-import { _obbDepth, _staticOBB } from './fall.js?v=56';
-import { clearFallFlags } from './ui.js?v=56';
+import { TILE } from './config.js?v=58';
+import { renderer, scene } from './engine.js?v=58';
+import { loadGltf, setLoadProgress } from './loader.js?v=58';
+import { edibles, regEdible } from './edibles.js?v=58';
+import { holeState } from './hole.js?v=58'; // v39 項目2: 間引きの距離判定 (循環 import だが使用は実行時のみ)
+import { BLOCKS } from './town-data.js?v=58';
+import { animals } from './animals.js?v=58';
+import { _obbDepth, _staticOBB } from './fall.js?v=58';
+import { clearFallFlags } from './ui.js?v=58';
 
 export const PEOPLE = [
   { path: 'assets/people/man-blue.glb', clip: 'andar', phi: 0, scale: 0.96 },
@@ -330,6 +330,16 @@ export async function buildWalkers() {
     [10, blockRing(2, 3), -1, 1.35, 0.6],  // school route S 2
     [4, blockRing(9, 2), 1, 1.4, 0.55],    // NE east
     [12, blockRing(8, 3), -1, 1.3, 0.2],   // NE south
+    // v58: スタート均等化の人追加。A は学校ループの位相違い増員、
+    // B は交差点を囲む4ブロックのリング増員 (経路は既存と同一で
+    // 建物・小物との重なりは生じない)
+    [9, [[-129, -121], [-92, -121], [-92, -89], [-129, -89]], 1, 1.35, 0.7],   // schoolyard loop 3
+    [4, [[-137.5, -137.5], [-86.5, -137.5], [-86.5, -86.5], [-137.5, -86.5]], 1, 1.5, 0.4], // school perimeter 3
+    [6, [[-129, -121], [-92, -121], [-92, -89], [-129, -89]], 1, 1.6, 0.3],    // schoolyard loop (kid) 2
+    [2, blockRing(8, 2), 1, 1.4, 0.35],    // NE north-east block
+    [5, blockRing(7, 2), -1, 1.35, 0.7],   // NE north-west block
+    [11, blockRing(7, 3), 1, 1.45, 0.15],  // NE south-west block
+    [13, blockRing(8, 3), 1, 1.3, 0.55],   // NE south-east block 2
   ];
   // v16: 種ごとに1回だけパースし、個体は cloneSkinned で複製する
   const parsedPeople = new Map();
@@ -489,6 +499,13 @@ export const STAND_SPOTS = [
   [10, 110, -86, 2.4],              // 北東: 交差点の北東
   [8, -24, 34, 0],                  // ロータリー: フォアコート西
   [3, -8, 34, 0],                   // ロータリー: フォアコート東
+  // v58: スタート均等化の立ち止まる人追加 (+4)。校庭のパーゴラ脇と
+  // ベンチ脇 (A)、北東交差点の角と西の歩道 (B)。静止物との
+  // クリアランスは OBB 実測で確認した位置
+  [9, -99.5, -93.5, 2.8],           // 学校: パーゴラ脇
+  [12, -115.5, -90.8, 0.1],         // 学校: 校庭のベンチ脇
+  [4, 79.5, -74.2, -0.7],           // 北東: 交差点の北西角
+  [6, 82.5, -85.7, 2.4],            // 北東: 交差点の南東角
 ];
 export function respawnStander(w) {
   w.obj.visible = true;
