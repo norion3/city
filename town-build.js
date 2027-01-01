@@ -2,12 +2,12 @@
 // main.js (v17) から機能分割したモジュール。リファクタリングに伴う移動のみで、ロジックは変更していない。
 
 import * as THREE from 'three';
-import { TILE, hash2 } from './config.js?v=57';
-import { patchGroundMaterial, renderer, scene } from './engine.js?v=57';
-import { M, loadModel, place, setLoadProgress } from './loader.js?v=57';
-import { defEdibles, flushInstanced, placeI } from './edibles.js?v=57';
-import { BLOCKS, DT_CENTER, ROAD_XS, ROAD_ZS, TILE_MAX, TILE_MIN, ZONES, blockOf, isRoadT, prepareRoofVariants, roadDir } from './town-data.js?v=57';
-import { initTraffic } from './traffic.js?v=57';
+import { TILE, hash2 } from './config.js?v=58';
+import { patchGroundMaterial, renderer, scene } from './engine.js?v=58';
+import { M, loadModel, place, setLoadProgress } from './loader.js?v=58';
+import { defEdibles, flushInstanced, placeI } from './edibles.js?v=58';
+import { BLOCKS, DT_CENTER, ROAD_XS, ROAD_ZS, TILE_MAX, TILE_MIN, ZONES, blockOf, isRoadT, prepareRoofVariants, roadDir } from './town-data.js?v=58';
+import { initTraffic } from './traffic.js?v=58';
 
 export async function buildCity() {
   const paths = {
@@ -298,6 +298,7 @@ export async function buildCity() {
   buildLights();
   buildParked();
   buildSpawnSupport();
+  buildStartSupport58(); // v58: スタートA・Bの薄さ均等化
   flushInstanced();
   // v33 項目4: 交通は Kenney 車両 7 種のみ (台数は initTraffic 側で
   // 30 台を維持)。AgentOnAir の働く車 (救急車・消防車・スクールバス・
@@ -1716,6 +1717,61 @@ export function buildSpawnSupport() {
   ];
   for (const [key, x, z, rotY, scale] of rows)
     placeI(M[key], x, z, rotY, scale, { cast: key === 'pTreeB' });
+}
+
+export function buildStartSupport58() {
+  // v58: スタート均等化 (学校A・北東B)。v56 時点で A r40 成長値 84.8 /
+  // B 72.0 と薄かった2か所へ、OBB 実測で既存物と重ならない位置だけに
+  // 沿道・校庭の小物を足す (建物の移動・抽選列の変更なし)
+  // --- スタートA ---
+  placeI(M.pergola, -98, -96, 0, 1);
+  placeI(M.hedge, -131, -104, 0, 1.8);
+  placeI(M.hedge, -131, -106, 0, 1.8);
+  placeI(M.hedge, -124, -92.4, Math.PI, 1.8);
+  placeI(M.planter, -131, -96, 0, 1.3);
+  placeI(M.hedge, -128, -92.4, Math.PI, 1.8);
+  placeI(M.hedgeLong, -131, -94, 0, 1.3);
+  placeI(M.planter, -126, -90.7, 0, 1.3);
+  placeI(M.parkBench, -131, -92, 0, 1);
+  placeI(M.parkBench, -130, -90.7, 0, 1);
+  placeI(M.hedge, -131, -118, 0, 1.8);
+  placeI(M.hedge, -106, -90.7, 0, 1.8);
+  placeI(M.hedge, -100, -92.4, Math.PI, 1.8);
+  placeI(M.planter, -98, -90.7, 0, 1.3);
+  placeI(M.hedge, -96, -92.4, Math.PI, 1.8);
+  placeI(M.hedgeLong, -120, -76.18, Math.PI, 1.3);
+  placeI(M.planter, -100, -123.5, 0, 1.3);
+  placeI(M.newsStand, -124, -76.18, Math.PI, 1.4);
+  placeI(M.newsStand, -126, -76.18, Math.PI, 1.4);
+  placeI(M.cafeTables, -128, -76.18, Math.PI, 1.15);
+  placeI(M.hedgeLong, -96, -123.5, 0, 1.3);
+  placeI(M.parkBench, -106, -76.18, Math.PI, 1);
+  placeI(M.parkBench, -104, -76.18, Math.PI, 1);
+  placeI(M.magStand, -142, -76.18, Math.PI, 1.4);
+  placeI(M.planter, -105, -136, 0, 1.3);
+  placeI(M.flowerBed, -126, -100, 0, 1.45);
+  placeI(M.flowerBed, -112, -100, 0, 1.45);
+  placeI(M.hedge, -110, -107, 0, 1.8);
+  placeI(M.picnic, -126, -112, 0, 1.15);
+  // --- スタートB ---
+  placeI(M.newsStand, 83.82, -86, -1.5708, 1.4);
+  placeI(M.newsStand, 86, -83.82, 0, 1.4);
+  placeI(M.hedgeLong, 58, -76.18, Math.PI, 1.3);
+  placeI(M.parkBench, 102, -76.18, Math.PI, 1);
+  placeI(M.parkBench, 83.82, -106, -1.5708, 1);
+  placeI(M.parkBench, 54, -76.18, Math.PI, 1);
+  placeI(M.parkBench, 106, -76.18, Math.PI, 1);
+  placeI(M.cafeTables, 70, -51.82, 0, 1.15);
+  placeI(M.cafeTables, 51.82, -67, 1.5708, 1.15);
+  placeI(M.hedge, 65.5, -108.18, Math.PI, 1.8);
+  placeI(M.planter, 108.18, -65.5, -1.5708, 1.3);
+  placeI(M.busShelter, 51.82, -64, 1.5708, 1);
+  placeI(M.cafeTables, 51.82, -61, 1.5708, 1.15);
+  placeI(M.cafeTables, 86.5, -115.82, 0, 1.15);
+  placeI(M.hedge, 72, -44.18, Math.PI, 1.8);
+  placeI(M.hedge, 68, -44.18, Math.PI, 1.8);
+  placeI(M.vending, 76.18, -66, 1.5708, 1);
+  placeI(M.vending, 76.18, -62, 1.5708, 1);
 }
 
 /* ----- parked cars on the kerb band + industrial trucks ----- */
