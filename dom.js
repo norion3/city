@@ -97,6 +97,25 @@ export function ensureDom() {
   mkBtn('btn-menu', '<path d="M4 7h16M4 12h16M4 17h16"/>', {
     left: 'calc(16px + env(safe-area-inset-left))', bottom: 'calc(18px + env(safe-area-inset-bottom))',
   });
+  // v53: ラウンドタイマー表示 (フェーズ3 土台。v51 の試作 (4分) を部品
+  // として取り込み、最終形の決定 (2027-01-01) に合わせて 3分にする)。
+  // プレイ画面の文字表示は原則出さないが、残り時間はユーザーが求めた
+  // ゲーム情報そのものなので例外として出す (他の文字表示は追加
+  // しない)。位置は本家の時計表示に倣い画面上部の中央 (視覚的な中心
+  // 軸上)。既存ボタン群は左下のため重ならない。表示専用なので
+  // pointerEvents は切る (ジョイスティックの受付を妨げない)。見た目
+  // はボタンのトーンに合わせる
+  const roundTimer = mk('round-timer', null,
+    '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3.2 2"/></svg><span id="round-timer-text">3:00</span>');
+  Object.assign(roundTimer.style, {
+    position: 'fixed', top: 'calc(10px + env(safe-area-inset-top))', left: '50%',
+    transform: 'translateX(-50%)', zIndex: '18', pointerEvents: 'none',
+    display: 'flex', alignItems: 'center', gap: '7px', padding: '7px 16px',
+    borderRadius: '999px', background: 'rgba(11,16,32,.45)',
+    border: '2px solid rgba(255,255,255,.5)', boxShadow: '0 2px 8px rgba(0,0,0,.35)',
+    color: '#fff', fontSize: '20px', fontWeight: '800', letterSpacing: '.04em',
+    fontVariantNumeric: 'tabular-nums', lineHeight: '1',
+  });
   // ローディング表示。v12 まではスピナーのみ (画面に文字を出さない方針)
   // だったが、v13 でユーザー明示依頼により進捗バー＋%＋残り時間の目安を
   // 出す (ロード画面への表示は可。プレイ画面には文字を出さない)
