@@ -3,16 +3,16 @@
 // v18: ユーザーズーム廃止 (ボタン・状態・フックを削除)
 
 import * as THREE from 'three';
-import { setCamSnapPending } from './config.js?v=50';
-import { camDistFor, setCamDistSmooth } from './engine.js?v=50';
-import { clearFallFlags, edibles } from './edibles.js?v=50';
+import { setCamSnapPending } from './config.js?v=53';
+import { camDistFor, setCamDistSmooth } from './engine.js?v=53';
+import { clearFallFlags, edibles } from './edibles.js?v=53';
 export { clearFallFlags }; // v27: 定義は edibles.js へ移設 (循環 import の評価順対策)。walkers/animals の既存 import 互換のため再 export する
-import { respawnCar } from './traffic.js?v=50';
-import { respawnWalker } from './walkers.js?v=50';
-import { respawnAnimal } from './animals.js?v=50'; // v27: setAnimalMode は B-4 の respawnAnimal 一本化で未使用になったため外した
-import { HOLE_D0, applyHoleScale, holeState } from './hole.js?v=50';
-import { hardInitAudio, setSfxGrowthStage, setSfxMuted, sfxMaster, sfxMuted, sfxUnlock } from './audio.js?v=50';
-import { _probeQ, _pv, _qInv, applyDepthFade, applyEdiblePose, clearEdgeLean, edibleTransform, resetWobble } from './fall.js?v=50';
+import { respawnCar } from './traffic.js?v=53';
+import { respawnWalker } from './walkers.js?v=53';
+import { respawnAnimal } from './animals.js?v=53'; // v27: setAnimalMode は B-4 の respawnAnimal 一本化で未使用になったため外した
+import { HOLE_D0, applyHoleScale, holeState } from './hole.js?v=53';
+import { hardInitAudio, setSfxGrowthStage, setSfxMuted, sfxMaster, sfxMuted, sfxUnlock } from './audio.js?v=53';
+import { _probeQ, _pv, _qInv, applyDepthFade, applyEdiblePose, clearEdgeLean, edibleTransform, resetWobble } from './fall.js?v=53';
 
 export function resetTown() {
   for (const e of edibles) {
@@ -172,10 +172,54 @@ export function resetTown() {
   holeState.displayD = HOLE_D0;
   applyHoleScale();
   setSfxGrowthStage(0);
+  resetRoundTimer(); // v53: リスタートでタイマーも 3:00 へ戻す
   setCamDistSmooth(camDistFor(HOLE_D0));
   setCamSnapPending(true); // カメラはなめらかに追わず即座にスポーンへ
 }
 window.__resetTown = resetTown; // 検証用
+
+/* ---------- v53: ラウンドタイマー (フェーズ3 土台) ----------
+ * v51 の試作 (4分タイマー) を部品として取り込み、最終形の決定
+ * (2027-01-01: 1回の試合は3分。単独プレイも AI 5人との取り合いに
+ * なる前提で、成長の弧が3分に収まる形が最適) に合わせて 3分にする。
+ * 最小実装: 3:00 からカウントダウンし、上部中央に表示 (dom.js の
+ * #round-timer)。0:00 でラウンド終了とし、穴の操作だけを受け付け
+ * なくする (main.js の入力ゲート)。スコア・終了画面・送信は作らない
+ * (後段フェーズ)。時計はシミュレーション時間で進める (stepFrame
+ * から updateRoundTimer を呼ぶ) ため、タブが止まれば時計も止まる
+ * (実時間の壁時計ではない) */
+export const ROUND_TIME = 180; // 3分
+let roundTimeLeft = ROUND_TIME;
+let roundOver = false;
+let lastShownSec = -1;
+export function isRoundOver() { return roundOver; }
+function renderRoundTimer() {
+  const el = document.getElementById('round-timer-text');
+  if (!el) return;
+  const s = Math.max(0, Math.ceil(roundTimeLeft));
+  if (s === lastShownSec) return; // 秒が変わったときだけ書き換える
+  lastShownSec = s;
+  el.textContent = Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+}
+export function updateRoundTimer(dt) {
+  if (roundOver) return;
+  roundTimeLeft -= dt;
+  if (roundTimeLeft <= 0) { roundTimeLeft = 0; roundOver = true; }
+  renderRoundTimer();
+}
+export function resetRoundTimer() {
+  roundTimeLeft = ROUND_TIME;
+  roundOver = false;
+  lastShownSec = -1;
+  renderRoundTimer();
+}
+window.__roundTimerDebug = () => ({ left: +roundTimeLeft.toFixed(2), over: roundOver });
+window.__setRoundTimeLeft = (s) => { // 検証用: 残り時間の直接設定
+  roundTimeLeft = THREE.MathUtils.clamp(+s || 0, 0, ROUND_TIME);
+  roundOver = roundTimeLeft <= 0;
+  lastShownSec = -1;
+  renderRoundTimer();
+};
 // v18: ユーザーズーム廃止に伴い、ズーム用フック (__zoomDebug/__setZoom)
 // とボタン同期 (syncZoomButtons) は削除した
 export const VOL_SVG_ON = '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6.5 9H3v6h3.5L11 19z"/><path d="M15 9.5a4 4 0 0 1 0 5"/><path d="M17.5 7a7.5 7.5 0 0 1 0 10"/></svg>';
